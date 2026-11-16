@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::label::LabelInfo;
-use super::movie::{runtime_delta_mins, title_similarity};
+use super::movie::{far_better_known, runtime_delta_mins, title_similarity};
 use super::tmdb::{MetadataError, Season, SeriesSummary, TvMetadata};
 
 const MAX_SHORTENED_SEARCHES: usize = 2;
@@ -215,11 +215,10 @@ async fn choose(
         [] => (0, contenders == 1),
         [only] => (*only, true),
         [first, second, ..] => {
-            let popularity = |i: usize| result.candidates[i].series.popularity;
-            (
-                *first,
-                popularity(*first) >= popularity(*second) * POPULARITY_LEAD,
-            )
+            let series = |i: usize| &result.candidates[i].series;
+            let clear = far_better_known(series(*first).vote_count, series(*second).vote_count)
+                || series(*first).popularity >= series(*second).popularity * POPULARITY_LEAD;
+            (*first, clear)
         }
     };
     if best_score < ACCEPT_TITLE_SCORE || !clear {
@@ -412,6 +411,7 @@ async fn find_series(
     candidates.sort_by(|a, b| {
         b.title_score
             .total_cmp(&a.title_score)
+            .then(b.series.vote_count.cmp(&a.series.vote_count))
             .then(b.series.popularity.total_cmp(&a.series.popularity))
     });
     Ok(candidates)
@@ -619,6 +619,12 @@ mod tests {
         let meta = twins().popularity(501, 900.0).popularity(500, 20.0);
         let id = identify(&meta, "DOCTOR_WHO_S1_D1", &[24.0, 24.1]).await;
         assert_eq!(id.series().unwrap().id, 501);
+        assert_eq!(id.doubts, []);
+
+        // Or far more votes, whatever is trending this week.
+        let meta = twins().votes(500, 8000).votes(501, 150);
+        let id = identify(&meta, "DOCTOR_WHO_S1_D1", &[24.0, 24.1]).await;
+        assert_eq!(id.series().unwrap().id, 500);
         assert_eq!(id.doubts, []);
 
         // A year on the label settles it regardless of popularity.

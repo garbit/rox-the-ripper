@@ -31,6 +31,7 @@ impl Fake {
                             original_language: Some("en".to_owned()),
                             year: Some(*year),
                             popularity: 100.0 - i as f64,
+                            vote_count: 0,
                             poster_path: None,
                             overview: None,
                         },
@@ -41,6 +42,16 @@ impl Fake {
             strict: false,
             searches: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Set how many votes a film has.
+    pub(crate) fn with_votes(mut self, id: u64, votes: u32) -> Self {
+        for (film, _) in &mut self.films {
+            if film.id == id {
+                film.vote_count = votes;
+            }
+        }
+        self
     }
 
     /// Mark one film as made in another language.
@@ -138,6 +149,7 @@ impl FakeTv {
             original_name: None,
             year: Some(year),
             popularity: 100.0 - self.series.len() as f64,
+            vote_count: 0,
             poster_path: None,
             original_language: Some("en".to_owned()),
         });
@@ -165,6 +177,16 @@ impl FakeTv {
         for series in &mut self.series {
             if series.id == id {
                 series.popularity = popularity;
+            }
+        }
+        self
+    }
+
+    /// Set how many votes a series has.
+    pub(crate) fn votes(mut self, id: u64, votes: u32) -> Self {
+        for series in &mut self.series {
+            if series.id == id {
+                series.vote_count = votes;
             }
         }
         self

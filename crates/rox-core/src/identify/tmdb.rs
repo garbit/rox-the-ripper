@@ -18,6 +18,10 @@ pub struct MovieSummary {
     pub original_language: Option<String>,
     pub year: Option<u32>,
     pub popularity: f64,
+    /// How many people have rated it on TMDB: a steadier measure of how
+    /// well known a film is than `popularity`, which follows current trends.
+    #[serde(default)]
+    pub vote_count: u32,
     pub poster_path: Option<String>,
     pub overview: Option<String>,
 }
@@ -69,6 +73,9 @@ pub struct SeriesSummary {
     /// Year the series first aired.
     pub year: Option<u32>,
     pub popularity: f64,
+    /// How many people have rated it on TMDB.
+    #[serde(default)]
+    pub vote_count: u32,
     pub poster_path: Option<String>,
     pub original_language: Option<String>,
 }
@@ -283,6 +290,8 @@ struct MovieDto {
     #[serde(default)]
     popularity: f64,
     #[serde(default)]
+    vote_count: u32,
+    #[serde(default)]
     poster_path: Option<String>,
     #[serde(default)]
     overview: Option<String>,
@@ -306,6 +315,8 @@ struct SeriesDto {
     first_air_date: Option<String>,
     #[serde(default)]
     popularity: f64,
+    #[serde(default)]
+    vote_count: u32,
     #[serde(default)]
     poster_path: Option<String>,
     #[serde(default)]
@@ -344,6 +355,7 @@ impl From<SeriesDto> for SeriesSummary {
             name: dto.name,
             original_name: non_empty(dto.original_name),
             popularity: dto.popularity,
+            vote_count: dto.vote_count,
             poster_path: non_empty(dto.poster_path),
             original_language: non_empty(dto.original_language),
         }
@@ -386,6 +398,7 @@ impl From<MovieDto> for MovieSummary {
             original_title: non_empty(dto.original_title),
             original_language: non_empty(dto.original_language),
             popularity: dto.popularity,
+            vote_count: dto.vote_count,
             poster_path: non_empty(dto.poster_path),
             overview: non_empty(dto.overview),
         }
@@ -421,6 +434,7 @@ mod tests {
                 "original_language": "en",
                 "release_date": "2001-04-13",
                 "popularity": 31.5,
+                "vote_count": 4321,
                 "poster_path": "/poster.jpg",
                 "overview": "A chaotic year in the life of a thirty-something.",
                 "genre_ids": [35, 10749]
@@ -446,6 +460,8 @@ mod tests {
         assert_eq!(movies[0].title, "Bridget Jones's Diary");
         assert_eq!(movies[0].year, Some(2001));
         assert_eq!(movies[0].original_language.as_deref(), Some("en"));
+        assert_eq!(movies[0].vote_count, 4321);
+        assert_eq!(movies[1].vote_count, 0);
         assert_eq!(movies[1].original_language, None);
         assert_eq!(movies[0].poster_path.as_deref(), Some("/poster.jpg"));
         // Missing and empty fields become None, not errors.

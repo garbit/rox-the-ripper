@@ -31,6 +31,17 @@ const ACCEPT_SCORE: f32 = 0.80;
 const ACCEPT_MARGIN: f32 = 0.15;
 const ACCEPT_TITLE_SCORE: f32 = 0.60;
 const ACCEPT_RUNTIME_DELTA_MINS: f32 = 5.0;
+/// When two films cannot be told apart on title and running time, the far
+/// better known one is taken: at least this many votes, and this many times
+/// the other's. (TMDB lists an obscure 2025 "Babe" of the same length as the
+/// 1995 film.)
+pub(crate) const MIN_VOTES: u32 = 100;
+pub(crate) const VOTES_LEAD: u32 = 10;
+
+/// True when `a` is so much better known than `b` that a tie goes to it.
+pub(crate) fn far_better_known(a_votes: u32, b_votes: u32) -> bool {
+    a_votes >= MIN_VOTES && a_votes >= b_votes.saturating_mul(VOTES_LEAD)
+}
 
 /// What is known about the thing being identified.
 #[derive(Debug, Clone)]
@@ -141,6 +152,7 @@ pub async fn identify_movie(
     candidates.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)
+            .then(b.movie.vote_count.cmp(&a.movie.vote_count))
             .then(b.movie.popularity.total_cmp(&a.movie.popularity))
     });
 
@@ -151,9 +163,10 @@ pub async fn identify_movie(
                 && best
                     .runtime_delta_mins
                     .is_some_and(|d| d <= ACCEPT_RUNTIME_DELTA_MINS)
-                && rest
-                    .first()
-                    .is_none_or(|second| best.score - second.score >= ACCEPT_MARGIN)
+                && rest.first().is_none_or(|second| {
+                    best.score - second.score >= ACCEPT_MARGIN
+                        || far_better_known(best.movie.vote_count, second.movie.vote_count)
+                })
         }
         [] => false,
     };
@@ -381,6 +394,39 @@ mod tests {
         assert_eq!(id.best().unwrap().movie.id, 9100);
         assert!(id.confident);
         assert_eq!(meta.searches()[1..], ["the thing", "the thing 1982"]);
+    }
+
+    #[tokio::test]
+    async fn exact_tie_goes_to_the_far_better_known_film() {
+        // Seen for real: two films called "Babe" whose lengths both fit.
+        let twins = || {
+            Fake::new(&[
+                (9601, "Babe", 2025, Some(89)),
+                (9598, "Babe", 1995, Some(92)),
+            ])
+        };
+        let secs = (92.0 * 60.0 * PAL_SPEEDUP) as u32;
+
+        // Nothing to choose between them: a person decides.
+        let id = identify(&twins(), "BABE", Some(secs), Some(25.0)).await;
+        assert!(!id.confident);
+        assert_eq!(id.candidates.len(), 2);
+
+        // One has thousands of votes, the other a handful.
+        let meta = twins().with_votes(9598, 2500).with_votes(9601, 3);
+        let id = identify(&meta, "BABE", Some(secs), Some(25.0)).await;
+        assert_eq!(id.best().unwrap().movie.id, 9598);
+        assert!(id.confident);
+
+        // Both well known: still a person's call.
+        let meta = twins().with_votes(9598, 2500).with_votes(9601, 900);
+        let id = identify(&meta, "BABE", Some(secs), Some(25.0)).await;
+        assert!(!id.confident);
+
+        // A lead among obscure films is not enough.
+        let meta = twins().with_votes(9598, 40).with_votes(9601, 2);
+        let id = identify(&meta, "BABE", Some(secs), Some(25.0)).await;
+        assert!(!id.confident);
     }
 
     #[tokio::test]

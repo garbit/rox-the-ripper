@@ -525,7 +525,7 @@ pub fn apply_plan(
             && parent != plan.root
             && parent.starts_with(&plan.root)
         {
-            let _ = std::fs::remove_dir(parent);
+            remove_if_emptied(parent);
         }
     }
 
@@ -536,6 +536,33 @@ pub fn apply_plan(
         Some(journal_path)
     };
     Ok(ApplyReport { journal, files })
+}
+
+/// Files the operating system scatters into folders, which do not make a
+/// folder "in use".
+const CLUTTER: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
+
+/// Remove `dir` if nothing is left in it but operating-system clutter.
+/// A folder with any real file or subfolder is left exactly as it is.
+fn remove_if_emptied(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let entries: Vec<_> = entries.flatten().collect();
+    let only_clutter = entries.iter().all(|entry| {
+        entry.file_type().is_ok_and(|t| t.is_file())
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| CLUTTER.contains(&name))
+    });
+    if !only_clutter {
+        return;
+    }
+    for entry in entries {
+        let _ = std::fs::remove_file(entry.path());
+    }
+    let _ = std::fs::remove_dir(dir);
 }
 
 /// Undo the most recent organise that has not been undone. Returns `None`
@@ -1196,6 +1223,49 @@ mod tests {
         assert_eq!(listing(&a.shows).len(), 1);
         // Undone once; nothing further to undo.
         assert_eq!(undo_last(&a.journals).unwrap(), None);
+    }
+
+    #[test]
+    fn folder_left_with_only_system_clutter_is_removed() {
+        let a = Applying::new();
+        let film = a.rip("DIRTY_DANCING/B1_t00.mkv");
+        std::fs::write(a.rips.join("DIRTY_DANCING/.DS_Store"), b"finder").unwrap();
+        let kept = a.rip("HEAT/title_t00.mkv");
+        std::fs::write(a.rips.join("HEAT/.DS_Store"), b"finder").unwrap();
+        a.rip("HEAT/notes.txt");
+        let plan = OrganisePlan {
+            root: a.rips.clone(),
+            proposals: vec![
+                a.proposal(
+                    &film,
+                    ProposalStatus::Ready,
+                    Some(
+                        a.movies
+                            .join("Dirty Dancing (1987)/Dirty Dancing (1987).mkv"),
+                    ),
+                ),
+                a.proposal(
+                    &kept,
+                    ProposalStatus::Ready,
+                    Some(a.movies.join("Heat (1995)/Heat (1995).mkv")),
+                ),
+            ],
+        };
+
+        apply_plan(&plan, a.libraries(), &a.journals, &mut |_, _, _| {}).unwrap();
+
+        assert!(
+            !a.rips.join("DIRTY_DANCING").exists(),
+            "only clutter was left"
+        );
+        assert!(
+            a.rips.join("HEAT/notes.txt").exists(),
+            "a real file keeps its folder"
+        );
+        assert!(
+            a.rips.join("HEAT/.DS_Store").exists(),
+            "and nothing in it is touched"
+        );
     }
 
     #[test]
