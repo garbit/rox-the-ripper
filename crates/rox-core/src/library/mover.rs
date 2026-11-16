@@ -1,0 +1,398 @@
+//! Move a finished file into the library without ever losing or replacing data.
+//!
+//! Rules:
+//! - The library folder must exist and carry the marker file. A folder that is
+//!   missing (drive unplugged, share unmounted) is never created.
+//! - An existing destination is never overwritten.
+//! - Across volumes the file is copied, read back and compared before the
+//!   source is deleted.
+
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+/// Hidden file that marks a folder as a library chosen by the user.
+pub const LIBRARY_MARKER: &str = ".rox-library";
+
+const COPY_BUFFER: usize = 1024 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum MoveError {
+    #[error("the library folder {0} is not available")]
+    LibraryUnavailable(PathBuf),
+    #[error("{0} is not inside the library folder")]
+    OutsideLibrary(PathBuf),
+    #[error("the file to move is missing: {0}")]
+    SourceMissing(PathBuf),
+    #[error("a different file already exists at {0}")]
+    Conflict(PathBuf),
+    #[error("the copy at {0} did not match the original and was removed")]
+    VerifyFailed(PathBuf),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveOutcome {
+    /// Moved within one volume.
+    Renamed,
+    /// Copied to another volume, verified, and the source deleted.
+    Copied,
+    /// An identical file was already at the destination. The source is left
+    /// where it is for the caller to deal with.
+    AlreadyThere,
+}
+
+/// Mark `root` as a library folder. The folder must already exist.
+pub fn mark_library_root(root: &Path) -> io::Result<()> {
+    if !root.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{} is not a folder", root.display()),
+        ));
+    }
+    let marker = root.join(LIBRARY_MARKER);
+    if !marker.exists() {
+        fs::write(
+            marker,
+            "Rox the Ripper files finished rips into this folder.\n",
+        )?;
+    }
+    Ok(())
+}
+
+/// Confirm `root` is a reachable, marked library folder.
+pub fn check_library_root(root: &Path) -> Result<(), MoveError> {
+    if root.is_dir() && root.join(LIBRARY_MARKER).is_file() {
+        Ok(())
+    } else {
+        Err(MoveError::LibraryUnavailable(root.to_owned()))
+    }
+}
+
+/// Move `source` to `dest`, which must be inside `library_root`.
+///
+/// `on_progress(done, total)` is called with byte counts during a cross-volume copy.
+pub fn move_into_library(
+    source: &Path,
+    library_root: &Path,
+    dest: &Path,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<MoveOutcome, MoveError> {
+    check_library_root(library_root)?;
+    let inside = dest.starts_with(library_root)
+        && dest != library_root
+        && !dest.components().any(|c| c == Component::ParentDir);
+    if !inside {
+        return Err(MoveError::OutsideLibrary(dest.to_owned()));
+    }
+    if !source.is_file() {
+        return Err(MoveError::SourceMissing(source.to_owned()));
+    }
+
+    if dest.exists() {
+        return if same_contents(source, dest)? {
+            Ok(MoveOutcome::AlreadyThere)
+        } else {
+            Err(MoveError::Conflict(dest.to_owned()))
+        };
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    if place_without_replacing(source, dest)? {
+        fs::remove_file(source)?;
+        return Ok(MoveOutcome::Renamed);
+    }
+    copy_verify_place(source, dest, on_progress)?;
+    fs::remove_file(source)?;
+    Ok(MoveOutcome::Copied)
+}
+
+/// Make `dest` refer to `source`'s data on the same volume, failing rather
+/// than replacing an existing file. Returns `false` when the two paths are on
+/// different volumes (or the volume cannot link), so the caller must copy.
+///
+/// A hard link is used because creating one is atomic and refuses to replace
+/// an existing name on every platform, which a plain rename does not.
+fn place_without_replacing(source: &Path, dest: &Path) -> Result<bool, MoveError> {
+    match fs::hard_link(source, dest) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            Err(MoveError::Conflict(dest.to_owned()))
+        }
+        Err(_) => Ok(false),
+    }
+}
+
+fn copy_verify_place(
+    source: &Path,
+    dest: &Path,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), MoveError> {
+    let part = part_path(dest);
+    // A leftover from an interrupted earlier attempt is ours to replace.
+    let _ = fs::remove_file(&part);
+
+    let result = (|| -> Result<(), MoveError> {
+        let source_hash = copy_hashing(source, &part, on_progress)?;
+        if hash_file(&part)? != source_hash {
+            return Err(MoveError::VerifyFailed(dest.to_owned()));
+        }
+        if !place_without_replacing(&part, dest)? {
+            // The volume cannot hard-link (exFAT, some network shares).
+            if dest.exists() {
+                return Err(MoveError::Conflict(dest.to_owned()));
+            }
+            fs::rename(&part, dest)?;
+            return Ok(());
+        }
+        fs::remove_file(&part)?;
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    result
+}
+
+fn part_path(dest: &Path) -> PathBuf {
+    let name = dest
+        .file_name()
+        .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
+    dest.with_file_name(format!(".{name}.part"))
+}
+
+type Hash = [u8; 32];
+
+fn copy_hashing(
+    source: &Path,
+    dest: &Path,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> io::Result<Hash> {
+    let mut input = File::open(source)?;
+    let total = input.metadata()?.len();
+    let mut output = File::create_new(dest)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; COPY_BUFFER];
+    let mut done = 0u64;
+    loop {
+        let n = input.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        output.write_all(&buffer[..n])?;
+        hasher.update(&buffer[..n]);
+        done += n as u64;
+        on_progress(done, total);
+    }
+    output.sync_all()?;
+    Ok(hasher.finalize().into())
+}
+
+fn hash_file(path: &Path) -> io::Result<Hash> {
+    let mut input = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; COPY_BUFFER];
+    loop {
+        let n = input.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(hasher.finalize().into())
+}
+
+fn same_contents(a: &Path, b: &Path) -> io::Result<bool> {
+    if fs::metadata(a)?.len() != fs::metadata(b)?.len() {
+        return Ok(false);
+    }
+    Ok(hash_file(a)? == hash_file(b)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    struct Setup {
+        _dir: TempDir,
+        staging: PathBuf,
+        library: PathBuf,
+    }
+
+    fn setup() -> Setup {
+        let dir = TempDir::new().unwrap();
+        let staging = dir.path().join("staging");
+        let library = dir.path().join("Movies");
+        fs::create_dir_all(&staging).unwrap();
+        fs::create_dir_all(&library).unwrap();
+        mark_library_root(&library).unwrap();
+        Setup {
+            _dir: dir,
+            staging,
+            library,
+        }
+    }
+
+    fn file(dir: &Path, name: &str, contents: &[u8]) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, contents).unwrap();
+        path
+    }
+
+    fn no_progress() -> impl FnMut(u64, u64) {
+        |_, _| {}
+    }
+
+    #[test]
+    fn moves_and_creates_folders_below_the_library() {
+        let s = setup();
+        let source = file(&s.staging, "title_t00.mkv", b"film");
+        let dest = s
+            .library
+            .join("Heat (1995) [tmdbid-949]/Heat (1995) [tmdbid-949].mkv");
+
+        let outcome = move_into_library(&source, &s.library, &dest, &mut no_progress()).unwrap();
+
+        assert_eq!(outcome, MoveOutcome::Renamed);
+        assert!(!source.exists());
+        assert_eq!(fs::read(&dest).unwrap(), b"film");
+    }
+
+    #[test]
+    fn never_overwrites_a_different_file() {
+        let s = setup();
+        let source = file(&s.staging, "a.mkv", b"new rip");
+        let dest = file(&s.library, "Film.mkv", b"existing");
+
+        let result = move_into_library(&source, &s.library, &dest, &mut no_progress());
+
+        assert!(matches!(result, Err(MoveError::Conflict(_))));
+        assert_eq!(fs::read(&dest).unwrap(), b"existing");
+        assert_eq!(fs::read(&source).unwrap(), b"new rip");
+    }
+
+    #[test]
+    fn identical_destination_is_reported_and_source_kept() {
+        let s = setup();
+        let source = file(&s.staging, "a.mkv", b"same bytes");
+        let dest = file(&s.library, "Film.mkv", b"same bytes");
+
+        let outcome = move_into_library(&source, &s.library, &dest, &mut no_progress()).unwrap();
+
+        assert_eq!(outcome, MoveOutcome::AlreadyThere);
+        assert!(source.exists());
+        assert!(dest.exists());
+    }
+
+    #[test]
+    fn unmarked_or_missing_library_is_unavailable_and_not_created() {
+        let s = setup();
+        let source = file(&s.staging, "a.mkv", b"film");
+
+        let missing = s.staging.join("NotMounted");
+        let result = move_into_library(
+            &source,
+            &missing,
+            &missing.join("Film.mkv"),
+            &mut no_progress(),
+        );
+        assert!(matches!(result, Err(MoveError::LibraryUnavailable(_))));
+        assert!(!missing.exists(), "a missing library must never be created");
+
+        fs::remove_file(s.library.join(LIBRARY_MARKER)).unwrap();
+        let result = move_into_library(
+            &source,
+            &s.library,
+            &s.library.join("Film.mkv"),
+            &mut no_progress(),
+        );
+        assert!(matches!(result, Err(MoveError::LibraryUnavailable(_))));
+        assert!(source.exists());
+    }
+
+    #[test]
+    fn destination_must_be_inside_the_library() {
+        let s = setup();
+        let source = file(&s.staging, "a.mkv", b"film");
+        for dest in [
+            s.staging.join("elsewhere.mkv"),
+            s.library.join("../escape.mkv"),
+            s.library.clone(),
+        ] {
+            let result = move_into_library(&source, &s.library, &dest, &mut no_progress());
+            assert!(
+                matches!(result, Err(MoveError::OutsideLibrary(_))),
+                "{}",
+                dest.display()
+            );
+        }
+        assert!(source.exists());
+    }
+
+    #[test]
+    fn missing_source() {
+        let s = setup();
+        let result = move_into_library(
+            &s.staging.join("gone.mkv"),
+            &s.library,
+            &s.library.join("Film.mkv"),
+            &mut no_progress(),
+        );
+        assert!(matches!(result, Err(MoveError::SourceMissing(_))));
+    }
+
+    #[test]
+    fn copy_path_verifies_reports_progress_and_leaves_no_part_file() {
+        let s = setup();
+        let contents: Vec<u8> = (0..3 * COPY_BUFFER + 17).map(|i| (i % 251) as u8).collect();
+        let source = file(&s.staging, "big.mkv", &contents);
+        let dest = s.library.join("Big.mkv");
+
+        let mut reports = Vec::new();
+        copy_verify_place(&source, &dest, &mut |done, total| {
+            reports.push((done, total))
+        })
+        .unwrap();
+
+        assert_eq!(fs::read(&dest).unwrap(), contents);
+        assert!(
+            source.exists(),
+            "the copy step alone never deletes the source"
+        );
+        assert!(!part_path(&dest).exists());
+        let total = contents.len() as u64;
+        assert_eq!(reports.last(), Some(&(total, total)));
+        assert!(reports.len() >= 4);
+    }
+
+    #[test]
+    fn copy_path_refuses_to_replace_and_cleans_up() {
+        let s = setup();
+        let source = file(&s.staging, "a.mkv", b"new rip");
+        let dest = file(&s.library, "Film.mkv", b"existing");
+
+        let result = copy_verify_place(&source, &dest, &mut no_progress());
+
+        assert!(matches!(result, Err(MoveError::Conflict(_))));
+        assert_eq!(fs::read(&dest).unwrap(), b"existing");
+        assert!(!part_path(&dest).exists());
+    }
+
+    #[test]
+    fn marking_requires_an_existing_folder() {
+        let s = setup();
+        assert!(mark_library_root(&s.staging.join("nope")).is_err());
+        assert!(!s.staging.join("nope").exists());
+        // Marking twice is harmless.
+        mark_library_root(&s.library).unwrap();
+        check_library_root(&s.library).unwrap();
+    }
+}

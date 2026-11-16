@@ -1,0 +1,312 @@
+//! Build Jellyfin library paths.
+//!
+//! ```text
+//! Movies/Bridget Jones's Diary (2001) [tmdbid-634]/Bridget Jones's Diary (2001) [tmdbid-634].mkv
+//! Shows/Friends (1994) [tmdbid-1668]/Season 02/Friends (1994) S02E03.mkv
+//! ```
+//!
+//! Names are made safe for Windows on every system, because that is also what
+//! network shares and external drives formatted elsewhere require.
+
+use std::path::{Path, PathBuf};
+
+const MAX_COMPONENT_CHARS: usize = 180;
+
+const RESERVED: &[&str] = &[
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// A film as it should appear in the library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovieName<'a> {
+    pub title: &'a str,
+    pub year: Option<u32>,
+    pub tmdb_id: u64,
+}
+
+/// A series as it should appear in the library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesName<'a> {
+    pub title: &'a str,
+    pub year: Option<u32>,
+    pub tmdb_id: u64,
+}
+
+/// Make one path component safe on Windows, macOS and Linux.
+pub fn sanitize_component(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            ':' => {
+                // "Mission: Impossible" -> "Mission - Impossible"; "2:22" -> "2-22"
+                if chars.peek() == Some(&' ') {
+                    out.push_str(" -");
+                } else {
+                    out.push('-');
+                }
+            }
+            '/' | '\\' | '|' => out.push('-'),
+            '"' => out.push('\''),
+            '?' | '*' | '<' | '>' => {}
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+
+    let collapsed = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut cleaned: String = collapsed.chars().take(MAX_COMPONENT_CHARS).collect();
+    while cleaned.ends_with(['.', ' ']) {
+        cleaned.pop();
+    }
+    let cleaned = cleaned.trim_start().to_owned();
+
+    if cleaned.is_empty() {
+        return "Untitled".to_owned();
+    }
+    let stem = cleaned.split('.').next().unwrap_or_default().to_lowercase();
+    if RESERVED.contains(&stem.as_str()) {
+        return format!("{cleaned}_");
+    }
+    cleaned
+}
+
+fn base_name(title: &str, year: Option<u32>) -> String {
+    let title = sanitize_component(title);
+    match year {
+        Some(year) => format!("{title} ({year})"),
+        None => title,
+    }
+}
+
+fn clean_extension(extension: &str) -> String {
+    let ext: String = extension
+        .trim_start_matches('.')
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_lowercase();
+    if ext.is_empty() {
+        "mkv".to_owned()
+    } else {
+        ext
+    }
+}
+
+impl MovieName<'_> {
+    /// `Title (Year) [tmdbid-N]`
+    pub fn folder_name(&self) -> String {
+        format!(
+            "{} [tmdbid-{}]",
+            base_name(self.title, self.year),
+            self.tmdb_id
+        )
+    }
+
+    /// Path of the film's file below the movies library root.
+    ///
+    /// `version` distinguishes several files for one film (`Widescreen`,
+    /// `Extended`); Jellyfin groups them when each starts with the folder name.
+    pub fn file_path(
+        &self,
+        library_root: &Path,
+        version: Option<&str>,
+        extension: &str,
+    ) -> PathBuf {
+        let folder = self.folder_name();
+        let ext = clean_extension(extension);
+        let file = match version.map(sanitize_component).filter(|v| v != "Untitled") {
+            Some(version) => format!("{folder} - {version}.{ext}"),
+            None => format!("{folder}.{ext}"),
+        };
+        library_root.join(&folder).join(file)
+    }
+
+    /// Path of a bonus feature in the film's `extras` folder.
+    pub fn extra_path(&self, library_root: &Path, name: &str, extension: &str) -> PathBuf {
+        library_root
+            .join(self.folder_name())
+            .join("extras")
+            .join(format!(
+                "{}.{}",
+                sanitize_component(name),
+                clean_extension(extension)
+            ))
+    }
+}
+
+impl SeriesName<'_> {
+    /// `Series (Year) [tmdbid-N]`
+    pub fn folder_name(&self) -> String {
+        format!(
+            "{} [tmdbid-{}]",
+            base_name(self.title, self.year),
+            self.tmdb_id
+        )
+    }
+
+    /// Path of an episode file below the shows library root.
+    ///
+    /// `last_episode` is set for a file holding several consecutive episodes,
+    /// giving `S01E01-E02`. Season 0 is Jellyfin's home for specials.
+    pub fn episode_path(
+        &self,
+        library_root: &Path,
+        season: u32,
+        episode: u32,
+        last_episode: Option<u32>,
+        extension: &str,
+    ) -> PathBuf {
+        let range = match last_episode.filter(|last| *last > episode) {
+            Some(last) => format!("E{episode:02}-E{last:02}"),
+            None => format!("E{episode:02}"),
+        };
+        let file = format!(
+            "{} S{season:02}{range}.{}",
+            base_name(self.title, self.year),
+            clean_extension(extension)
+        );
+        library_root
+            .join(self.folder_name())
+            .join(format!("Season {season:02}"))
+            .join(file)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_windows_illegal_characters() {
+        assert_eq!(
+            sanitize_component("Mission: Impossible"),
+            "Mission - Impossible"
+        );
+        assert_eq!(sanitize_component("2:22"), "2-22");
+        assert_eq!(sanitize_component("Face/Off"), "Face-Off");
+        assert_eq!(
+            sanitize_component("Who Framed Roger Rabbit?"),
+            "Who Framed Roger Rabbit"
+        );
+        assert_eq!(sanitize_component("The \"Burbs\""), "The 'Burbs'");
+        assert_eq!(sanitize_component("M*A*S*H"), "MASH");
+        assert_eq!(sanitize_component("a<b>c|d\\e"), "abc-d-e");
+        assert_eq!(sanitize_component("tab\there\u{0}"), "tabhere");
+    }
+
+    #[test]
+    fn trims_and_collapses() {
+        assert_eq!(sanitize_component("  Heat   "), "Heat");
+        assert_eq!(
+            sanitize_component("Tomorrow Never Dies..."),
+            "Tomorrow Never Dies"
+        );
+        assert_eq!(sanitize_component("A    B"), "A B");
+        assert_eq!(sanitize_component("Dr. Strangelove"), "Dr. Strangelove");
+    }
+
+    #[test]
+    fn empty_and_reserved_names() {
+        assert_eq!(sanitize_component(""), "Untitled");
+        assert_eq!(sanitize_component("???"), "Untitled");
+        assert_eq!(sanitize_component("CON"), "CON_");
+        assert_eq!(sanitize_component("nul"), "nul_");
+        assert_eq!(sanitize_component("Aux.Power"), "Aux.Power_");
+        assert_eq!(sanitize_component("Conair"), "Conair");
+    }
+
+    #[test]
+    fn long_names_are_capped() {
+        let long = "x".repeat(400);
+        assert_eq!(
+            sanitize_component(&long).chars().count(),
+            MAX_COMPONENT_CHARS
+        );
+    }
+
+    #[test]
+    fn keeps_unicode() {
+        assert_eq!(sanitize_component("Amélie"), "Amélie");
+        assert_eq!(sanitize_component("千と千尋の神隠し"), "千と千尋の神隠し");
+    }
+
+    #[test]
+    fn movie_paths() {
+        let movie = MovieName {
+            title: "Bridget Jones's Diary",
+            year: Some(2001),
+            tmdb_id: 634,
+        };
+        assert_eq!(
+            movie.folder_name(),
+            "Bridget Jones's Diary (2001) [tmdbid-634]"
+        );
+        assert_eq!(
+            movie.file_path(Path::new("/lib/Movies"), None, "mkv"),
+            Path::new(
+                "/lib/Movies/Bridget Jones's Diary (2001) [tmdbid-634]/Bridget Jones's Diary (2001) [tmdbid-634].mkv"
+            )
+        );
+        assert_eq!(
+            movie.file_path(Path::new("/lib/Movies"), Some("Widescreen"), ".MKV"),
+            Path::new(
+                "/lib/Movies/Bridget Jones's Diary (2001) [tmdbid-634]/Bridget Jones's Diary (2001) [tmdbid-634] - Widescreen.mkv"
+            )
+        );
+        assert_eq!(
+            movie.extra_path(Path::new("/lib/Movies"), "Extra 1", "mkv"),
+            Path::new("/lib/Movies/Bridget Jones's Diary (2001) [tmdbid-634]/extras/Extra 1.mkv")
+        );
+    }
+
+    #[test]
+    fn movie_without_year_and_with_awkward_title() {
+        let movie = MovieName {
+            title: "Mission: Impossible",
+            year: None,
+            tmdb_id: 954,
+        };
+        assert_eq!(
+            movie.file_path(Path::new("Movies"), None, "mp4"),
+            Path::new(
+                "Movies/Mission - Impossible [tmdbid-954]/Mission - Impossible [tmdbid-954].mp4"
+            )
+        );
+    }
+
+    #[test]
+    fn episode_paths() {
+        let series = SeriesName {
+            title: "Friends",
+            year: Some(1994),
+            tmdb_id: 1668,
+        };
+        let root = Path::new("/lib/Shows");
+        assert_eq!(
+            series.episode_path(root, 2, 3, None, "mkv"),
+            Path::new(
+                "/lib/Shows/Friends (1994) [tmdbid-1668]/Season 02/Friends (1994) S02E03.mkv"
+            )
+        );
+        assert_eq!(
+            series.episode_path(root, 1, 1, Some(2), "mkv"),
+            Path::new(
+                "/lib/Shows/Friends (1994) [tmdbid-1668]/Season 01/Friends (1994) S01E01-E02.mkv"
+            )
+        );
+        assert_eq!(
+            series.episode_path(root, 0, 4, Some(4), "mkv"),
+            Path::new(
+                "/lib/Shows/Friends (1994) [tmdbid-1668]/Season 00/Friends (1994) S00E04.mkv"
+            )
+        );
+        assert_eq!(
+            series.episode_path(root, 12, 104, None, ""),
+            Path::new(
+                "/lib/Shows/Friends (1994) [tmdbid-1668]/Season 12/Friends (1994) S12E104.mkv"
+            )
+        );
+    }
+}

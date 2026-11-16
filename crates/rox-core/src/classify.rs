@@ -1,0 +1,490 @@
+//! Decide what a group of titles is: a film, a set of TV episodes, or unclear.
+//!
+//! Works on durations and sizes only, so the same logic serves a scanned disc
+//! and a folder of already-ripped files. All thresholds are starting values to
+//! be tuned against real discs.
+
+use serde::{Deserialize, Serialize};
+
+/// The facts about one title that classification needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TitleFacts {
+    pub id: u32,
+    pub duration_secs: u32,
+    pub size_bytes: Option<u64>,
+    /// MakeMKV's segment map: cell ranges within the title's own title set.
+    pub segments_map: Option<String>,
+    /// Position in the disc's own ordering (original title id, or file order).
+    pub order: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum DiscKind {
+    /// A film. `alternates` are other feature-length titles (a second cut, or a
+    /// fullscreen version); when present the choice of `main` is a guess.
+    Movie { main: u32, alternates: Vec<u32> },
+    /// TV episodes in disc order. `doubles` are ids from `episodes` that run
+    /// about twice the usual length and probably hold two episodes.
+    Tv {
+        episodes: Vec<u32>,
+        doubles: Vec<u32>,
+    },
+    /// Not clear enough to act on without a person.
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DropReason {
+    /// Same content as another title.
+    Duplicate,
+    /// A "play all" title: the other titles joined together.
+    PlayAll,
+    /// Too short or too unlike the main content to be part of it.
+    Extra,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Classification {
+    pub kind: DiscKind,
+    /// Titles set aside, with the reason.
+    pub dropped: Vec<(u32, DropReason)>,
+}
+
+const MIN_FEATURE_SECS: u32 = 60 * 60;
+const TV_MEDIAN_RANGE_SECS: std::ops::RangeInclusive<u32> = (18 * 60)..=(75 * 60);
+const CLUSTER_TOLERANCE: f64 = 0.20;
+const MAX_ALTERNATES: usize = 2;
+/// Subset search for play-all detection is exponential; skip it beyond this.
+const MAX_PLAY_ALL_PARTS: usize = 16;
+
+pub fn classify(titles: &[TitleFacts]) -> Classification {
+    let mut dropped = Vec::new();
+    let mut live: Vec<&TitleFacts> = titles.iter().filter(|t| t.duration_secs > 0).collect();
+
+    drop_duplicates(&mut live, &mut dropped);
+    drop_play_all(&mut live, &mut dropped);
+
+    let kind = decide(&live, &mut dropped);
+    dropped.sort_by_key(|(id, _)| *id);
+    Classification { kind, dropped }
+}
+
+fn drop_duplicates(live: &mut Vec<&TitleFacts>, dropped: &mut Vec<(u32, DropReason)>) {
+    let mut kept: Vec<&TitleFacts> = Vec::new();
+    for title in live.drain(..) {
+        if kept.iter().any(|k| same_content(k, title)) {
+            dropped.push((title.id, DropReason::Duplicate));
+        } else {
+            kept.push(title);
+        }
+    }
+    *live = kept;
+}
+
+/// Two titles hold the same content when their length and size both match.
+///
+/// A segment map alone proves nothing: on a DVD it counts cells within the
+/// title's own title set, so unrelated titles often share one (four different
+/// trailers can all be `1-2`). It is only used to rule a match out.
+fn same_content(a: &TitleFacts, b: &TitleFacts) -> bool {
+    let same_length = a.duration_secs.abs_diff(b.duration_secs) <= 1;
+    let same_size = match (a.size_bytes, b.size_bytes) {
+        (Some(sa), Some(sb)) if sa > 0 && sb > 0 => {
+            (sa.abs_diff(sb) as f64) / (sa.max(sb) as f64) <= 0.005
+        }
+        _ => false,
+    };
+    let maps_agree = match (&a.segments_map, &b.segments_map) {
+        (Some(ma), Some(mb)) => ma == mb,
+        _ => true,
+    };
+    same_length && same_size && maps_agree
+}
+
+/// Remove titles whose length is the sum of two or more others.
+///
+/// A play-all title is built from the same segments as the episodes, so its
+/// length matches their total almost exactly; the tolerance only covers the
+/// rounding of each duration to whole seconds.
+fn drop_play_all(live: &mut Vec<&TitleFacts>, dropped: &mut Vec<(u32, DropReason)>) {
+    loop {
+        let Some((longest_idx, longest)) = live
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, t)| t.duration_secs)
+            .map(|(i, t)| (i, *t))
+        else {
+            return;
+        };
+        let others: Vec<u32> = live
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != longest_idx)
+            .map(|(_, t)| t.duration_secs)
+            .collect();
+        if !is_sum_of_subset(longest.duration_secs, &others) {
+            return;
+        }
+        dropped.push((longest.id, DropReason::PlayAll));
+        live.remove(longest_idx);
+    }
+}
+
+fn is_sum_of_subset(target: u32, parts: &[u32]) -> bool {
+    if parts.len() < 2 || parts.len() > MAX_PLAY_ALL_PARTS {
+        return false;
+    }
+    (1u32..(1 << parts.len())).any(|mask| {
+        let count = mask.count_ones();
+        if count < 2 {
+            return false;
+        }
+        let sum: u32 = parts
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| mask & (1 << i) != 0)
+            .map(|(_, d)| *d)
+            .sum();
+        sum.abs_diff(target) <= count + 2
+    })
+}
+
+fn decide(live: &[&TitleFacts], dropped: &mut Vec<(u32, DropReason)>) -> DiscKind {
+    let mut by_length: Vec<&TitleFacts> = live.to_vec();
+    by_length.sort_by_key(|t| std::cmp::Reverse(t.duration_secs));
+    let Some(longest) = by_length.first().copied() else {
+        return DiscKind::Unknown;
+    };
+    let second = by_length.get(1).map_or(0, |t| t.duration_secs);
+
+    let cluster = best_cluster(live);
+    let dominant_feature =
+        longest.duration_secs >= MIN_FEATURE_SECS && longest.duration_secs >= second * 2;
+
+    if dominant_feature {
+        // A feature plus three or more episode-like titles could be a TV disc
+        // with a feature-length pilot. Do not guess.
+        if cluster.as_ref().is_some_and(|c| c.members.len() >= 3) {
+            return DiscKind::Unknown;
+        }
+        drop_rest(live, &[longest.id], dropped);
+        return DiscKind::Movie {
+            main: longest.id,
+            alternates: Vec::new(),
+        };
+    }
+
+    if let Some(cluster) = cluster {
+        let lo = (f64::from(cluster.median) * 2.0 * (1.0 - CLUSTER_TOLERANCE)) as u32;
+        let hi = (f64::from(cluster.median) * 2.0 * (1.0 + CLUSTER_TOLERANCE)) as u32;
+        let doubles: Vec<u32> = live
+            .iter()
+            .filter(|t| !cluster.members.contains(&t.id))
+            .filter(|t| (lo..=hi).contains(&t.duration_secs))
+            .map(|t| t.id)
+            .collect();
+
+        let mut episodes: Vec<&TitleFacts> = live
+            .iter()
+            .filter(|t| cluster.members.contains(&t.id) || doubles.contains(&t.id))
+            .copied()
+            .collect();
+        episodes.sort_by_key(|t| (t.order, t.id));
+        let episodes: Vec<u32> = episodes.iter().map(|t| t.id).collect();
+        drop_rest(live, &episodes, dropped);
+        return DiscKind::Tv { episodes, doubles };
+    }
+
+    // No dominant feature and no episode cluster: several feature-length titles
+    // (two cuts, or widescreen and fullscreen).
+    let features: Vec<&TitleFacts> = by_length
+        .iter()
+        .filter(|t| t.duration_secs >= MIN_FEATURE_SECS)
+        .copied()
+        .collect();
+    if features.is_empty() || features.len() > MAX_ALTERNATES + 1 {
+        return DiscKind::Unknown;
+    }
+    let ids: Vec<u32> = features.iter().map(|t| t.id).collect();
+    drop_rest(live, &ids, dropped);
+    DiscKind::Movie {
+        main: ids[0],
+        alternates: ids[1..].to_vec(),
+    }
+}
+
+fn drop_rest(live: &[&TitleFacts], keep: &[u32], dropped: &mut Vec<(u32, DropReason)>) {
+    dropped.extend(
+        live.iter()
+            .filter(|t| !keep.contains(&t.id))
+            .map(|t| (t.id, DropReason::Extra)),
+    );
+}
+
+struct Cluster {
+    members: Vec<u32>,
+    median: u32,
+}
+
+/// The largest group of two or more titles of similar length whose median is
+/// in the range typical of a TV episode.
+fn best_cluster(live: &[&TitleFacts]) -> Option<Cluster> {
+    let mut best: Option<Cluster> = None;
+    for centre in live {
+        let c = f64::from(centre.duration_secs);
+        let mut members: Vec<&TitleFacts> = live
+            .iter()
+            .filter(|t| {
+                let d = f64::from(t.duration_secs);
+                d >= c * (1.0 - CLUSTER_TOLERANCE) && d <= c * (1.0 + CLUSTER_TOLERANCE)
+            })
+            .copied()
+            .collect();
+        if members.len() < 2 {
+            continue;
+        }
+        members.sort_by_key(|t| t.duration_secs);
+        let median = members[members.len() / 2].duration_secs;
+        if !TV_MEDIAN_RANGE_SECS.contains(&median) {
+            continue;
+        }
+        if best
+            .as_ref()
+            .is_none_or(|b| members.len() > b.members.len())
+        {
+            best = Some(Cluster {
+                members: members.iter().map(|t| t.id).collect(),
+                median,
+            });
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn titles(durations_min: &[f64]) -> Vec<TitleFacts> {
+        durations_min
+            .iter()
+            .enumerate()
+            .map(|(i, m)| TitleFacts {
+                id: i as u32,
+                duration_secs: (m * 60.0) as u32,
+                size_bytes: Some((m * 60.0 * 600_000.0) as u64 + i as u64 * 50_000_000),
+                segments_map: None,
+                order: i as u32,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn film_with_short_extras() {
+        let c = classify(&titles(&[93.0, 12.5, 8.0, 3.0]));
+        assert_eq!(
+            c.kind,
+            DiscKind::Movie {
+                main: 0,
+                alternates: vec![]
+            }
+        );
+        assert_eq!(
+            c.dropped,
+            vec![
+                (1, DropReason::Extra),
+                (2, DropReason::Extra),
+                (3, DropReason::Extra)
+            ]
+        );
+    }
+
+    #[test]
+    fn single_title_film() {
+        let c = classify(&titles(&[101.0]));
+        assert_eq!(
+            c.kind,
+            DiscKind::Movie {
+                main: 0,
+                alternates: vec![]
+            }
+        );
+        assert!(c.dropped.is_empty());
+    }
+
+    #[test]
+    fn film_with_two_long_featurettes_is_still_a_film() {
+        let c = classify(&titles(&[120.0, 25.0, 24.0]));
+        assert!(matches!(c.kind, DiscKind::Movie { main: 0, .. }));
+    }
+
+    #[test]
+    fn four_episodes() {
+        let c = classify(&titles(&[44.0, 43.5, 45.0, 44.2]));
+        assert_eq!(
+            c.kind,
+            DiscKind::Tv {
+                episodes: vec![0, 1, 2, 3],
+                doubles: vec![]
+            }
+        );
+    }
+
+    #[test]
+    fn episodes_with_play_all_title() {
+        // Title 0 is exactly the four episodes joined.
+        let mut t = titles(&[0.0, 22.0, 21.5, 22.5, 22.0]);
+        t[0].duration_secs = t[1..].iter().map(|x| x.duration_secs).sum();
+        let c = classify(&t);
+        assert_eq!(
+            c.kind,
+            DiscKind::Tv {
+                episodes: vec![1, 2, 3, 4],
+                doubles: vec![]
+            }
+        );
+        assert_eq!(c.dropped, vec![(0, DropReason::PlayAll)]);
+    }
+
+    #[test]
+    fn episodes_follow_disc_order_not_id_order() {
+        let mut t = titles(&[44.0, 43.0, 45.0]);
+        t[0].order = 3;
+        t[1].order = 1;
+        t[2].order = 2;
+        let c = classify(&t);
+        assert_eq!(
+            c.kind,
+            DiscKind::Tv {
+                episodes: vec![1, 2, 0],
+                doubles: vec![]
+            }
+        );
+    }
+
+    #[test]
+    fn feature_length_title_beside_episodes_is_not_guessed() {
+        // Over an hour and twice the next title, but three episode-length
+        // titles sit beside it: a film with featurettes, or a long pilot?
+        let c = classify(&titles(&[95.0, 44.0, 43.2, 45.5]));
+        assert_eq!(c.kind, DiscKind::Unknown);
+    }
+
+    #[test]
+    fn double_length_episode_is_kept_and_marked() {
+        let c = classify(&titles(&[53.5, 26.0, 25.0, 27.2]));
+        assert_eq!(
+            c.kind,
+            DiscKind::Tv {
+                episodes: vec![0, 1, 2, 3],
+                doubles: vec![0]
+            }
+        );
+        let c = classify(&titles(&[88.0, 44.0, 43.2, 45.5]));
+        assert_eq!(
+            c.kind,
+            DiscKind::Tv {
+                episodes: vec![0, 1, 2, 3],
+                doubles: vec![0]
+            }
+        );
+    }
+
+    #[test]
+    fn episodes_with_short_extras() {
+        let c = classify(&titles(&[44.0, 43.0, 45.0, 4.0, 2.5]));
+        assert_eq!(
+            c.kind,
+            DiscKind::Tv {
+                episodes: vec![0, 1, 2],
+                doubles: vec![]
+            }
+        );
+        assert_eq!(
+            c.dropped,
+            vec![(3, DropReason::Extra), (4, DropReason::Extra)]
+        );
+    }
+
+    #[test]
+    fn equal_segment_maps_alone_do_not_make_duplicates() {
+        // Seen on a real disc: four different trailers, all with map "1-2".
+        let mut t = titles(&[2.3, 2.7, 2.5, 2.1]);
+        for title in &mut t {
+            title.segments_map = Some("1-2".into());
+        }
+        let c = classify(&t);
+        assert!(c.dropped.iter().all(|(_, r)| *r != DropReason::Duplicate));
+    }
+
+    #[test]
+    fn differing_segment_maps_rule_out_a_duplicate() {
+        let mut t = titles(&[95.0, 95.0]);
+        t[1].size_bytes = t[0].size_bytes;
+        t[0].segments_map = Some("1-20".into());
+        t[1].segments_map = Some("21-40".into());
+        let c = classify(&t);
+        assert!(c.dropped.is_empty());
+        assert_eq!(
+            c.kind,
+            DiscKind::Movie {
+                main: 0,
+                alternates: vec![1]
+            }
+        );
+    }
+
+    #[test]
+    fn duplicates_by_length_and_size() {
+        let mut t = titles(&[95.0, 95.0]);
+        t[1].size_bytes = t[0].size_bytes;
+        let c = classify(&t);
+        assert_eq!(c.dropped, vec![(1, DropReason::Duplicate)]);
+        assert!(matches!(c.kind, DiscKind::Movie { main: 0, .. }));
+    }
+
+    #[test]
+    fn two_cuts_of_a_film_are_alternates() {
+        // Same length, clearly different size: widescreen and fullscreen.
+        let c = classify(&titles(&[98.0, 98.0, 6.0]));
+        assert_eq!(
+            c.kind,
+            DiscKind::Movie {
+                main: 0,
+                alternates: vec![1]
+            }
+        );
+        // Theatrical and extended.
+        let c = classify(&titles(&[112.0, 128.0]));
+        assert_eq!(
+            c.kind,
+            DiscKind::Movie {
+                main: 1,
+                alternates: vec![0]
+            }
+        );
+    }
+
+    #[test]
+    fn decoy_titles_are_not_guessed() {
+        let c = classify(&titles(&[100.0, 100.1, 100.2, 100.3, 100.4, 100.5]));
+        assert_eq!(c.kind, DiscKind::Unknown);
+    }
+
+    #[test]
+    fn nothing_usable() {
+        assert_eq!(classify(&[]).kind, DiscKind::Unknown);
+        assert_eq!(classify(&titles(&[5.0, 3.0])).kind, DiscKind::Unknown);
+        assert_eq!(classify(&titles(&[40.0])).kind, DiscKind::Unknown);
+    }
+
+    #[test]
+    fn extras_that_happen_to_add_up_are_not_play_all() {
+        // 30 + 62 = 92 minutes exactly would be suspicious; real extras are off
+        // by far more than the few-second tolerance.
+        let c = classify(&titles(&[92.0, 30.3, 61.2]));
+        assert!(c.dropped.iter().all(|(_, r)| *r != DropReason::PlayAll));
+    }
+}

@@ -1,0 +1,346 @@
+//! What the app is doing and has done: one job per disc, the drive loop's
+//! current activity, and the events sent to a user interface.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::identify::MovieCandidate;
+use crate::makemkv::DriveState;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    /// Reading the disc's table of contents.
+    Scanning,
+    /// Deciding what the disc is and looking it up.
+    Identifying,
+    Ripping,
+    /// Ripped, but a person has to say what it is. Files wait in staging.
+    NeedsReview,
+    /// Ripped and identified, but the library folder is not reachable.
+    WaitingForLibrary,
+    /// Queued for, or in the middle of, the move into the library.
+    Moving,
+    Done,
+    Failed,
+    /// The app stopped while this disc was in progress. Partial files are gone.
+    Interrupted,
+    /// Stopped by the user mid-rip.
+    Cancelled,
+    /// Ripped, then thrown away from the review queue.
+    Discarded,
+}
+
+impl JobState {
+    /// True while the disc is in the drive and being worked on.
+    pub fn uses_drive(self) -> bool {
+        matches!(self, Self::Scanning | Self::Identifying | Self::Ripping)
+    }
+
+    /// True once nothing more will happen to the job by itself.
+    pub fn is_finished(self) -> bool {
+        matches!(
+            self,
+            Self::Done | Self::Failed | Self::Interrupted | Self::Cancelled | Self::Discarded
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    Movie,
+    Tv,
+    Unknown,
+}
+
+/// Why a job is waiting for a person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewReason {
+    /// The label says nothing about the content (`DVD_VIDEO`).
+    GenericLabel,
+    /// Nothing was found for the label.
+    NoMatch,
+    /// Films were found, but none clearly enough to file unseen.
+    NotConfident,
+    /// Several feature-length titles; someone must pick the one to keep.
+    SeveralFeatures,
+    /// TV episodes. Episode mapping is not built yet.
+    Tv,
+    /// Could not tell a film from a set of episodes.
+    UnknownKind,
+    /// TMDB could not be reached or refused the key.
+    LookupFailed,
+    /// A different file is already at the destination.
+    Conflict,
+}
+
+/// The film a job is filed as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovieChoice {
+    pub tmdb_id: u64,
+    pub title: String,
+    pub year: Option<u32>,
+    pub poster_path: Option<String>,
+}
+
+/// A title chosen for ripping. `file` is set once it is on disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RippedTitle {
+    /// MakeMKV's title id from the scan.
+    pub title_id: u32,
+    pub duration_secs: Option<u32>,
+    /// Size reported by the scan, replaced by the real file size after the rip.
+    pub size_bytes: Option<u64>,
+    pub file: Option<PathBuf>,
+}
+
+/// One disc's trip through the pipeline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Job {
+    pub id: String,
+    /// Seconds since the Unix epoch.
+    pub created_at: u64,
+    pub finished_at: Option<u64>,
+    pub state: JobState,
+    /// Volume label of the disc.
+    pub label: String,
+    /// MakeMKV's name for the disc, which is often the real title.
+    pub disc_name: Option<String>,
+    pub kind: Option<JobKind>,
+    pub titles: Vec<RippedTitle>,
+    /// The title that holds the film, among `titles`.
+    pub main_title: Option<u32>,
+    /// Film candidates, best first.
+    pub candidates: Vec<MovieCandidate>,
+    pub choice: Option<MovieChoice>,
+    pub review: Option<ReviewReason>,
+    pub error: Option<String>,
+    /// This job's own folder inside the staging folder.
+    pub staging_dir: PathBuf,
+    /// Where the file ended up (or, for a conflict, where it would have gone).
+    pub target: Option<PathBuf>,
+    pub note: Option<String>,
+}
+
+impl Job {
+    pub fn new(id: String, label: String, staging_dir: PathBuf, now: u64) -> Self {
+        Self {
+            id,
+            created_at: now,
+            finished_at: None,
+            state: JobState::Scanning,
+            label,
+            disc_name: None,
+            kind: None,
+            titles: Vec::new(),
+            main_title: None,
+            candidates: Vec::new(),
+            choice: None,
+            review: None,
+            error: None,
+            staging_dir,
+            target: None,
+            note: None,
+        }
+    }
+
+    /// What to call this job when talking to a person.
+    pub fn display_name(&self) -> String {
+        if let Some(choice) = &self.choice {
+            return match choice.year {
+                Some(year) => format!("{} ({year})", choice.title),
+                None => choice.title.clone(),
+            };
+        }
+        self.disc_name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| {
+                if self.label.trim().is_empty() {
+                    "Unnamed disc".to_owned()
+                } else {
+                    self.label.clone()
+                }
+            })
+    }
+
+    /// The ripped file that holds the film, if it is on disk.
+    pub fn main_file(&self) -> Option<&PathBuf> {
+        let main = self.main_title?;
+        self.titles
+            .iter()
+            .find(|t| t.title_id == main)
+            .and_then(|t| t.file.as_ref())
+    }
+}
+
+/// Something that stops the drive loop until a person acts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Blocker {
+    /// First-run setup has not been finished.
+    SetupIncomplete,
+    MakemkvMissing,
+    /// MakeMKV's evaluation period has run out.
+    MakemkvExpired,
+    MakemkvTooOld,
+    TmdbKeyMissing,
+}
+
+/// What the drive loop is doing right now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Activity {
+    Starting,
+    Blocked {
+        blocker: Blocker,
+    },
+    Paused,
+    NoDrive,
+    WaitingForDisc {
+        tray_open: bool,
+    },
+    DiscLoading,
+    /// Working on the job with this id; the job's state says which step.
+    Working {
+        job_id: String,
+    },
+    /// The disc in the drive has been dealt with and is waiting to be removed.
+    DiscFinished {
+        job_id: Option<String>,
+    },
+    /// Something went wrong talking to the drive; the loop keeps retrying.
+    Trouble {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriveInfo {
+    pub name: String,
+    pub state: DriveState,
+    pub disc_label: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    Scan,
+    Rip,
+    Move,
+}
+
+/// Progress of the long-running step of one job.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Progress {
+    pub job_id: String,
+    pub stage: Stage,
+    /// MakeMKV's name for the current sub-task.
+    pub task: String,
+    /// Fraction of the whole stage, 0 to 1. `None` while there is nothing
+    /// meaningful to measure, such as MakeMKV opening the disc before a rip.
+    pub fraction: Option<f32>,
+    /// Which title is being ripped, counting from 1, and out of how many.
+    pub title_index: u32,
+    pub title_count: u32,
+    pub eta_secs: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    pub activity: Activity,
+    pub paused: bool,
+    pub drive: Option<DriveInfo>,
+}
+
+impl Default for Status {
+    fn default() -> Self {
+        Self {
+            activity: Activity::Starting,
+            paused: false,
+            drive: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeKind {
+    Done,
+    NeedsReview,
+    Failed,
+    WaitingForLibrary,
+}
+
+/// Something worth a desktop notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notice {
+    pub kind: NoticeKind,
+    pub title: String,
+    pub body: String,
+    pub job_id: Option<String>,
+}
+
+/// Everything a user interface needs when it first connects.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub status: Status,
+    /// Newest first.
+    pub jobs: Vec<Job>,
+}
+
+/// A change, sent to every connected user interface.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type", content = "data")]
+pub enum Event {
+    Status(Status),
+    /// A job was added or changed.
+    Job(Box<Job>),
+    Progress(Progress),
+    Notice(Notice),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_name_prefers_the_chosen_film() {
+        let mut job = Job::new("1".into(), "DVD_VIDEO".into(), "/s/1".into(), 0);
+        assert_eq!(job.display_name(), "DVD_VIDEO");
+        job.disc_name = Some("The Fisher King".into());
+        assert_eq!(job.display_name(), "The Fisher King");
+        job.choice = Some(MovieChoice {
+            tmdb_id: 177,
+            title: "The Fisher King".into(),
+            year: Some(1991),
+            poster_path: None,
+        });
+        assert_eq!(job.display_name(), "The Fisher King (1991)");
+
+        let blank = Job::new("2".into(), " ".into(), "/s/2".into(), 0);
+        assert_eq!(blank.display_name(), "Unnamed disc");
+    }
+
+    #[test]
+    fn events_have_a_stable_wire_shape() {
+        let event = Event::Status(Status {
+            activity: Activity::WaitingForDisc { tray_open: true },
+            ..Status::default()
+        });
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "status");
+        assert_eq!(json["data"]["activity"]["kind"], "waiting_for_disc");
+        assert_eq!(json["data"]["activity"]["tray_open"], true);
+
+        let blocked = serde_json::to_value(Activity::Blocked {
+            blocker: Blocker::MakemkvMissing,
+        })
+        .unwrap();
+        assert_eq!(blocked["kind"], "blocked");
+        assert_eq!(blocked["blocker"], "makemkv_missing");
+    }
+}

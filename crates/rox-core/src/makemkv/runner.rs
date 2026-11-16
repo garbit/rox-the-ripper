@@ -1,0 +1,542 @@
+//! Runs `makemkvcon` and turns its output into results.
+//!
+//! Only one `makemkvcon` may touch a drive at a time: a second process can
+//! crash a running rip. Callers must serialize calls to this type.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
+
+use super::codes;
+use super::config_file::{self, SelectionOverride};
+use super::model::{DiscScan, Drive, DriveState, Message, ScanBuilder};
+use super::robot::{RobotLine, parse_line};
+
+/// Titles shorter than this are ignored. Scan and rip must use the same value,
+/// because title ids are indexes among the titles that pass the filter.
+pub const DEFAULT_MIN_LENGTH_SECS: u32 = 120;
+
+const DRIVE_LIST_STALL: Duration = Duration::from_secs(60);
+const SCAN_STALL: Duration = Duration::from_secs(300);
+const RIP_STALL: Duration = Duration::from_secs(600);
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("makemkvcon was not found at {0}")]
+    NotFound(PathBuf),
+    #[error("could not start makemkvcon: {0}")]
+    Spawn(#[source] std::io::Error),
+    #[error("I/O error while talking to makemkvcon: {0}")]
+    Io(#[from] std::io::Error),
+    #[error(
+        "MakeMKV's evaluation period has expired; register MakeMKV or install the current version"
+    )]
+    EvaluationExpired,
+    #[error("this MakeMKV version is too old; install the current version")]
+    VersionTooOld,
+    #[error("MakeMKV could not open the disc")]
+    OpenFailed,
+    #[error("rip failed: {saved} saved, {failed} failed{}", .detail.as_ref().map(|d| format!(" ({d})")).unwrap_or_default())]
+    RipFailed {
+        saved: u32,
+        failed: u32,
+        detail: Option<String>,
+    },
+    #[error("makemkvcon produced no output for {} seconds and was stopped", .0.as_secs())]
+    Stalled(Duration),
+    #[error("cancelled")]
+    Cancelled,
+}
+
+/// What to read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// A drive by MakeMKV's index, as listed by [`MakeMkv::list_drives`].
+    Disc(u32),
+    /// A drive by operating-system device name.
+    Device(String),
+    /// An ISO image.
+    Iso(PathBuf),
+    /// A folder holding a disc's files (for example a `VIDEO_TS` backup).
+    Folder(PathBuf),
+}
+
+impl Source {
+    fn to_arg(&self) -> OsString {
+        let mut arg = OsString::new();
+        match self {
+            Self::Disc(index) => arg.push(format!("disc:{index}")),
+            Self::Device(name) => arg.push(format!("dev:{name}")),
+            Self::Iso(path) => {
+                arg.push("iso:");
+                arg.push(path);
+            }
+            Self::Folder(path) => {
+                arg.push("file:");
+                arg.push(path);
+            }
+        }
+        arg
+    }
+}
+
+/// Which titles to rip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleSelection {
+    /// Every title that passes the minimum-length filter.
+    All,
+    /// One title by the id reported in the scan.
+    One(u32),
+}
+
+/// Progress reported while scanning or ripping.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProgressEvent {
+    /// Fractions from 0.0 to 1.0 for the current sub-task and the whole job.
+    Progress {
+        current: f32,
+        total: f32,
+    },
+    CurrentTask(String),
+    /// A new overall phase began. `code` identifies it in any language (see
+    /// [`codes::SAVING_TO_MKV`]); a rip passes through several, and the
+    /// overall fraction in [`ProgressEvent::Progress`] restarts with each.
+    TotalTask {
+        code: u32,
+        name: String,
+    },
+    Message(Message),
+}
+
+/// Result of a completed rip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RipSummary {
+    pub saved: u32,
+    pub failed: u32,
+    /// Whether the requested track selection rule was in force. False when no
+    /// rule was asked for, or when this system's MakeMKV settings cannot be
+    /// written yet (every track is kept in that case).
+    pub selection_applied: bool,
+    /// MKV files present in the output folder afterwards, sorted by name.
+    pub files: Vec<PathBuf>,
+}
+
+/// Handle on a `makemkvcon` executable.
+#[derive(Debug, Clone)]
+pub struct MakeMkv {
+    exe: PathBuf,
+    min_length_secs: u32,
+    /// MakeMKV's own settings file, through which track selection is set.
+    settings_file: Option<PathBuf>,
+}
+
+impl MakeMkv {
+    pub fn new(exe: impl Into<PathBuf>) -> Self {
+        Self {
+            exe: exe.into(),
+            min_length_secs: DEFAULT_MIN_LENGTH_SECS,
+            settings_file: config_file::default_path(),
+        }
+    }
+
+    /// Use a different MakeMKV settings file (for tests).
+    #[must_use]
+    pub fn with_settings_file(mut self, path: Option<PathBuf>) -> Self {
+        self.settings_file = path;
+        self
+    }
+
+    #[must_use]
+    pub fn with_min_length(mut self, secs: u32) -> Self {
+        self.min_length_secs = secs;
+        self
+    }
+
+    pub fn exe(&self) -> &Path {
+        &self.exe
+    }
+
+    pub fn min_length_secs(&self) -> u32 {
+        self.min_length_secs
+    }
+
+    /// List optical drives and what is in them.
+    ///
+    /// Uses `info disc:9999`: MakeMKV prints every drive and then fails to open
+    /// the non-existent disc, which is expected and ignored.
+    pub async fn list_drives(&self) -> Result<Vec<Drive>, Error> {
+        let mut drives = Vec::new();
+        let mut log = MessageLog::default();
+        let args = vec!["--cache=1".into(), "info".into(), "disc:9999".into()];
+        self.run(args, DRIVE_LIST_STALL, &CancellationToken::new(), |line| {
+            drives.extend(Drive::from_line(&line));
+            log.push(&line);
+        })
+        .await?;
+        log.check_usable()?;
+        drives.retain(|d| d.state != DriveState::NoDrive);
+        Ok(drives)
+    }
+
+    /// Read a disc's table of contents. This takes around a minute on a DVD,
+    /// so progress is reported through `on_event`.
+    pub async fn scan(
+        &self,
+        source: &Source,
+        cancel: &CancellationToken,
+        mut on_event: impl FnMut(ProgressEvent),
+    ) -> Result<DiscScan, Error> {
+        let mut builder = ScanBuilder::default();
+        let mut log = MessageLog::default();
+        let args = vec![
+            "--progress=-same".into(),
+            self.min_length_arg(),
+            "info".into(),
+            source.to_arg(),
+        ];
+        self.run(args, SCAN_STALL, cancel, |line| {
+            builder.push(&line);
+            log.push(&line);
+            forward(line, &mut on_event);
+        })
+        .await?;
+        log.check_usable()?;
+        let scan = builder.finish(self.min_length_secs);
+        if scan.titles.is_empty() && log.has(codes::OPEN_FAILED) {
+            return Err(Error::OpenFailed);
+        }
+        Ok(scan)
+    }
+
+    /// Rip titles into `out_dir`, which is created if needed and should be empty.
+    ///
+    /// `selection_rule` chooses which audio and subtitle tracks are kept (see
+    /// [`super::selection`]); `None` leaves MakeMKV's own setting in force.
+    pub async fn rip(
+        &self,
+        source: &Source,
+        selection: TitleSelection,
+        out_dir: &Path,
+        selection_rule: Option<&str>,
+        cancel: &CancellationToken,
+        mut on_event: impl FnMut(ProgressEvent),
+    ) -> Result<RipSummary, Error> {
+        tokio::fs::create_dir_all(out_dir).await?;
+
+        // Held until the rip ends, then MakeMKV's previous setting is restored.
+        let track_override = match (selection_rule, &self.settings_file) {
+            (Some(rule), Some(path)) => Some(SelectionOverride::apply(path, rule)?),
+            _ => None,
+        };
+
+        let title_arg: OsString = match selection {
+            TitleSelection::All => "all".into(),
+            TitleSelection::One(id) => id.to_string().into(),
+        };
+        let args = vec![
+            "--progress=-same".into(),
+            self.min_length_arg(),
+            "mkv".into(),
+            source.to_arg(),
+            title_arg,
+            out_dir.as_os_str().to_owned(),
+        ];
+
+        let mut log = MessageLog::default();
+        self.run(args, RIP_STALL, cancel, |line| {
+            log.push(&line);
+            forward(line, &mut on_event);
+        })
+        .await?;
+
+        let (saved, failed) = log.rip_result()?;
+        Ok(RipSummary {
+            saved,
+            failed,
+            selection_applied: track_override.is_some(),
+            files: mkv_files(out_dir).await?,
+        })
+    }
+
+    fn min_length_arg(&self) -> OsString {
+        format!("--minlength={}", self.min_length_secs).into()
+    }
+
+    /// Run `makemkvcon --robot <args>`, feeding each output line to `on_line`.
+    ///
+    /// The process is killed if `cancel` fires or if it prints nothing for
+    /// `stall` (a damaged disc can leave MakeMKV retrying indefinitely).
+    async fn run(
+        &self,
+        args: Vec<OsString>,
+        stall: Duration,
+        cancel: &CancellationToken,
+        mut on_line: impl FnMut(RobotLine),
+    ) -> Result<(), Error> {
+        let mut command = Command::new(&self.exe);
+        command
+            .arg("--robot")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+
+        let mut child = command.spawn().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Error::NotFound(self.exe.clone())
+            } else {
+                Error::Spawn(e)
+            }
+        })?;
+        let stdout = child.stdout.take().expect("stdout was requested as piped");
+        let mut reader = BufReader::new(stdout);
+        let mut buf = Vec::new();
+
+        loop {
+            buf.clear();
+            tokio::select! {
+                () = cancel.cancelled() => {
+                    let _ = child.kill().await;
+                    return Err(Error::Cancelled);
+                }
+                read = timeout(stall, reader.read_until(b'\n', &mut buf)) => match read {
+                    Err(_) => {
+                        let _ = child.kill().await;
+                        return Err(Error::Stalled(stall));
+                    }
+                    Ok(Err(e)) => return Err(Error::Io(e)),
+                    Ok(Ok(0)) => break,
+                    Ok(Ok(_)) => on_line(parse_line(&String::from_utf8_lossy(&buf))),
+                },
+            }
+        }
+        // The exit status is not trusted: MakeMKV's result is in its messages.
+        let _ = child.wait().await;
+        Ok(())
+    }
+}
+
+/// Turn a robot line into a progress event, if it is one.
+fn forward(line: RobotLine, on_event: &mut impl FnMut(ProgressEvent)) {
+    match line {
+        RobotLine::Progress {
+            current,
+            total,
+            max,
+        } if max > 0 => on_event(ProgressEvent::Progress {
+            current: fraction(current, max),
+            total: fraction(total, max),
+        }),
+        RobotLine::CurrentTask { name, .. } => on_event(ProgressEvent::CurrentTask(name)),
+        RobotLine::TotalTask { code, name, .. } => {
+            on_event(ProgressEvent::TotalTask { code, name });
+        }
+        RobotLine::Message { .. } => {
+            if let Some(message) = Message::from_line(&line) {
+                on_event(ProgressEvent::Message(message));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn fraction(value: u32, max: u32) -> f32 {
+    (value as f32 / max as f32).clamp(0.0, 1.0)
+}
+
+async fn mkv_files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+    let mut files = Vec::new();
+    let mut entries = tokio::fs::read_dir(dir).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        let path = entry.path();
+        let is_mkv = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mkv"));
+        if is_mkv && entry.file_type().await?.is_file() {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// Collects `MSG` lines and decides what they mean.
+#[derive(Debug, Default)]
+pub(crate) struct MessageLog {
+    messages: Vec<Message>,
+}
+
+impl MessageLog {
+    pub(crate) fn push(&mut self, line: &RobotLine) {
+        self.messages.extend(Message::from_line(line));
+    }
+
+    fn has(&self, code: u32) -> bool {
+        self.messages.iter().any(|m| m.code == code)
+    }
+
+    fn last(&self, code: u32) -> Option<&Message> {
+        self.messages.iter().rev().find(|m| m.code == code)
+    }
+
+    /// Fail if MakeMKV said it cannot be used at all.
+    pub(crate) fn check_usable(&self) -> Result<(), Error> {
+        if codes::EVALUATION_EXPIRED.iter().any(|c| self.has(*c)) {
+            return Err(Error::EvaluationExpired);
+        }
+        if self.has(codes::VERSION_TOO_OLD) {
+            return Err(Error::VersionTooOld);
+        }
+        Ok(())
+    }
+
+    /// Outcome of a `mkv` run as `(saved, failed)`.
+    pub(crate) fn rip_result(&self) -> Result<(u32, u32), Error> {
+        self.check_usable()?;
+
+        let param = |m: &Message, i: usize| -> u32 {
+            m.params
+                .get(i)
+                .and_then(|p| p.trim().parse().ok())
+                .unwrap_or(0)
+        };
+        let counts = if let Some(m) = self.last(codes::COPY_COMPLETE_WITH_FAILURES) {
+            Some((param(m, 0), param(m, 1)))
+        } else {
+            self.last(codes::COPY_COMPLETE).map(|m| (param(m, 0), 0))
+        };
+
+        match counts {
+            Some((saved, failed)) if saved > 0 && failed == 0 => Ok((saved, failed)),
+            Some((saved, failed)) => Err(Error::RipFailed {
+                saved,
+                failed,
+                detail: self.last(codes::TITLE_SAVE_FAILED).map(|m| m.text.clone()),
+            }),
+            None if self.has(codes::OPEN_FAILED) => Err(Error::OpenFailed),
+            None => Err(Error::RipFailed {
+                saved: 0,
+                failed: 0,
+                detail: self
+                    .last(codes::TITLE_SAVE_FAILED)
+                    .or(self.messages.last())
+                    .map(|m| m.text.clone()),
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn log(lines: &[&str]) -> MessageLog {
+        let mut log = MessageLog::default();
+        for line in lines {
+            log.push(&parse_line(line));
+        }
+        log
+    }
+
+    #[test]
+    fn source_arguments() {
+        assert_eq!(Source::Disc(0).to_arg(), "disc:0");
+        assert_eq!(
+            Source::Device("/dev/rdisk5".into()).to_arg(),
+            "dev:/dev/rdisk5"
+        );
+        assert_eq!(
+            Source::Iso("/tmp/a b.iso".into()).to_arg(),
+            "iso:/tmp/a b.iso"
+        );
+        assert_eq!(
+            Source::Folder("/tmp/VIDEO_TS".into()).to_arg(),
+            "file:/tmp/VIDEO_TS"
+        );
+    }
+
+    #[test]
+    fn successful_rip() {
+        let log = log(&[
+            r#"MSG:5014,131072,2,"Saving 1 titles into directory /tmp/out","Saving %1 titles into directory %2","1","/tmp/out""#,
+            r#"MSG:5036,260,1,"Copy complete. 1 titles saved.","Copy complete. %1 titles saved.","1""#,
+        ]);
+        assert_eq!(log.rip_result().unwrap(), (1, 0));
+    }
+
+    #[test]
+    fn partial_failure_is_an_error() {
+        let log = log(&[
+            r#"MSG:5003,0,2,"Failed to save title 1 to file /tmp/out/title_t01.mkv","Failed to save title %1 to file %2","1","/tmp/out/title_t01.mkv""#,
+            r#"MSG:5037,260,2,"Copy complete. 1 titles saved, 1 failed.","Copy complete. %1 titles saved, %2 failed.","1","1""#,
+        ]);
+        match log.rip_result() {
+            Err(Error::RipFailed {
+                saved: 1,
+                failed: 1,
+                detail: Some(detail),
+            }) => assert!(detail.contains("title 1")),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn open_failure() {
+        let log = log(&[r#"MSG:5010,0,0,"Failed to open disc","Failed to open disc""#]);
+        assert!(matches!(log.rip_result(), Err(Error::OpenFailed)));
+    }
+
+    #[test]
+    fn expired_evaluation_wins_over_everything() {
+        for code in codes::EVALUATION_EXPIRED {
+            let line = format!(r#"MSG:{code},0,0,"Evaluation period has expired","x""#);
+            let log = log(&[
+                &line,
+                r#"MSG:5036,260,1,"Copy complete. 1 titles saved.","x","1""#,
+            ]);
+            assert!(matches!(log.check_usable(), Err(Error::EvaluationExpired)));
+            assert!(matches!(log.rip_result(), Err(Error::EvaluationExpired)));
+        }
+    }
+
+    #[test]
+    fn version_too_old() {
+        let log = log(&[r#"MSG:5021,0,0,"This application version is too old","x""#]);
+        assert!(matches!(log.check_usable(), Err(Error::VersionTooOld)));
+    }
+
+    #[test]
+    fn no_completion_message_is_a_failure() {
+        let log = log(&[r#"MSG:1005,0,1,"MakeMKV started","%1 started","MakeMKV""#]);
+        assert!(matches!(
+            log.rip_result(),
+            Err(Error::RipFailed {
+                saved: 0,
+                failed: 0,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn missing_executable_is_reported() {
+        let mkv = MakeMkv::new("/nonexistent/makemkvcon");
+        assert!(matches!(mkv.list_drives().await, Err(Error::NotFound(_))));
+    }
+
+    #[test]
+    fn progress_fraction_is_clamped() {
+        assert_eq!(fraction(0, 65536), 0.0);
+        assert_eq!(fraction(32768, 65536), 0.5);
+        assert_eq!(fraction(70000, 65536), 1.0);
+    }
+}

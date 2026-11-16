@@ -1,0 +1,243 @@
+//! User settings, stored as JSON so the app and the CLI read the same file.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::makemkv::{DEFAULT_MIN_LENGTH_SECS, TrackPolicy};
+
+const APP_DIR: &str = "rox-the-ripper";
+const DEFAULT_FOLDER: &str = "Rox the Ripper";
+const FALLBACK_LANGUAGE: &str = "en-US";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Jellyfin movies library.
+    pub movies_dir: PathBuf,
+    /// Jellyfin shows library.
+    pub shows_dir: PathBuf,
+    /// Where rips are written before they are identified and filed. Should be
+    /// on a local disk.
+    pub staging_dir: PathBuf,
+    /// TMDB v3 API key or v4 read access token.
+    pub tmdb_credential: Option<String>,
+    /// Language for titles, as an IETF tag such as `en-GB`.
+    pub language: String,
+    /// Path to `makemkvcon`; found automatically when unset.
+    pub makemkvcon_path: Option<PathBuf>,
+    pub min_length_secs: u32,
+    /// Which audio and subtitle tracks to keep.
+    pub tracks: TrackPolicy,
+    pub auto_eject: bool,
+    pub open_tray_when_idle: bool,
+    pub compress: bool,
+    pub extras: bool,
+    /// Set once first-run setup has been finished in the desktop app. Until
+    /// then the app does not touch the drive.
+    pub setup_done: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let base = dirs::video_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(DEFAULT_FOLDER);
+        Self {
+            movies_dir: base.join("Movies"),
+            shows_dir: base.join("Shows"),
+            staging_dir: base.join("Staging"),
+            tmdb_credential: None,
+            language: system_language(),
+            makemkvcon_path: None,
+            min_length_secs: DEFAULT_MIN_LENGTH_SECS,
+            tracks: TrackPolicy::default(),
+            auto_eject: true,
+            open_tray_when_idle: true,
+            compress: false,
+            extras: false,
+            setup_done: false,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    #[error("could not read settings at {path}: {source}")]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("the settings file at {path} is not valid: {source}")]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("could not save settings to {path}: {source}")]
+    Write {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+}
+
+impl Settings {
+    /// Standard location of the settings file for this user.
+    pub fn default_path() -> Option<PathBuf> {
+        Some(dirs::config_dir()?.join(APP_DIR).join("settings.json"))
+    }
+
+    /// Load settings. A missing file gives the defaults; missing fields are
+    /// filled from the defaults, so older files keep working.
+    pub fn load(path: &Path) -> Result<Self, SettingsError> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(source) => {
+                return Err(SettingsError::Read {
+                    path: path.to_owned(),
+                    source,
+                });
+            }
+        };
+        serde_json::from_str(&text).map_err(|source| SettingsError::Parse {
+            path: path.to_owned(),
+            source,
+        })
+    }
+
+    /// Save settings, replacing the file in one step so a crash cannot leave
+    /// it half-written.
+    pub fn save(&self, path: &Path) -> Result<(), SettingsError> {
+        let write = || -> io::Result<()> {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let temp = path.with_extension("json.tmp");
+            let json = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
+            fs::write(&temp, json)?;
+            restrict_to_owner(&temp)?;
+            fs::rename(&temp, path)
+        };
+        write().map_err(|source| SettingsError::Write {
+            path: path.to_owned(),
+            source,
+        })
+    }
+}
+
+/// The settings file holds an API key; keep other users out of it.
+#[cfg(unix)]
+fn restrict_to_owner(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn restrict_to_owner(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// The user's language as an IETF tag, from the environment.
+pub fn system_language() -> String {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .filter_map(|var| std::env::var(var).ok())
+        .find_map(|value| language_tag(&value))
+        .unwrap_or_else(|| FALLBACK_LANGUAGE.to_owned())
+}
+
+/// Convert a POSIX locale (`en_GB.UTF-8`) into an IETF tag (`en-GB`).
+fn language_tag(locale: &str) -> Option<String> {
+    let name = locale.split(['.', '@']).next()?;
+    let (language, region) = name.split_once('_')?;
+    let valid = language.len() == 2
+        && region.len() == 2
+        && language.chars().all(|c| c.is_ascii_lowercase())
+        && region.chars().all(|c| c.is_ascii_uppercase());
+    valid.then(|| format!("{language}-{region}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let dir = TempDir::new().unwrap();
+        let settings = Settings::load(&dir.path().join("none.json")).unwrap();
+        assert_eq!(settings, Settings::default());
+        assert!(settings.movies_dir.ends_with("Rox the Ripper/Movies"));
+        assert!(settings.shows_dir.ends_with("Rox the Ripper/Shows"));
+        assert!(!settings.compress);
+        assert!(!settings.extras);
+        assert_eq!(settings.min_length_secs, DEFAULT_MIN_LENGTH_SECS);
+    }
+
+    #[test]
+    fn round_trips_and_creates_its_folder() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("nested/settings.json");
+        let settings = Settings {
+            movies_dir: "/Volumes/Media/Movies".into(),
+            tmdb_credential: Some("secret".into()),
+            language: "en-GB".into(),
+            compress: true,
+            ..Settings::default()
+        };
+
+        settings.save(&path).unwrap();
+
+        assert_eq!(Settings::load(&path).unwrap(), settings);
+        assert!(!path.with_extension("json.tmp").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("settings.json");
+        Settings::default().save(&path).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn partial_file_is_filled_from_defaults() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, r#"{"language": "fr-FR", "unknown_future_field": 1}"#).unwrap();
+        let settings = Settings::load(&path).unwrap();
+        assert_eq!(settings.language, "fr-FR");
+        assert_eq!(settings.movies_dir, Settings::default().movies_dir);
+    }
+
+    #[test]
+    fn invalid_file_is_an_error_not_a_silent_reset() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, "{not json").unwrap();
+        assert!(matches!(
+            Settings::load(&path),
+            Err(SettingsError::Parse { .. })
+        ));
+    }
+
+    #[test]
+    fn locale_to_language_tag() {
+        assert_eq!(language_tag("en_GB.UTF-8").as_deref(), Some("en-GB"));
+        assert_eq!(language_tag("de_DE").as_deref(), Some("de-DE"));
+        assert_eq!(language_tag("sr_RS@latin").as_deref(), Some("sr-RS"));
+        assert_eq!(language_tag("C"), None);
+        assert_eq!(language_tag("POSIX"), None);
+        assert_eq!(language_tag(""), None);
+    }
+}

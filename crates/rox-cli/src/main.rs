@@ -1,0 +1,893 @@
+//! `rox-cli`: drive Rox the Ripper's core from a terminal.
+
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail};
+use clap::{Parser, Subcommand};
+use rox_core::classify::{Classification, DiscKind, classify};
+use rox_core::identify::{MovieEvidence, MovieIdentification, Tmdb, best_label, identify_movie};
+use rox_core::jobs::pipeline::{
+    DiscReport, FileProbe, Outcome, Pipeline, PipelineEvent, ReviewReason, Stage, SystemTray,
+};
+use rox_core::library::{MovieName, check_library_root, mark_library_root};
+use rox_core::makemkv::{
+    DiscScan, Drive, DriveState, MakeMkv, ProgressEvent, Source, TitleSelection,
+};
+use rox_core::organise::{OrganisePlan, ProposalStatus, plan_folder};
+use rox_core::platform;
+use rox_core::settings::Settings;
+use rox_core::source::{scan_folder, title_facts};
+use tokio_util::sync::CancellationToken;
+
+/// Environment variable holding a TMDB API key or read access token.
+const TMDB_ENV: &str = "ROX_TMDB_KEY";
+
+#[derive(Parser)]
+#[command(
+    name = "rox-cli",
+    version,
+    about = "Command-line front end for Rox the Ripper"
+)]
+struct Cli {
+    /// Settings file (defaults to the app's standard location).
+    #[arg(long, global = true)]
+    settings: Option<PathBuf>,
+
+    /// Path to makemkvcon (found automatically when omitted).
+    #[arg(long, global = true)]
+    makemkvcon: Option<PathBuf>,
+
+    /// Ignore titles shorter than this many seconds.
+    #[arg(long, global = true)]
+    min_length: Option<u32>,
+
+    /// TMDB API key or read access token (or set ROX_TMDB_KEY).
+    #[arg(long, global = true)]
+    tmdb_key: Option<String>,
+
+    /// Language for titles, such as en-GB.
+    #[arg(long, global = true)]
+    language: Option<String>,
+
+    /// Print results as JSON.
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// Also show MakeMKV's own messages.
+    #[arg(long, global = true)]
+    verbose: bool,
+
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// List optical drives and the discs in them.
+    Drives,
+    /// Read a disc's titles without ripping.
+    Scan {
+        /// MakeMKV drive index (see `drives`).
+        #[arg(long, default_value_t = 0)]
+        disc: u32,
+    },
+    /// Work out what a disc is and where it would be filed, without ripping.
+    Identify {
+        /// MakeMKV drive index (see `drives`).
+        #[arg(long, default_value_t = 0)]
+        disc: u32,
+    },
+    /// Rip titles from a disc to MKV files.
+    Rip {
+        /// MakeMKV drive index (see `drives`).
+        #[arg(long, default_value_t = 0)]
+        disc: u32,
+        /// Title id from `scan`, or `all`.
+        #[arg(long, default_value = "all")]
+        title: String,
+        /// Folder to write MKV files into.
+        #[arg(long)]
+        out: PathBuf,
+        /// MakeMKV track selection rule to apply for this rip (advanced).
+        #[arg(long, allow_hyphen_values = true)]
+        selection_rule: Option<String>,
+    },
+    /// Do everything for the disc in the drive: identify it, rip it, file it
+    /// into the library and open the tray.
+    Run {
+        /// MakeMKV drive index. Defaults to the first drive holding a disc.
+        #[arg(long)]
+        disc: Option<u32>,
+    },
+    /// Set up the library folders rips are filed into.
+    Library {
+        #[command(subcommand)]
+        action: LibraryCmd,
+    },
+    /// Preview how a folder of earlier rips would be filed. Changes nothing.
+    Organise {
+        /// Folder to scan.
+        dir: PathBuf,
+    },
+    /// Open the drive tray.
+    Eject {
+        /// Operating-system device of the drive, if there is more than one.
+        #[arg(long)]
+        device: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum LibraryCmd {
+    /// Create the library and staging folders, mark them, and remember them.
+    Init {
+        /// Jellyfin movies folder.
+        #[arg(long)]
+        movies: Option<PathBuf>,
+        /// Jellyfin shows folder.
+        #[arg(long)]
+        shows: Option<PathBuf>,
+        /// Local folder rips are written to before they are filed.
+        #[arg(long)]
+        staging: Option<PathBuf>,
+    },
+    /// Show the folders in use and whether they are reachable.
+    Show,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let settings = load_settings(&cli)?;
+    let cancel = CancellationToken::new();
+    tokio::spawn({
+        let cancel = cancel.clone();
+        async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                cancel.cancel();
+            }
+        }
+    });
+
+    match &cli.command {
+        Cmd::Drives => {
+            let mut status = Status::new(cli.verbose);
+            status.note("Asking MakeMKV for drives (about 10 seconds)");
+            let drives = makemkv(&settings)?.list_drives().await;
+            status.finish();
+            let drives = drives?;
+            if cli.json {
+                print_json(&drives)?;
+            } else {
+                print_drives(&drives);
+            }
+        }
+        Cmd::Scan { disc } => {
+            let scan = scan_disc(&settings, *disc, &cancel, cli.verbose).await?;
+            if cli.json {
+                print_json(&scan)?;
+            } else {
+                print_scan(&scan);
+            }
+        }
+        Cmd::Identify { disc } => {
+            let tmdb = tmdb(&settings)?;
+            let scan = scan_disc(&settings, *disc, &cancel, cli.verbose).await?;
+            identify(&scan, &tmdb, &settings, cli.json).await?;
+        }
+        Cmd::Rip {
+            disc,
+            title,
+            out,
+            selection_rule,
+        } => {
+            let selection = parse_selection(title)?;
+            let started = Instant::now();
+            let mut status = Status::new(cli.verbose);
+            status.note("Opening the disc (about a minute before ripping starts)");
+            let summary = makemkv(&settings)?
+                .rip(
+                    &Source::Disc(*disc),
+                    selection,
+                    out,
+                    selection_rule.as_deref(),
+                    &cancel,
+                    |event| {
+                        status.event(event);
+                    },
+                )
+                .await;
+            status.finish();
+            let summary = summary?;
+            println!(
+                "Saved {} title(s) in {}:",
+                summary.saved,
+                format_duration(started.elapsed().as_secs() as u32)
+            );
+            for file in &summary.files {
+                println!("  {}", file.display());
+            }
+        }
+        Cmd::Run { disc } => {
+            let report = run_disc(&settings, *disc, &cancel, cli.verbose).await?;
+            if cli.json {
+                print_json(&report)?;
+            } else {
+                print_report(&report);
+            }
+        }
+        Cmd::Library { action } => library(&cli, settings, action)?,
+        Cmd::Organise { dir } => {
+            let tmdb = tmdb(&settings)?;
+            let root = dir.clone();
+            let scan = tokio::task::spawn_blocking(move || scan_folder(&root))
+                .await?
+                .with_context(|| format!("could not scan {}", dir.display()))?;
+            let plan = plan_folder(&scan, &tmdb, &settings.movies_dir).await?;
+            if cli.json {
+                print_json(&plan)?;
+            } else {
+                print_plan(&plan, &settings.movies_dir);
+            }
+        }
+        Cmd::Eject { device } => {
+            platform::eject(device.as_deref()).await?;
+            println!("Tray opened.");
+        }
+    }
+    Ok(())
+}
+
+/// Run the whole pipeline for one disc.
+async fn run_disc(
+    settings: &Settings,
+    disc: Option<u32>,
+    cancel: &CancellationToken,
+    verbose: bool,
+) -> Result<DiscReport> {
+    let tmdb = tmdb(settings)?;
+    let makemkv = makemkv(settings)?;
+    // Fail before a long rip, not after it.
+    if check_library_root(&settings.movies_dir).is_err() {
+        bail!(
+            "The movies library folder {} is not set up or not reachable. \
+             Run `rox-cli library init` first (or reconnect the drive it is on).",
+            settings.movies_dir.display()
+        );
+    }
+
+    let mut status = Status::new(verbose);
+    status.note("Looking for a disc");
+    let drives = makemkv.list_drives().await?;
+    let drive = match disc {
+        Some(index) => drives.iter().find(|d| d.index == index),
+        None => drives.iter().find(|d| d.state == DriveState::Inserted),
+    }
+    .ok_or_else(|| anyhow!("No disc found. Insert one and push the tray shut."))?;
+    if drive.state != DriveState::Inserted {
+        bail!(
+            "Drive {} has no disc ready ({:?}).",
+            drive.index,
+            drive.state
+        );
+    }
+
+    let job_id = format!(
+        "job-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    );
+    let pipeline = Pipeline {
+        reader: &makemkv,
+        meta: &tmdb,
+        tray: &SystemTray,
+        probe: &FileProbe,
+        settings,
+    };
+    let report = pipeline
+        .process(drive, &job_id, cancel, &mut |event| match event {
+            PipelineEvent::Stage(stage) => status.note(&match stage {
+                Stage::Scanning => "Reading the disc (about a minute)".to_owned(),
+                Stage::Identifying => "Looking it up".to_owned(),
+                Stage::Ripping { title, number, of } => {
+                    format!("Ripping title {title} ({number} of {of})")
+                }
+                Stage::Verifying => "Checking the file".to_owned(),
+                Stage::Ejecting => "Opening the tray".to_owned(),
+                Stage::Filing => "Filing into the library".to_owned(),
+            }),
+            PipelineEvent::Task { name } => status.event(ProgressEvent::CurrentTask(name)),
+            PipelineEvent::Progress { current, total } => {
+                status.event(ProgressEvent::Progress { current, total });
+            }
+            PipelineEvent::Identified { identification } => {
+                if let Some(best) = identification.best() {
+                    status.note(&format!(
+                        "{}: {}{}",
+                        if identification.confident {
+                            "Identified"
+                        } else {
+                            "Best guess"
+                        },
+                        best.movie.title,
+                        best.movie.year.map_or(String::new(), |y| format!(" ({y})")),
+                    ));
+                }
+            }
+        })
+        .await;
+    status.finish();
+    Ok(report?)
+}
+
+fn print_report(report: &DiscReport) {
+    match &report.outcome {
+        Outcome::Filed { path } => println!("Filed:\n  {}", path.display()),
+        Outcome::WaitingForLibrary { file, target } => println!(
+            "Ripped, but the library folder is not reachable.\n  waiting: {}\n  will go to: {}",
+            file.display(),
+            target.display()
+        ),
+        Outcome::NeedsReview { reason, files } => {
+            let why = match reason {
+                ReviewReason::TvEpisodes => {
+                    "these look like TV episodes, which are not filed automatically yet".to_owned()
+                }
+                ReviewReason::UnclearDisc => {
+                    "could not tell what the main content of this disc is".to_owned()
+                }
+                ReviewReason::NoMatch => "no film matched this disc's name".to_owned(),
+                ReviewReason::NotConfident => {
+                    "a film was found, but not with enough certainty".to_owned()
+                }
+                ReviewReason::AlternateVersions => {
+                    "the disc has more than one feature-length title".to_owned()
+                }
+                ReviewReason::LookupFailed { detail } => format!("the lookup failed ({detail})"),
+                ReviewReason::DestinationExists { path } => {
+                    format!("a different file is already at {}", path.display())
+                }
+            };
+            println!("Ripped, but needs review: {why}.");
+            for file in files {
+                println!("  {}", file.display());
+            }
+            println!("Details: {}", report.job_dir.join("job.json").display());
+        }
+    }
+    if let Some(error) = &report.eject_error {
+        println!("The tray did not open: {error}");
+    }
+}
+
+fn library(cli: &Cli, mut settings: Settings, action: &LibraryCmd) -> Result<()> {
+    match action {
+        LibraryCmd::Init {
+            movies,
+            shows,
+            staging,
+        } => {
+            if let Some(dir) = movies {
+                settings.movies_dir.clone_from(dir);
+            }
+            if let Some(dir) = shows {
+                settings.shows_dir.clone_from(dir);
+            }
+            if let Some(dir) = staging {
+                settings.staging_dir.clone_from(dir);
+            }
+            for dir in [&settings.movies_dir, &settings.shows_dir] {
+                std::fs::create_dir_all(dir)
+                    .with_context(|| format!("could not create {}", dir.display()))?;
+                mark_library_root(dir)?;
+            }
+            std::fs::create_dir_all(&settings.staging_dir)
+                .with_context(|| format!("could not create {}", settings.staging_dir.display()))?;
+
+            let path = cli
+                .settings
+                .clone()
+                .or_else(Settings::default_path)
+                .ok_or_else(|| anyhow!("no settings location is available on this system"))?;
+            // Keys given on the command line or in the environment are for this
+            // run only; do not write them to disk unless they were already there.
+            let on_disk = Settings::load(&path)?;
+            settings.tmdb_credential = on_disk.tmdb_credential;
+            settings.save(&path)?;
+            println!("Library folders are ready:");
+            print_library(&settings);
+            println!("Saved to {}", path.display());
+        }
+        LibraryCmd::Show => print_library(&settings),
+    }
+    Ok(())
+}
+
+fn print_library(settings: &Settings) {
+    let state = |dir: &Path| {
+        if check_library_root(dir).is_ok() {
+            "ready"
+        } else if dir.is_dir() {
+            "exists but is not marked as a library (run `library init`)"
+        } else {
+            "not reachable"
+        }
+    };
+    println!(
+        "  Movies:  {}  [{}]",
+        settings.movies_dir.display(),
+        state(&settings.movies_dir)
+    );
+    println!(
+        "  Shows:   {}  [{}]",
+        settings.shows_dir.display(),
+        state(&settings.shows_dir)
+    );
+    println!(
+        "  Staging: {}  [{}]",
+        settings.staging_dir.display(),
+        if settings.staging_dir.is_dir() {
+            "ready"
+        } else {
+            "not created yet"
+        }
+    );
+}
+
+/// Scan a disc, showing progress while MakeMKV reads it.
+async fn scan_disc(
+    settings: &Settings,
+    disc: u32,
+    cancel: &CancellationToken,
+    verbose: bool,
+) -> Result<DiscScan> {
+    let mut status = Status::new(verbose);
+    status.note("Reading the disc (about a minute)");
+    let scan = makemkv(settings)?
+        .scan(&Source::Disc(disc), cancel, |event| status.event(event))
+        .await;
+    status.finish();
+    Ok(scan?)
+}
+
+/// Live progress on stderr.
+///
+/// In a terminal it is one line that updates in place. When output is being
+/// captured it is a plain line per step and per 10%, so logs stay readable.
+struct Status {
+    live: bool,
+    verbose: bool,
+    task: String,
+    last_draw: Instant,
+    last_tenth: u32,
+    drawn: bool,
+}
+
+impl Status {
+    fn new(verbose: bool) -> Self {
+        Self {
+            live: std::io::stderr().is_terminal(),
+            verbose,
+            task: String::new(),
+            last_draw: Instant::now() - Duration::from_secs(1),
+            last_tenth: 0,
+            drawn: false,
+        }
+    }
+
+    fn note(&mut self, text: &str) {
+        self.clear();
+        eprintln!("{text}...");
+    }
+
+    fn event(&mut self, event: ProgressEvent) {
+        match event {
+            ProgressEvent::CurrentTask(name) => {
+                if name != self.task {
+                    self.task = name;
+                    self.last_tenth = 0;
+                    if !self.live {
+                        eprintln!("  {}", self.task);
+                    }
+                }
+            }
+            ProgressEvent::Progress { current, total } => {
+                if self.live {
+                    if self.last_draw.elapsed() >= Duration::from_millis(200) {
+                        self.last_draw = Instant::now();
+                        eprint!(
+                            "\r\x1b[2K  {:<28} {:5.1}%   overall {:5.1}%",
+                            self.task,
+                            current * 100.0,
+                            total * 100.0
+                        );
+                        let _ = std::io::stderr().flush();
+                        self.drawn = true;
+                    }
+                } else {
+                    let tenth = (current * 10.0) as u32;
+                    if tenth > self.last_tenth && tenth < 10 {
+                        self.last_tenth = tenth;
+                        eprintln!("    {}%", tenth * 10);
+                    }
+                }
+            }
+            ProgressEvent::TotalTask { .. } => {}
+            ProgressEvent::Message(message) => {
+                if self.verbose {
+                    self.clear();
+                    eprintln!("  [{}] {}", message.code, message.text);
+                }
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        if self.drawn {
+            eprint!("\r\x1b[2K");
+            let _ = std::io::stderr().flush();
+            self.drawn = false;
+        }
+    }
+
+    fn finish(&mut self) {
+        self.clear();
+    }
+}
+
+/// Settings from the file, with command-line flags and the environment on top.
+fn load_settings(cli: &Cli) -> Result<Settings> {
+    let mut settings = match cli.settings.clone().or_else(Settings::default_path) {
+        Some(path) => Settings::load(&path)?,
+        None => Settings::default(),
+    };
+    if let Some(path) = &cli.makemkvcon {
+        settings.makemkvcon_path = Some(path.clone());
+    }
+    if let Some(secs) = cli.min_length {
+        settings.min_length_secs = secs;
+    }
+    if let Some(language) = &cli.language {
+        settings.language.clone_from(language);
+    }
+    if let Some(key) = cli
+        .tmdb_key
+        .clone()
+        .or_else(|| std::env::var(TMDB_ENV).ok())
+    {
+        settings.tmdb_credential = Some(key);
+    }
+    Ok(settings)
+}
+
+fn makemkv(settings: &Settings) -> Result<MakeMkv> {
+    let explicit = settings.makemkvcon_path.as_deref();
+    let exe = platform::find_makemkvcon(explicit).ok_or_else(|| match explicit {
+        Some(path) => anyhow!("makemkvcon was not found at {}", path.display()),
+        None => anyhow!(
+            "MakeMKV was not found. Install it from https://www.makemkv.com/download/ \
+             or pass --makemkvcon <path>."
+        ),
+    })?;
+    Ok(MakeMkv::new(exe).with_min_length(settings.min_length_secs))
+}
+
+fn tmdb(settings: &Settings) -> Result<Tmdb> {
+    let Some(credential) = settings
+        .tmdb_credential
+        .as_deref()
+        .filter(|c| !c.trim().is_empty())
+    else {
+        bail!(
+            "A TMDB API key is needed. Create a free one at \
+             https://www.themoviedb.org/settings/api, then pass --tmdb-key <key> \
+             or set {TMDB_ENV}."
+        );
+    };
+    Ok(Tmdb::new(credential, &settings.language)?)
+}
+
+fn parse_selection(title: &str) -> Result<TitleSelection> {
+    if title.eq_ignore_ascii_case("all") {
+        return Ok(TitleSelection::All);
+    }
+    let id = title
+        .parse()
+        .with_context(|| format!("--title must be a title id or `all`, not `{title}`"))?;
+    Ok(TitleSelection::One(id))
+}
+
+/// Classify a scanned disc, look it up, and report where it would be filed.
+async fn identify(scan: &DiscScan, tmdb: &Tmdb, settings: &Settings, json: bool) -> Result<()> {
+    let classification = classify(&title_facts(scan));
+    let label = best_label(scan.labels());
+
+    let identification = match &classification.kind {
+        DiscKind::Movie { main, .. } => {
+            let title = scan.titles.iter().find(|t| t.id == *main);
+            let evidence = MovieEvidence {
+                label: &label,
+                duration_secs: title.and_then(|t| t.duration_secs),
+                frame_rate: title.and_then(|t| t.frame_rate()),
+            };
+            Some(identify_movie(tmdb, &evidence).await?)
+        }
+        _ => None,
+    };
+    let target = identification
+        .as_ref()
+        .and_then(MovieIdentification::best)
+        .map(|best| {
+            MovieName {
+                title: &best.movie.title,
+                year: best.movie.year,
+                tmdb_id: best.movie.id,
+            }
+            .file_path(&settings.movies_dir, None, "mkv")
+        });
+
+    if json {
+        return print_json(&serde_json::json!({
+            "label": label,
+            "classification": classification,
+            "identification": identification,
+            "target": target,
+        }));
+    }
+
+    println!(
+        "Disc:  {} [{}]",
+        scan.name.as_deref().unwrap_or("(unnamed)"),
+        scan.volume_name.as_deref().unwrap_or("-")
+    );
+    print_classification(scan, &classification);
+    if label.generic {
+        println!("Label: says nothing about the content, so there is nothing to search for.");
+    } else {
+        println!("Search: \"{}\"", label.query);
+    }
+    let Some(identification) = identification else {
+        println!("Result: needs review (only films are identified so far).");
+        return Ok(());
+    };
+    if identification.candidates.is_empty() {
+        println!("Result: no film found; needs review.");
+        return Ok(());
+    }
+    println!("Candidates:");
+    for candidate in &identification.candidates {
+        println!(
+            "  {:.2}  {}{}  tmdb {}  {}  {}",
+            candidate.score,
+            candidate.movie.title,
+            candidate
+                .movie
+                .year
+                .map_or(String::new(), |y| format!(" ({y})")),
+            candidate.movie.id,
+            candidate
+                .runtime_mins
+                .map_or("runtime unknown".into(), |m| format!("{m} min")),
+            candidate
+                .runtime_delta_mins
+                .map_or(String::new(), |d| format!("(off by {d:.1} min)")),
+        );
+    }
+    if identification.confident {
+        println!("Result: confident match.");
+    } else {
+        println!("Result: not certain; needs review.");
+    }
+    if let Some(target) = target {
+        println!("Would file as:\n  {}", target.display());
+    }
+    Ok(())
+}
+
+fn print_classification(scan: &DiscScan, classification: &Classification) {
+    let length = |id: u32| -> String {
+        scan.titles
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.duration_secs)
+            .map_or("?".into(), format_duration)
+    };
+    match &classification.kind {
+        DiscKind::Movie { main, alternates } => {
+            println!("Kind:  film (title {main}, {})", length(*main));
+            for id in alternates {
+                println!("       also feature-length: title {id} ({})", length(*id));
+            }
+        }
+        DiscKind::Tv { episodes, doubles } => {
+            println!("Kind:  TV, {} episode title(s)", episodes.len());
+            for id in episodes {
+                let double = if doubles.contains(id) {
+                    "  (double length)"
+                } else {
+                    ""
+                };
+                println!("       title {id} ({}){double}", length(*id));
+            }
+        }
+        DiscKind::Unknown => println!("Kind:  unclear"),
+    }
+    for (id, reason) in &classification.dropped {
+        println!(
+            "       set aside: title {id} ({}) as {reason:?}",
+            length(*id)
+        );
+    }
+}
+
+fn print_json(value: &impl serde::Serialize) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(value)?);
+    Ok(())
+}
+
+fn print_drives(drives: &[Drive]) {
+    if drives.is_empty() {
+        println!("No optical drives found.");
+        return;
+    }
+    for drive in drives {
+        let disc = if drive.disc_name.is_empty() {
+            "-"
+        } else {
+            &drive.disc_name
+        };
+        println!(
+            "disc:{}  {:<12}  {:<24}  {}  {}",
+            drive.index,
+            format!("{:?}", drive.state),
+            disc,
+            drive.drive_name,
+            drive.device.as_deref().unwrap_or("")
+        );
+    }
+}
+
+fn print_scan(scan: &DiscScan) {
+    println!(
+        "{}  [{}]  ({} title(s) of at least {}s)",
+        scan.name.as_deref().unwrap_or("(unnamed disc)"),
+        scan.volume_name.as_deref().unwrap_or("-"),
+        scan.titles.len(),
+        scan.min_length_secs
+    );
+    for title in &scan.titles {
+        let audio: Vec<&str> = title
+            .streams
+            .iter()
+            .filter(|s| s.kind.as_deref() == Some("Audio"))
+            .filter_map(|s| s.lang_code.as_deref())
+            .collect();
+        println!(
+            "  {:>2}  {:>8}  {:>9}  {:>2} ch  {:>6} fps  segs {:<12}  audio {}",
+            title.id,
+            title.duration_secs.map_or("?".into(), format_duration),
+            title.size_bytes.map_or("?".into(), format_size),
+            title.chapters.map_or("?".into(), |c| c.to_string()),
+            title.frame_rate().map_or("?".into(), |r| r.to_string()),
+            title.segments_map.as_deref().unwrap_or("-"),
+            if audio.is_empty() {
+                "-".to_owned()
+            } else {
+                audio.join(",")
+            },
+        );
+    }
+}
+
+fn print_plan(plan: &OrganisePlan, movies_root: &Path) {
+    const SECTIONS: &[(ProposalStatus, &str)] = &[
+        (ProposalStatus::Ready, "READY TO FILE"),
+        (ProposalStatus::NeedsChoice, "NEEDS A CHOICE"),
+        (ProposalStatus::Conflict, "ALREADY IN THE LIBRARY"),
+        (ProposalStatus::TvPending, "TV EPISODES (not handled yet)"),
+        (ProposalStatus::Unmatched, "NOT IDENTIFIED"),
+        (ProposalStatus::Unreadable, "UNREADABLE (never moved)"),
+        (ProposalStatus::Skipped, "LEFT IN PLACE"),
+    ];
+    let relative = |path: &Path, base: &Path| -> String {
+        path.strip_prefix(base)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    };
+
+    println!(
+        "Scanned {}: {} video file(s)",
+        plan.root.display(),
+        plan.proposals.len()
+    );
+    for (status, heading) in SECTIONS {
+        let rows: Vec<_> = plan
+            .proposals
+            .iter()
+            .filter(|p| p.status == *status)
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        println!("\n{heading} ({})", rows.len());
+        for proposal in rows {
+            println!("  {}", relative(&proposal.source, &plan.root));
+            if let Some(target) = &proposal.target {
+                let arrow = if *status == ProposalStatus::Ready {
+                    "->"
+                } else {
+                    "best guess:"
+                };
+                println!("    {arrow} {}", relative(target, movies_root));
+            }
+            if let Some(note) = &proposal.note {
+                println!("    {note}");
+            }
+        }
+    }
+    let organised = plan.count(ProposalStatus::Organised);
+    if organised > 0 {
+        println!("\nALREADY ORGANISED ({organised}): left alone");
+    }
+    println!(
+        "\nFilms would go under {}.\nThis was a preview: nothing was changed.",
+        movies_root.display()
+    );
+}
+
+fn format_duration(secs: u32) -> String {
+    format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+}
+
+fn format_size(bytes: u64) -> String {
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    let bytes = bytes as f64;
+    if bytes >= GB {
+        format!("{:.2} GB", bytes / GB)
+    } else {
+        format!("{:.0} MB", bytes / MB)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn title_selection() {
+        assert_eq!(parse_selection("all").unwrap(), TitleSelection::All);
+        assert_eq!(parse_selection("ALL").unwrap(), TitleSelection::All);
+        assert_eq!(parse_selection("3").unwrap(), TitleSelection::One(3));
+        assert!(parse_selection("three").is_err());
+    }
+
+    #[test]
+    fn formatting() {
+        assert_eq!(format_duration(5587), "1:33:07");
+        assert_eq!(format_duration(59), "0:00:59");
+        assert_eq!(format_size(5 * 1024 * 1024 * 1024), "5.00 GB");
+        assert_eq!(format_size(10 * 1024 * 1024), "10 MB");
+    }
+
+    #[test]
+    fn cli_definition_is_valid() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn missing_tmdb_key_explains_how_to_get_one() {
+        let settings = Settings {
+            tmdb_credential: None,
+            ..Settings::default()
+        };
+        let message = tmdb(&settings).err().unwrap().to_string();
+        assert!(message.contains("themoviedb.org"));
+        assert!(message.contains(TMDB_ENV));
+    }
+}

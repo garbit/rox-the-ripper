@@ -1,0 +1,15 @@
+//! The running app: a loop that watches the drive and takes each disc through
+//! scan, identify, rip and eject, plus a queue that files finished rips into
+//! the library. It has no user interface; one connects with
+//! [`Engine::subscribe`] and sends commands through the other methods.
+
+pub mod engine;
+pub mod model;
+pub mod pipeline;
+pub mod store;
+
+pub use engine::{AppPaths, CommandError, Engine, Host, Options, SystemHost};
+pub use model::{
+    Activity, Blocker, DriveInfo, Event, Job, JobKind, JobState, MovieChoice, Notice, NoticeKind,
+    Progress, ReviewReason, RippedTitle, Snapshot, Stage, Status,
+};
