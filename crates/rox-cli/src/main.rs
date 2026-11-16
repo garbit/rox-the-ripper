@@ -8,7 +8,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use rox_core::classify::{Classification, DiscKind, classify};
 use rox_core::identify::{
-    Metadata, MovieEvidence, MovieIdentification, Tmdb, TvMetadata, best_label, identify_movie,
+    Metadata, MovieEvidence, MovieIdentification, Tmdb, TvDoubt, TvMetadata, best_label,
+    identify_movie,
 };
 use rox_core::jobs::pipeline::{
     DiscReport, FileProbe, Outcome, Pipeline, PipelineEvent, ReviewReason, Stage, SystemTray,
@@ -503,6 +504,25 @@ impl<'a> Ripper<'a> {
                         ));
                     }
                 }
+                PipelineEvent::IdentifiedTv { identification } => {
+                    if let Some(series) = identification.series() {
+                        status.note(&format!(
+                            "{}: {}{}{}",
+                            if identification.confident() {
+                                "Identified"
+                            } else {
+                                "Best guess"
+                            },
+                            series.name,
+                            series.year.map_or(String::new(), |y| format!(" ({y})")),
+                            identification
+                                .season
+                                .map_or(String::new(), |n| format!(", season {n}")),
+                        ));
+                    }
+                }
+                // The disc's name and MakeMKV's phases are not shown here.
+                PipelineEvent::Scanned { .. } | PipelineEvent::Phase { .. } => {}
             })
             .await;
         status.finish();
@@ -582,17 +602,36 @@ async fn watch(
 
 fn print_report(report: &DiscReport) {
     match &report.outcome {
-        Outcome::Filed { path } => println!("Filed:\n  {}", path.display()),
-        Outcome::WaitingForLibrary { file, target } => println!(
-            "Ripped, but the library folder is not reachable.\n  waiting: {}\n  will go to: {}",
-            file.display(),
-            target.display()
+        Outcome::Filed { paths } => {
+            println!("Filed:");
+            for path in paths {
+                println!("  {}", path.display());
+            }
+        }
+        Outcome::AlreadyInLibrary { path } => println!(
+            "Already in the library, so this disc was not ripped:\n  {}",
+            path.display()
         ),
+        Outcome::WaitingForLibrary { pending } => {
+            println!("Ripped, but the library folder is not reachable. Waiting to be filed:");
+            for filing in pending {
+                println!(
+                    "  {}\n    will go to: {}",
+                    filing.file.display(),
+                    filing.target.display()
+                );
+            }
+        }
         Outcome::NeedsReview { reason, files } => {
             let why = match reason {
-                ReviewReason::TvEpisodes => {
-                    "these look like TV episodes, which are not filed automatically yet".to_owned()
-                }
+                ReviewReason::TvUncertain { doubts } => format!(
+                    "these are TV episodes, but {}",
+                    doubts
+                        .iter()
+                        .map(|doubt| explain_tv_doubt(*doubt))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
                 ReviewReason::UnclearDisc => {
                     "could not tell what the main content of this disc is".to_owned()
                 }
@@ -605,7 +644,7 @@ fn print_report(report: &DiscReport) {
                 }
                 ReviewReason::LookupFailed { detail } => format!("the lookup failed ({detail})"),
                 ReviewReason::DestinationExists { path } => {
-                    format!("a different file is already at {}", path.display())
+                    format!("a file is already at {}", path.display())
                 }
             };
             println!("Ripped, but needs review: {why}.");
@@ -617,6 +656,20 @@ fn print_report(report: &DiscReport) {
     }
     if let Some(error) = &report.eject_error {
         println!("The tray did not open: {error}");
+    }
+}
+
+fn explain_tv_doubt(doubt: TvDoubt) -> &'static str {
+    match doubt {
+        TvDoubt::NoSeries => "no series matched the disc's name",
+        TvDoubt::SeriesUnclear => "more than one series fits the name",
+        TvDoubt::SeasonUnknown => "the disc does not say which season it is",
+        TvDoubt::StartUnknown => {
+            "it is not the first disc and the earlier episodes are not in the library"
+        }
+        TvDoubt::PastEndOfSeason => "the season does not have that many episodes",
+        TvDoubt::RuntimeMismatch => "an episode's length does not fit",
+        TvDoubt::RuntimesUnknown => "no running times are listed to check the order against",
     }
 }
 

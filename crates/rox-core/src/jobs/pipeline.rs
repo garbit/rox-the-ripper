@@ -1,10 +1,14 @@
 //! Take one disc from "in the drive" to "in the library".
 //!
-//! scan → classify → identify → rip → verify → eject → file.
+//! prepare (scan → classify → identify) → rip → verify → eject → file.
 //!
 //! Ripping never waits for a person. Anything that cannot be filed with
 //! confidence is still ripped and left in staging for review, with a
 //! `job.json` describing what is known about it.
+//!
+//! The steps are public so a caller with its own queueing (the app's engine
+//! files on a separate queue) can run them one at a time.
+//! [`Pipeline::process`] runs them in order.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -13,8 +17,13 @@ use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::classify::{Classification, DiscKind, classify};
-use crate::identify::{Metadata, MovieEvidence, MovieIdentification, best_label, identify_movie};
-use crate::library::{MoveError, MoveOutcome, MovieName, move_into_library};
+use crate::identify::{
+    EpisodeTitle, Metadata, MovieEvidence, MovieIdentification, TvDoubt, TvEvidence,
+    TvIdentification, TvMetadata, best_label, identify_movie, identify_tv,
+};
+use crate::library::{
+    MoveError, MoveOutcome, MovieName, SeriesName, last_filed_episode, move_into_library,
+};
 use crate::makemkv::{
     self, DiscScan, Drive, MakeMkv, ProgressEvent, RipSummary, SelectionContext, Source, Title,
     TitleSelection, selection_rule,
@@ -134,14 +143,32 @@ pub enum PipelineEvent {
     Task {
         name: String,
     },
-    /// Fractions from 0 to 1 for the current step and the stage as a whole.
+    /// MakeMKV began a new overall phase. `code` identifies it in any language
+    /// (see [`makemkv::codes::SAVING_TO_MKV`]); `Progress::total` restarts
+    /// with each phase, so only the saving phase measures the rip itself.
+    Phase {
+        code: u32,
+        name: String,
+    },
+    /// Fractions from 0 to 1 for the current step and the phase as a whole.
     Progress {
         current: f32,
         total: f32,
     },
-    /// The disc has been looked up.
+    /// The disc has been read. Sent before any lookup, so the disc can be
+    /// named even if identification fails.
+    Scanned {
+        disc_name: Option<String>,
+        volume_name: Option<String>,
+        classification: Classification,
+    },
+    /// A film disc has been looked up.
     Identified {
         identification: MovieIdentification,
+    },
+    /// A TV disc has been looked up.
+    IdentifiedTv {
+        identification: TvIdentification,
     },
 }
 
@@ -149,8 +176,8 @@ pub enum PipelineEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "reason")]
 pub enum ReviewReason {
-    /// TV episodes; mapping them to episode numbers is not built yet.
-    TvEpisodes,
+    /// TV episodes whose series, season or episode numbers are not certain.
+    TvUncertain { doubts: Vec<TvDoubt> },
     /// Could not tell what the disc's main content is.
     UnclearDisc,
     /// The disc's names say nothing, or no film matched them.
@@ -161,22 +188,71 @@ pub enum ReviewReason {
     AlternateVersions,
     /// The lookup itself failed (no network, bad key).
     LookupFailed { detail: String },
-    /// A different file is already at the destination.
+    /// A file is already at one of the destinations.
     DestinationExists { path: PathBuf },
+}
+
+/// A ripped file and where it belongs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Filing {
+    pub file: PathBuf,
+    pub target: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "outcome")]
 pub enum Outcome {
-    /// In the library.
-    Filed { path: PathBuf },
+    /// In the library: one path for a film, one per episode for TV.
+    Filed { paths: Vec<PathBuf> },
+    /// The library already holds this film or these episodes, so the disc
+    /// was not ripped.
+    AlreadyInLibrary { path: PathBuf },
     /// Ripped and waiting in staging for a person.
     NeedsReview {
         reason: ReviewReason,
         files: Vec<PathBuf>,
     },
     /// Ripped and identified, but the library folder is not reachable.
-    WaitingForLibrary { file: PathBuf, target: PathBuf },
+    WaitingForLibrary { pending: Vec<Filing> },
+}
+
+/// Which library a rip is filed into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Library {
+    Movies,
+    Shows,
+}
+
+/// What will happen to the ripped files, decided before ripping.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "plan")]
+pub enum FilingPlan {
+    /// File each ripped title; `targets[i]` is for [`Prepared::titles`]`[i]`.
+    File {
+        library: Library,
+        targets: Vec<PathBuf>,
+    },
+    /// Every target is already there. Nothing needs ripping.
+    AlreadyInLibrary { path: PathBuf },
+    /// Rip, then leave in staging for a person.
+    Review { reason: ReviewReason },
+}
+
+/// Everything decided about a disc before it is ripped.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Prepared {
+    pub scan: DiscScan,
+    pub classification: Classification,
+    /// Set for a film disc that could be looked up.
+    pub identification: Option<MovieIdentification>,
+    /// Set for a TV disc that could be looked up.
+    pub tv: Option<TvIdentification>,
+    /// Ids of the titles to rip, in order.
+    pub titles: Vec<u32>,
+    /// The track selection rule for the rip.
+    pub selection_rule: String,
+    pub plan: FilingPlan,
 }
 
 /// Everything that happened to one disc.
@@ -188,6 +264,7 @@ pub struct DiscReport {
     pub volume_name: Option<String>,
     pub classification: Classification,
     pub identification: Option<MovieIdentification>,
+    pub tv: Option<TvIdentification>,
     /// The track selection rule the rip used.
     pub selection_rule: String,
     pub outcome: Outcome,
@@ -225,8 +302,9 @@ pub struct Pipeline<'a, R, M, T, P> {
     pub settings: &'a Settings,
 }
 
-impl<R: DiscReader, M: Metadata, T: Tray, P: MediaProbe> Pipeline<'_, R, M, T, P> {
-    /// Process the disc in `drive`. `job_id` names the staging folder.
+impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe> Pipeline<'_, R, M, T, P> {
+    /// Process the disc in `drive` from start to finish. `job_id` names the
+    /// staging folder.
     pub async fn process(
         &self,
         drive: &Drive,
@@ -234,98 +312,27 @@ impl<R: DiscReader, M: Metadata, T: Tray, P: MediaProbe> Pipeline<'_, R, M, T, P
         cancel: &CancellationToken,
         on_event: Events<'_>,
     ) -> Result<DiscReport, PipelineError> {
-        on_event(PipelineEvent::Stage(Stage::Scanning));
-        let scan = self
-            .reader
-            .scan(drive.index, cancel, &mut forward(on_event))
-            .await
-            .map_err(PipelineError::Scan)?;
-
-        let classification = classify(&title_facts(&scan));
-        let (titles, mut review) = self.titles_to_rip(&scan, &classification)?;
-
-        on_event(PipelineEvent::Stage(Stage::Identifying));
-        let identification = match &classification.kind {
-            DiscKind::Movie { main, .. } => {
-                match self.identify(&scan, find_title(&scan, *main)).await {
-                    Ok(identification) => {
-                        on_event(PipelineEvent::Identified {
-                            identification: identification.clone(),
-                        });
-                        Some(identification)
-                    }
-                    Err(reason) => {
-                        review.get_or_insert(reason);
-                        None
-                    }
-                }
-            }
-            _ => None,
-        };
-        let confident_match = identification
-            .as_ref()
-            .filter(|i| i.confident)
-            .and_then(MovieIdentification::best);
-        if review.is_none() && confident_match.is_none() {
-            let found_any = identification
-                .as_ref()
-                .is_some_and(|i| !i.candidates.is_empty());
-            review = Some(if found_any {
-                ReviewReason::NotConfident
-            } else {
-                ReviewReason::NoMatch
-            });
-        }
-
-        // The original language is only trusted from a confident match; without
-        // it the rule keeps all audio.
-        let preferred = [self.settings.language.clone()];
-        let rule = selection_rule(
-            self.settings.tracks,
-            SelectionContext {
-                preferred: &preferred,
-                original: confident_match.and_then(|m| m.movie.original_language.as_deref()),
-            },
-            titles.iter().flat_map(|t| t.streams.iter()),
-        );
-
+        let prepared = self.prepare(drive, cancel, on_event).await?;
         let job_dir = self.settings.staging_dir.join(job_id);
-        let ripped = self
-            .rip_and_verify(drive, &titles, &job_dir, &rule, cancel, on_event)
-            .await;
 
+        let ripped = if matches!(prepared.plan, FilingPlan::AlreadyInLibrary { .. }) {
+            Ok(Vec::new())
+        } else {
+            self.rip(drive, &prepared, &job_dir, cancel, on_event).await
+        };
         // The disc is finished with either way, so free the drive before
         // reporting a failure.
-        let eject_error = if self.settings.auto_eject {
-            on_event(PipelineEvent::Stage(Stage::Ejecting));
-            self.tray
-                .eject(drive.device.as_deref())
-                .await
-                .err()
-                .map(|e| e.to_string())
-        } else {
-            None
-        };
-        let files = ripped?;
+        let eject_error = self.eject(drive, on_event).await;
+        let outcome = self.file(&prepared, ripped?, on_event).await?;
 
-        let outcome = match (review, confident_match) {
-            (None, Some(film)) => {
-                on_event(PipelineEvent::Stage(Stage::Filing));
-                let target = MovieName {
-                    title: &film.movie.title,
-                    year: film.movie.year,
-                    tmdb_id: film.movie.id,
-                }
-                .file_path(&self.settings.movies_dir, None, "mkv");
-                self.file(&files[0], target, on_event).await?
-            }
-            (Some(reason), _) => Outcome::NeedsReview { reason, files },
-            (None, None) => Outcome::NeedsReview {
-                reason: ReviewReason::NoMatch,
-                files,
-            },
-        };
-
+        let Prepared {
+            scan,
+            classification,
+            identification,
+            tv,
+            selection_rule,
+            ..
+        } = prepared;
         let report = DiscReport {
             job_id: job_id.to_owned(),
             job_dir: job_dir.clone(),
@@ -333,81 +340,223 @@ impl<R: DiscReader, M: Metadata, T: Tray, P: MediaProbe> Pipeline<'_, R, M, T, P
             volume_name: scan.volume_name.clone(),
             classification,
             identification,
-            selection_rule: rule,
+            tv,
+            selection_rule,
             outcome,
             eject_error,
         };
         match &report.outcome {
             Outcome::Filed { .. } => remove_empty_dirs(&job_dir),
+            // Nothing was ripped, so there is no staging folder.
+            Outcome::AlreadyInLibrary { .. } => {}
             // Leave a record beside the files so nothing known is lost.
-            _ => write_record(&job_dir, &report, &scan)?,
+            Outcome::NeedsReview { .. } | Outcome::WaitingForLibrary { .. } => {
+                write_record(&job_dir, &report, &scan)?;
+            }
         }
         Ok(report)
     }
 
-    /// Which titles to rip, and a reason for review if the disc is not a
-    /// straightforward film.
-    fn titles_to_rip<'s>(
-        &self,
-        scan: &'s DiscScan,
-        classification: &Classification,
-    ) -> Result<(Vec<&'s Title>, Option<ReviewReason>), PipelineError> {
-        let (ids, review): (Vec<u32>, Option<ReviewReason>) = match &classification.kind {
-            DiscKind::Movie { main, alternates } if alternates.is_empty() => (vec![*main], None),
-            DiscKind::Movie { main, alternates } => (
-                std::iter::once(*main)
-                    .chain(alternates.iter().copied())
-                    .collect(),
-                Some(ReviewReason::AlternateVersions),
-            ),
-            DiscKind::Tv { episodes, .. } => (episodes.clone(), Some(ReviewReason::TvEpisodes)),
-            DiscKind::Unknown => {
-                let mut by_length: Vec<&Title> = scan.titles.iter().collect();
-                by_length.sort_by_key(|t| std::cmp::Reverse(t.duration_secs));
-                (
-                    by_length
-                        .iter()
-                        .take(MAX_UNCLEAR_TITLES)
-                        .map(|t| t.id)
-                        .collect(),
-                    Some(ReviewReason::UnclearDisc),
-                )
-            }
-        };
-        let titles: Vec<&Title> = ids.iter().filter_map(|id| find_title(scan, *id)).collect();
-        if titles.is_empty() {
-            return Err(PipelineError::NothingToRip);
-        }
-        Ok((titles, review))
-    }
-
-    async fn identify(
-        &self,
-        scan: &DiscScan,
-        main: Option<&Title>,
-    ) -> Result<MovieIdentification, ReviewReason> {
-        let label = best_label(scan.labels());
-        let evidence = MovieEvidence {
-            label: &label,
-            duration_secs: main.and_then(|t| t.duration_secs),
-            frame_rate: main.and_then(Title::frame_rate),
-        };
-        identify_movie(self.meta, &evidence)
-            .await
-            .map_err(|e| ReviewReason::LookupFailed {
-                detail: e.to_string(),
-            })
-    }
-
-    async fn rip_and_verify(
+    /// Read the disc and decide everything that can be decided before
+    /// ripping: what it is, which titles to rip, which tracks to keep, and
+    /// where the result goes.
+    pub async fn prepare(
         &self,
         drive: &Drive,
-        titles: &[&Title],
+        cancel: &CancellationToken,
+        on_event: Events<'_>,
+    ) -> Result<Prepared, PipelineError> {
+        on_event(PipelineEvent::Stage(Stage::Scanning));
+        let scan = self
+            .reader
+            .scan(drive.index, cancel, &mut forward(on_event))
+            .await
+            .map_err(PipelineError::Scan)?;
+        let classification = classify(&title_facts(&scan));
+        on_event(PipelineEvent::Scanned {
+            disc_name: scan.name.clone(),
+            volume_name: scan.volume_name.clone(),
+            classification: classification.clone(),
+        });
+        let (titles, mut review) = titles_to_rip(&scan, &classification)?;
+
+        on_event(PipelineEvent::Stage(Stage::Identifying));
+        let label = best_label(scan.labels());
+        let mut identification = None;
+        let mut tv = None;
+        let mut filing: Option<(Library, Vec<PathBuf>)> = None;
+        // Only trusted from a confident match; without it all audio is kept.
+        let mut original_language: Option<String> = None;
+
+        match &classification.kind {
+            DiscKind::Movie { main, .. } => {
+                let main = find_title(&scan, *main);
+                let evidence = MovieEvidence {
+                    label: &label,
+                    duration_secs: main.and_then(|t| t.duration_secs),
+                    frame_rate: main.and_then(Title::frame_rate),
+                };
+                match identify_movie(self.meta, &evidence).await {
+                    Ok(found) => {
+                        on_event(PipelineEvent::Identified {
+                            identification: found.clone(),
+                        });
+                        match found.best().filter(|_| found.confident) {
+                            Some(film) => {
+                                original_language.clone_from(&film.movie.original_language);
+                                let target = MovieName {
+                                    title: &film.movie.title,
+                                    year: film.movie.year,
+                                    tmdb_id: film.movie.id,
+                                }
+                                .file_path(
+                                    &self.settings.movies_dir,
+                                    None,
+                                    "mkv",
+                                );
+                                filing = Some((Library::Movies, vec![target]));
+                            }
+                            None => {
+                                review.get_or_insert(if found.candidates.is_empty() {
+                                    ReviewReason::NoMatch
+                                } else {
+                                    ReviewReason::NotConfident
+                                });
+                            }
+                        }
+                        identification = Some(found);
+                    }
+                    Err(e) => {
+                        review.get_or_insert(ReviewReason::LookupFailed {
+                            detail: e.to_string(),
+                        });
+                    }
+                }
+            }
+            DiscKind::Tv { doubles, .. } => {
+                let episodes: Vec<EpisodeTitle> = titles
+                    .iter()
+                    .map(|t| EpisodeTitle {
+                        id: t.id,
+                        duration_secs: t.duration_secs.unwrap_or(0),
+                        double: doubles.contains(&t.id),
+                    })
+                    .collect();
+                let shows = &self.settings.shows_dir;
+                let evidence = TvEvidence {
+                    label: &label,
+                    titles: &episodes,
+                    frame_rate: titles.first().and_then(|t| t.frame_rate()),
+                    // The shows library is the record of what is already filed.
+                    last_filed: &|series, season| last_filed_episode(shows, series, season),
+                };
+                match identify_tv(self.meta, &evidence).await {
+                    Ok(found) => {
+                        on_event(PipelineEvent::IdentifiedTv {
+                            identification: found.clone(),
+                        });
+                        match (found.series(), found.season) {
+                            (Some(series), Some(season)) if found.confident() => {
+                                original_language.clone_from(&series.original_language);
+                                let name = SeriesName {
+                                    title: &series.name,
+                                    year: series.year,
+                                    tmdb_id: series.id,
+                                };
+                                let targets = found
+                                    .assignments
+                                    .iter()
+                                    .map(|a| {
+                                        name.episode_path(
+                                            shows,
+                                            season,
+                                            a.episode,
+                                            a.last_episode,
+                                            "mkv",
+                                        )
+                                    })
+                                    .collect();
+                                filing = Some((Library::Shows, targets));
+                            }
+                            _ => {
+                                review.get_or_insert(ReviewReason::TvUncertain {
+                                    doubts: found.doubts.clone(),
+                                });
+                            }
+                        }
+                        tv = Some(found);
+                    }
+                    Err(e) => {
+                        review.get_or_insert(ReviewReason::LookupFailed {
+                            detail: e.to_string(),
+                        });
+                    }
+                }
+            }
+            DiscKind::Unknown => {}
+        }
+
+        let preferred = [self.settings.language.clone()];
+        let rule = selection_rule(
+            self.settings.tracks,
+            SelectionContext {
+                preferred: &preferred,
+                original: original_language.as_deref(),
+            },
+            titles.iter().flat_map(|t| t.streams.iter()),
+        );
+
+        let plan = match (review, filing) {
+            (Some(reason), _) => FilingPlan::Review { reason },
+            (None, Some((library, targets))) => {
+                let present: Vec<&PathBuf> = targets.iter().filter(|t| t.exists()).collect();
+                if present.len() == targets.len() {
+                    // Ripping would only produce a file with nowhere to go.
+                    FilingPlan::AlreadyInLibrary {
+                        path: targets[0].clone(),
+                    }
+                } else if let Some(first) = present.first() {
+                    // Part of the disc is filed and part is not: do not guess.
+                    FilingPlan::Review {
+                        reason: ReviewReason::DestinationExists {
+                            path: (*first).clone(),
+                        },
+                    }
+                } else {
+                    FilingPlan::File { library, targets }
+                }
+            }
+            (None, None) => FilingPlan::Review {
+                reason: ReviewReason::NoMatch,
+            },
+        };
+
+        Ok(Prepared {
+            titles: titles.iter().map(|t| t.id).collect(),
+            scan,
+            classification,
+            identification,
+            tv,
+            selection_rule: rule,
+            plan,
+        })
+    }
+
+    /// Rip the prepared titles into `job_dir` and check each file is complete.
+    /// Returns the files in the same order as [`Prepared::titles`].
+    pub async fn rip(
+        &self,
+        drive: &Drive,
+        prepared: &Prepared,
         job_dir: &Path,
-        rule: &str,
         cancel: &CancellationToken,
         on_event: Events<'_>,
     ) -> Result<Vec<PathBuf>, PipelineError> {
+        let titles: Vec<&Title> = prepared
+            .titles
+            .iter()
+            .filter_map(|id| find_title(&prepared.scan, *id))
+            .collect();
         let mut files = Vec::with_capacity(titles.len());
         for (index, title) in titles.iter().enumerate() {
             on_event(PipelineEvent::Stage(Stage::Ripping {
@@ -423,7 +572,7 @@ impl<R: DiscReader, M: Metadata, T: Tray, P: MediaProbe> Pipeline<'_, R, M, T, P
                     drive.index,
                     title.id,
                     &out_dir,
-                    rule,
+                    &prepared.selection_rule,
                     cancel,
                     &mut forward(on_event),
                 )
@@ -446,6 +595,75 @@ impl<R: DiscReader, M: Metadata, T: Tray, P: MediaProbe> Pipeline<'_, R, M, T, P
         Ok(files)
     }
 
+    /// Open the tray, if the settings ask for it. Returns the reason if the
+    /// tray would not open; that never fails the disc.
+    pub async fn eject(&self, drive: &Drive, on_event: Events<'_>) -> Option<String> {
+        if !self.settings.auto_eject {
+            return None;
+        }
+        on_event(PipelineEvent::Stage(Stage::Ejecting));
+        self.tray
+            .eject(drive.device.as_deref())
+            .await
+            .err()
+            .map(|e| e.to_string())
+    }
+
+    /// Carry out the filing plan for ripped `files` (as returned by
+    /// [`Pipeline::rip`]). Does not touch the drive, so it can run while the
+    /// next disc is being read.
+    pub async fn file(
+        &self,
+        prepared: &Prepared,
+        files: Vec<PathBuf>,
+        on_event: Events<'_>,
+    ) -> Result<Outcome, PipelineError> {
+        let (library, targets) = match &prepared.plan {
+            FilingPlan::Review { reason } => {
+                return Ok(Outcome::NeedsReview {
+                    reason: reason.clone(),
+                    files,
+                });
+            }
+            FilingPlan::AlreadyInLibrary { path } => {
+                return Ok(Outcome::AlreadyInLibrary { path: path.clone() });
+            }
+            FilingPlan::File { library, targets } => (*library, targets),
+        };
+        on_event(PipelineEvent::Stage(Stage::Filing));
+        let root = match library {
+            Library::Movies => &self.settings.movies_dir,
+            Library::Shows => &self.settings.shows_dir,
+        };
+
+        let mut paths = Vec::with_capacity(files.len());
+        for (index, (file, target)) in files.iter().zip(targets).enumerate() {
+            match self.move_one(file, root, target, on_event).await? {
+                Moved::Done => paths.push(target.clone()),
+                // Whatever is left waits; earlier files are already in place.
+                Moved::LibraryUnavailable => {
+                    return Ok(Outcome::WaitingForLibrary {
+                        pending: files[index..]
+                            .iter()
+                            .zip(&targets[index..])
+                            .map(|(file, target)| Filing {
+                                file: file.clone(),
+                                target: target.clone(),
+                            })
+                            .collect(),
+                    });
+                }
+                Moved::Conflict(path) => {
+                    return Ok(Outcome::NeedsReview {
+                        reason: ReviewReason::DestinationExists { path },
+                        files: files[index..].to_vec(),
+                    });
+                }
+            }
+        }
+        Ok(Outcome::Filed { paths })
+    }
+
     /// Check the ripped file is complete: it must report a running time that
     /// matches the scan.
     fn verify(&self, title: &Title, file: &Path) -> Result<(), PipelineError> {
@@ -461,24 +679,25 @@ impl<R: DiscReader, M: Metadata, T: Tray, P: MediaProbe> Pipeline<'_, R, M, T, P
             let allowed = (f64::from(expected) * DURATION_TOLERANCE).max(2.0);
             if f64::from(actual.abs_diff(expected)) > allowed {
                 return Err(fail(format!(
-                    "the file runs {actual} seconds but the disc said {expected}"
+                    "the file runs {} but the disc said {}",
+                    clock(actual),
+                    clock(expected)
                 )));
             }
         }
         Ok(())
     }
 
-    async fn file(
+    async fn move_one(
         &self,
         source: &Path,
-        target: PathBuf,
+        root: &Path,
+        target: &Path,
         on_event: Events<'_>,
-    ) -> Result<Outcome, PipelineError> {
+    ) -> Result<Moved, PipelineError> {
         let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel::<(u64, u64)>();
         let moving = tokio::task::spawn_blocking({
-            let source = source.to_owned();
-            let root = self.settings.movies_dir.clone();
-            let target = target.clone();
+            let (source, root, target) = (source.to_owned(), root.to_owned(), target.to_owned());
             move || {
                 move_into_library(&source, &root, &target, &mut |done, total| {
                     let _ = progress_tx.send((done, total));
@@ -499,27 +718,67 @@ impl<R: DiscReader, M: Metadata, T: Tray, P: MediaProbe> Pipeline<'_, R, M, T, P
         }
 
         match moving.await.map_err(std::io::Error::other)? {
-            Ok(MoveOutcome::Renamed | MoveOutcome::Copied) => Ok(Outcome::Filed { path: target }),
+            Ok(MoveOutcome::Renamed | MoveOutcome::Copied) => Ok(Moved::Done),
             Ok(MoveOutcome::AlreadyThere) => {
                 // The library already holds these exact bytes.
                 std::fs::remove_file(source)?;
-                Ok(Outcome::Filed { path: target })
+                Ok(Moved::Done)
             }
-            Err(MoveError::LibraryUnavailable(_)) => Ok(Outcome::WaitingForLibrary {
-                file: source.to_owned(),
-                target,
-            }),
-            Err(MoveError::Conflict(path)) => Ok(Outcome::NeedsReview {
-                reason: ReviewReason::DestinationExists { path },
-                files: vec![source.to_owned()],
-            }),
+            Err(MoveError::LibraryUnavailable(_)) => Ok(Moved::LibraryUnavailable),
+            Err(MoveError::Conflict(path)) => Ok(Moved::Conflict(path)),
             Err(other) => Err(other.into()),
         }
     }
 }
 
+enum Moved {
+    Done,
+    LibraryUnavailable,
+    Conflict(PathBuf),
+}
+
+/// Which titles to rip, and a reason for review if the disc's shape alone
+/// rules out filing it unseen.
+fn titles_to_rip<'s>(
+    scan: &'s DiscScan,
+    classification: &Classification,
+) -> Result<(Vec<&'s Title>, Option<ReviewReason>), PipelineError> {
+    let (ids, review): (Vec<u32>, Option<ReviewReason>) = match &classification.kind {
+        DiscKind::Movie { main, alternates } if alternates.is_empty() => (vec![*main], None),
+        DiscKind::Movie { main, alternates } => (
+            std::iter::once(*main)
+                .chain(alternates.iter().copied())
+                .collect(),
+            Some(ReviewReason::AlternateVersions),
+        ),
+        DiscKind::Tv { episodes, .. } => (episodes.clone(), None),
+        DiscKind::Unknown => {
+            let mut by_length: Vec<&Title> = scan.titles.iter().collect();
+            by_length.sort_by_key(|t| std::cmp::Reverse(t.duration_secs));
+            (
+                by_length
+                    .iter()
+                    .take(MAX_UNCLEAR_TITLES)
+                    .map(|t| t.id)
+                    .collect(),
+                Some(ReviewReason::UnclearDisc),
+            )
+        }
+    };
+    let titles: Vec<&Title> = ids.iter().filter_map(|id| find_title(scan, *id)).collect();
+    if titles.is_empty() {
+        return Err(PipelineError::NothingToRip);
+    }
+    Ok((titles, review))
+}
+
 fn find_title(scan: &DiscScan, id: u32) -> Option<&Title> {
     scan.titles.iter().find(|t| t.id == id)
+}
+
+/// Seconds as `h:mm:ss`.
+fn clock(secs: u32) -> String {
+    format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
 }
 
 /// Adapt MakeMKV's progress events to pipeline events.
@@ -529,7 +788,8 @@ fn forward(on_event: Events<'_>) -> impl FnMut(ProgressEvent) + Send {
             on_event(PipelineEvent::Progress { current, total });
         }
         ProgressEvent::CurrentTask(name) => on_event(PipelineEvent::Task { name }),
-        ProgressEvent::TotalTask { .. } | ProgressEvent::Message(_) => {}
+        ProgressEvent::TotalTask { code, name } => on_event(PipelineEvent::Phase { code, name }),
+        ProgressEvent::Message(_) => {}
     }
 }
 
@@ -557,7 +817,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::identify::testing::{Broken, Fake};
+    use crate::identify::testing::{Broken, Fake, FakeBoth, FakeTv};
     use crate::library::{LIBRARY_MARKER, mark_library_root};
     use crate::makemkv::{DriveState, Stream};
 
@@ -752,8 +1012,10 @@ mod tests {
             language: "en-GB".into(),
             ..Settings::default()
         };
-        std::fs::create_dir_all(&settings.movies_dir).unwrap();
-        mark_library_root(&settings.movies_dir).unwrap();
+        for library in [&settings.movies_dir, &settings.shows_dir] {
+            std::fs::create_dir_all(library).unwrap();
+            mark_library_root(library).unwrap();
+        }
         World {
             _dir: dir,
             settings,
@@ -779,7 +1041,7 @@ mod tests {
     async fn run_with(
         world: &World,
         scan: DiscScan,
-        meta: &impl Metadata,
+        meta: &(impl Metadata + TvMetadata),
         tweak: impl FnOnce(&mut FakeReader, &mut FakeTray, &mut FakeProbe),
     ) -> Run {
         let mut reader = FakeReader::new(scan.clone());
@@ -809,8 +1071,23 @@ mod tests {
         }
     }
 
+    /// Friends: two seasons of 22-minute episodes. The id is made up.
+    fn shows() -> FakeTv {
+        FakeTv::default()
+            .series(100, "Friends", 1994)
+            .season(100, 1, &[Some(22); 24])
+            .season(100, 2, &[Some(22); 24])
+    }
+
+    fn meta() -> FakeBoth {
+        FakeBoth {
+            films: films(),
+            tv: shows(),
+        }
+    }
+
     async fn run(world: &World, scan: DiscScan) -> Run {
-        run_with(world, scan, &films(), |_, _, _| {}).await
+        run_with(world, scan, &meta(), |_, _, _| {}).await
     }
 
     fn bridget() -> DiscScan {
@@ -834,7 +1111,7 @@ mod tests {
         assert_eq!(
             report.outcome,
             Outcome::Filed {
-                path: expected.clone()
+                paths: vec![expected.clone()]
             }
         );
         assert_eq!(
@@ -957,8 +1234,15 @@ mod tests {
         assert!(!report.identification.unwrap().candidates.is_empty());
     }
 
+    fn friends_s2(episodes: &[u32]) -> Vec<String> {
+        episodes
+            .iter()
+            .map(|e| format!("Friends (1994) [tmdbid-100]/Season 02/Friends (1994) S02E{e:02}.mkv"))
+            .collect()
+    }
+
     #[tokio::test]
-    async fn tv_disc_rips_every_episode_for_review() {
+    async fn tv_disc_with_a_clear_label_is_filed_as_episodes() {
         let w = world();
         let run = run(
             &w,
@@ -966,13 +1250,92 @@ mod tests {
         )
         .await;
         let report = run.result.unwrap();
+
+        let expected: Vec<PathBuf> = friends_s2(&[1, 2, 3])
+            .iter()
+            .map(|p| w.settings.shows_dir.join(p))
+            .collect();
+        assert_eq!(
+            report.outcome,
+            Outcome::Filed {
+                paths: expected.clone()
+            }
+        );
+        assert_eq!(
+            std::fs::read_to_string(&expected[2]).unwrap(),
+            "contents of title 2"
+        );
+        assert_eq!(
+            run.reader.ripped_titles(),
+            [0, 1, 2],
+            "the 3-minute extra is not ripped"
+        );
+        assert_eq!(report.identification, None);
+        assert!(report.tv.unwrap().confident());
+        assert!(
+            !report.job_dir.exists(),
+            "staging is cleaned up after filing"
+        );
+        assert!(
+            run.events
+                .iter()
+                .any(|e| matches!(e, PipelineEvent::IdentifiedTv { .. }))
+        );
+    }
+
+    #[tokio::test]
+    async fn later_tv_disc_carries_on_from_the_library() {
+        let w = world();
+        for path in friends_s2(&[1, 2, 3, 4]) {
+            let path = w.settings.shows_dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "filed earlier").unwrap();
+        }
+        let run = run(&w, disc("FRIENDS_S2_D2", "FRIENDS_S2_D2", &[22.0, 21.5])).await;
+        let expected: Vec<PathBuf> = friends_s2(&[5, 6])
+            .iter()
+            .map(|p| w.settings.shows_dir.join(p))
+            .collect();
+        assert_eq!(
+            run.result.unwrap().outcome,
+            Outcome::Filed { paths: expected }
+        );
+    }
+
+    #[tokio::test]
+    async fn uncertain_tv_disc_is_ripped_and_kept_with_its_doubts() {
+        let w = world();
+        // Not disc 1, and nothing of this season is in the library.
+        let later_disc = run(&w, disc("FRIENDS_S2_D3", "FRIENDS_S2_D3", &[22.0, 21.5])).await;
+        let report = later_disc.result.unwrap();
         let Outcome::NeedsReview { reason, files } = &report.outcome else {
             panic!("unexpected: {:?}", report.outcome);
         };
-        assert_eq!(*reason, ReviewReason::TvEpisodes);
-        assert_eq!(files.len(), 3);
-        assert_eq!(run.reader.ripped_titles(), [0, 1, 2]);
-        assert_eq!(report.identification, None);
+        assert_eq!(
+            *reason,
+            ReviewReason::TvUncertain {
+                doubts: vec![TvDoubt::StartUnknown]
+            }
+        );
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().all(|f| f.exists()));
+        // The best guess is recorded for the review screen.
+        assert_eq!(report.tv.as_ref().unwrap().assignments.len(), 2);
+        assert!(report.job_dir.join("job.json").exists());
+
+        // A series nobody has heard of.
+        let unknown = run(
+            &w,
+            disc("OBSCURE_SHOW_S1_D1", "OBSCURE_SHOW_S1_D1", &[22.0, 21.5]),
+        )
+        .await;
+        assert!(matches!(
+            unknown.result.unwrap().outcome,
+            Outcome::NeedsReview {
+                reason: ReviewReason::TvUncertain { .. },
+                ..
+            }
+        ));
     }
 
     #[tokio::test]
@@ -1032,16 +1395,17 @@ mod tests {
         std::fs::remove_file(w.settings.movies_dir.join(LIBRARY_MARKER)).unwrap();
         let run = run(&w, bridget()).await;
         let report = run.result.unwrap();
-        let Outcome::WaitingForLibrary { file, target } = &report.outcome else {
+        let Outcome::WaitingForLibrary { pending } = &report.outcome else {
             panic!("unexpected: {:?}", report.outcome);
         };
-        assert!(file.exists());
-        assert!(!target.exists());
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].file.exists());
+        assert!(!pending[0].target.exists());
         assert!(report.job_dir.join("job.json").exists());
     }
 
     #[tokio::test]
-    async fn existing_different_file_is_not_replaced() {
+    async fn film_already_in_the_library_is_not_ripped_again() {
         let w = world();
         let folder = w
             .settings
@@ -1054,21 +1418,125 @@ mod tests {
         let run = run(&w, bridget()).await;
         let report = run.result.unwrap();
 
-        let Outcome::NeedsReview { reason, files } = &report.outcome else {
-            panic!("unexpected: {:?}", report.outcome);
-        };
-        assert!(matches!(reason, ReviewReason::DestinationExists { .. }));
-        assert!(files[0].exists());
+        assert_eq!(
+            report.outcome,
+            Outcome::AlreadyInLibrary {
+                path: existing.clone()
+            }
+        );
+        assert!(
+            run.reader.ripped_titles().is_empty(),
+            "no half-hour rip for nothing"
+        );
+        assert_eq!(
+            run.tray.ejected.lock().unwrap().len(),
+            1,
+            "the tray still opens"
+        );
+        assert!(!report.job_dir.exists(), "nothing was written to staging");
         assert_eq!(
             std::fs::read_to_string(&existing).unwrap(),
             "an earlier rip"
+        );
+        assert!(!run.events.iter().any(|e| matches!(
+            e,
+            PipelineEvent::Stage(Stage::Ripping { .. } | Stage::Filing)
+        )));
+    }
+
+    #[tokio::test]
+    async fn tv_disc_already_filed_is_skipped_and_a_half_filed_one_is_reviewed() {
+        let w = world();
+        let file = |episode: u32| {
+            let path = w.settings.shows_dir.join(&friends_s2(&[episode])[0]);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "filed earlier").unwrap();
+        };
+        file(1);
+        // Episode 1 is there but episode 2 is not: do not guess.
+        let half = run(&w, disc("FRIENDS_S2_D1", "FRIENDS_S2_D1", &[22.0, 21.5])).await;
+        assert!(matches!(
+            half.result.unwrap().outcome,
+            Outcome::NeedsReview {
+                reason: ReviewReason::DestinationExists { .. },
+                ..
+            }
+        ));
+
+        file(2);
+        let whole = run(&w, disc("FRIENDS_S2_D1", "FRIENDS_S2_D1", &[22.0, 21.5])).await;
+        assert!(matches!(
+            whole.result.unwrap().outcome,
+            Outcome::AlreadyInLibrary { .. }
+        ));
+        assert!(whole.reader.ripped_titles().is_empty());
+    }
+
+    #[tokio::test]
+    async fn steps_can_be_run_separately() {
+        let w = world();
+        let scan = bridget();
+        let reader = FakeReader::new(scan.clone());
+        let tray = FakeTray::default();
+        let probe = FakeProbe {
+            scan,
+            short_by_secs: 0,
+        };
+        let meta = meta();
+        let pipeline = Pipeline {
+            reader: &reader,
+            meta: &meta,
+            tray: &tray,
+            probe: &probe,
+            settings: &w.settings,
+        };
+        let cancel = CancellationToken::new();
+        let mut events = Vec::new();
+        let mut sink = |e| events.push(e);
+
+        let prepared = pipeline
+            .prepare(&w.drive, &cancel, &mut sink)
+            .await
+            .unwrap();
+        assert_eq!(prepared.titles, [0]);
+        assert!(matches!(
+            &prepared.plan,
+            FilingPlan::File {
+                library: Library::Movies,
+                targets
+            } if targets.len() == 1
+        ));
+        assert!(reader.ripped_titles().is_empty(), "preparing does not rip");
+
+        let job_dir = w.settings.staging_dir.join("job-9");
+        let files = pipeline
+            .rip(&w.drive, &prepared, &job_dir, &cancel, &mut sink)
+            .await
+            .unwrap();
+        assert_eq!(files, [job_dir.join("t00/title_t00.mkv")]);
+        assert!(
+            tray.ejected.lock().unwrap().is_empty(),
+            "ripping does not eject"
+        );
+
+        // Filing needs neither the drive nor the tray.
+        let outcome = pipeline.file(&prepared, files, &mut sink).await.unwrap();
+        assert!(matches!(outcome, Outcome::Filed { .. }));
+        assert!(matches!(
+            events.first(),
+            Some(PipelineEvent::Stage(Stage::Scanning))
+        ));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PipelineEvent::Scanned { .. }))
         );
     }
 
     #[tokio::test]
     async fn failed_rip_still_opens_the_tray() {
         let w = world();
-        let run = run_with(&w, bridget(), &films(), |reader, _, _| {
+        let run = run_with(&w, bridget(), &meta(), |reader, _, _| {
             reader.fail_title = Some(0);
         })
         .await;
@@ -1082,7 +1550,7 @@ mod tests {
     #[tokio::test]
     async fn truncated_rip_is_caught_and_not_filed() {
         let w = world();
-        let run = run_with(&w, bridget(), &films(), |_, _, probe| {
+        let run = run_with(&w, bridget(), &meta(), |_, _, probe| {
             probe.short_by_secs = 600;
         })
         .await;
@@ -1106,7 +1574,7 @@ mod tests {
         assert!(run.tray.ejected.lock().unwrap().is_empty());
 
         let w = world();
-        let run = run_with(&w, bridget(), &films(), |_, tray, _| tray.refuse = true).await;
+        let run = run_with(&w, bridget(), &meta(), |_, tray, _| tray.refuse = true).await;
         let report = run.result.unwrap();
         assert!(matches!(report.outcome, Outcome::Filed { .. }));
         assert!(report.eject_error.unwrap().contains("drive busy"));
