@@ -67,7 +67,7 @@ pub enum ReviewReason {
     NotConfident,
     /// Several feature-length titles; someone must pick the one to keep.
     SeveralFeatures,
-    /// TV episodes. Episode mapping is not built yet.
+    /// TV episodes whose series, season or episode numbers are not certain.
     Tv,
     /// Could not tell a film from a set of episodes.
     UnknownKind,
@@ -95,6 +95,10 @@ pub struct RippedTitle {
     /// Size reported by the scan, replaced by the real file size after the rip.
     pub size_bytes: Option<u64>,
     pub file: Option<PathBuf>,
+    /// Where this title belongs in the library, when that was decided before
+    /// the rip: a film's path, or an episode's.
+    #[serde(default)]
+    pub target: Option<PathBuf>,
 }
 
 /// One disc's trip through the pipeline.

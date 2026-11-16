@@ -67,6 +67,8 @@ export interface RippedTitle {
   duration_secs: number | null;
   size_bytes: number | null;
   file: string | null;
+  /** Where it belongs in the library, when that was decided before the rip. */
+  target?: string | null;
 }
 
 /** One disc's trip from the drive to the library. */

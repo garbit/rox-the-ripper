@@ -15,12 +15,15 @@ Then the tray opens again for the next disc. Discs it cannot identify with
 confidence are still ripped and wait in a review queue, so a stack of discs
 never stalls on one awkward label.
 
-> **Status: early development.** The command-line tool works end to end for
-> films on macOS: it identifies a disc, rips it with the audio and subtitle
-> languages you want, files it for Jellyfin and opens the tray. It can also
-> preview and apply the filing of a folder of earlier rips, films and TV, with
-> undo. TV discs are ripped but not yet filed automatically. The desktop app is
-> being built. Windows and Linux are untested. Expect rough edges.
+> **Status: early development.** On macOS the command-line tool works end to
+> end for films and has been proven on real discs: it identifies a disc, rips
+> it with the audio and subtitle languages you want, files it for Jellyfin and
+> opens the tray, and `--watch` keeps going disc after disc. A TV disc is filed
+> as episodes when the series, season and episode numbers are certain, and
+> kept for review otherwise; that path has only been tested against simulated
+> discs. The desktop app builds and uses the same per-disc steps, but has not
+> yet been run against a real drive. Windows and Linux are untested. Expect
+> rough edges.
 
 ## Planned
 
@@ -49,7 +52,11 @@ Then, with a disc in the drive:
 
 ```sh
 cargo run -p rox-cli -- run              # identify, rip, file, open the tray
+cargo run -p rox-cli -- run --watch      # the same, disc after disc; Ctrl-C stops
 ```
+
+A disc whose film or episodes are already in the library is not ripped again:
+the tray just opens.
 
 The steps are also available one at a time:
 
@@ -68,6 +75,16 @@ cargo run -p rox-cli -- organise ~/old-rips            # preview; changes nothin
 cargo run -p rox-cli -- organise ~/old-rips --apply    # file the rows marked ready
 cargo run -p rox-cli -- organise --undo                # put them back
 ```
+
+When the app cannot decide what a file is, name it yourself:
+
+```sh
+cargo run -p rox-cli -- file ~/old-rips/BABE/A1_t00.mkv --movie 9598
+cargo run -p rox-cli -- file ep.mkv --series 1668 --season 2 --episode 3
+```
+
+The numbers are TMDB ids, shown in the address of a film's or series' page on
+themoviedb.org.
 
 Add `--json` for machine-readable output. Close the MakeMKV window first: only
 one program can use the drive at a time.

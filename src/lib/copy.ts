@@ -18,7 +18,7 @@ export function reviewHeadline(reason: ReviewReason | null): string {
     case "several_features":
       return "More than one version on the disc";
     case "tv":
-      return "Looks like TV episodes";
+      return "TV episodes it couldn't place";
     case "unknown_kind":
       return "Can't tell a film from episodes";
     case "lookup_failed":
@@ -43,9 +43,9 @@ export function reviewExplanation(job: Job): string {
     case "several_features":
       return `This disc has ${count} feature-length titles — usually two cuts of the film, or widescreen and fullscreen copies. All were ripped. Choose the one to keep; the other${count > 2 ? "s are" : " is"} deleted when you file it.`;
     case "tv":
-      return `This looks like a TV disc: ${plural(count, "title")} of similar length. Filing episodes isn't built yet, so they're kept here until it is. If it's really a film, choose the title and the film below.`;
+      return `This is a TV disc (${plural(count, "title")} of similar length), but Rox couldn't be sure of the series, the season or which episodes these are, so they're kept here. Episodes can't be filed from this screen yet. If it's really a film, choose the title and the film below.`;
     case "unknown_kind":
-      return `Rox couldn't tell whether this disc is a film or a set of episodes, so it ripped ${count === 1 ? "the title" : `all ${count} titles`}. If one of them is a film, choose it and the film below.`;
+      return `Rox couldn't tell whether this disc is a film or a set of episodes, so it ripped ${count === 1 ? "the title" : `the ${count} longest titles`}. If one of them is a film, choose it and the film below.`;
     case "lookup_failed":
       return "The disc was ripped, but TMDB couldn't be reached to look it up (no connection, or the key was refused). Search for the film below.";
     case "conflict":
