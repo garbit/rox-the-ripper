@@ -143,23 +143,35 @@ fn restrict_to_owner(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The user's language as an IETF tag, from the environment.
+/// The user's language as an IETF tag such as `en-GB`.
+///
+/// The operating system is asked first. Environment variables come second:
+/// on macOS a terminal often has `LANG=C.UTF-8` while the system is set to
+/// British English, and going by the terminal would give American titles.
 pub fn system_language() -> String {
-    ["LC_ALL", "LC_MESSAGES", "LANG"]
-        .iter()
-        .filter_map(|var| std::env::var(var).ok())
-        .find_map(|value| language_tag(&value))
+    sys_locale::get_locale()
+        .as_deref()
+        .and_then(language_tag)
+        .or_else(|| {
+            ["LC_ALL", "LC_MESSAGES", "LANG"]
+                .iter()
+                .filter_map(|var| std::env::var(var).ok())
+                .find_map(|value| language_tag(&value))
+        })
         .unwrap_or_else(|| FALLBACK_LANGUAGE.to_owned())
 }
 
-/// Convert a POSIX locale (`en_GB.UTF-8`) into an IETF tag (`en-GB`).
+/// Convert a locale (`en_GB.UTF-8`, `en-GB`, `zh-Hans-CN`) into a
+/// language-region tag (`en-GB`). Locales with no region give `None`.
 fn language_tag(locale: &str) -> Option<String> {
     let name = locale.split(['.', '@']).next()?;
-    let (language, region) = name.split_once('_')?;
-    let valid = language.len() == 2
-        && region.len() == 2
-        && language.chars().all(|c| c.is_ascii_lowercase())
-        && region.chars().all(|c| c.is_ascii_uppercase());
+    let mut parts = name.split(['_', '-']);
+    let language = parts.next()?;
+    // The region is the first two-letter upper-case part; a four-letter
+    // script such as "Hans" may sit between it and the language.
+    let region = parts.find(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_uppercase()))?;
+    let valid =
+        (2..=3).contains(&language.len()) && language.chars().all(|c| c.is_ascii_lowercase());
     valid.then(|| format!("{language}-{region}"))
 }
 
@@ -232,10 +244,22 @@ mod tests {
     }
 
     #[test]
+    fn system_language_is_a_language_region_tag() {
+        let tag = system_language();
+        let (language, region) = tag.split_once('-').expect("language-region");
+        assert!((2..=3).contains(&language.len()), "{tag}");
+        assert_eq!(region.len(), 2, "{tag}");
+    }
+
+    #[test]
     fn locale_to_language_tag() {
         assert_eq!(language_tag("en_GB.UTF-8").as_deref(), Some("en-GB"));
         assert_eq!(language_tag("de_DE").as_deref(), Some("de-DE"));
         assert_eq!(language_tag("sr_RS@latin").as_deref(), Some("sr-RS"));
+        assert_eq!(language_tag("en-GB").as_deref(), Some("en-GB"));
+        assert_eq!(language_tag("zh-Hans-CN").as_deref(), Some("zh-CN"));
+        assert_eq!(language_tag("en"), None);
+        assert_eq!(language_tag("C.UTF-8"), None);
         assert_eq!(language_tag("C"), None);
         assert_eq!(language_tag("POSIX"), None);
         assert_eq!(language_tag(""), None);
