@@ -3,16 +3,23 @@
 //! Planning only reads. It produces one proposal per file found, which a
 //! person reviews before anything is moved.
 
+use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::Serialize;
 
 use crate::classify::{DiscKind, DropReason, TitleFacts, classify};
 use crate::identify::{
-    LabelInfo, Metadata, MetadataError, MovieCandidate, MovieEvidence, identify_movie, parse_label,
+    EpisodeFileEvidence, EpisodeTitle, LabelInfo, Metadata, MetadataError, MovieCandidate,
+    MovieEvidence, SeriesSummary, TvDoubt, TvEvidence, TvIdentification, TvMetadata,
+    identify_episode_file, identify_movie, identify_tv, parse_label,
 };
-use crate::library::MovieName;
-use crate::source::folder::has_episode_code;
+use crate::library::{
+    Journal, JournalEntry, MoveError, MoveOutcome, MovieName, SeriesName, UndoOutcome,
+    find_episode_code, last_filed_episode, move_into_library,
+};
 use crate::source::{FolderItem, FolderScan, MediaFile};
 
 const MIN_FEATURE_SECS: u32 = 60 * 60;
@@ -22,20 +29,30 @@ const MIN_FEATURE_SECS: u32 = 60 * 60;
 pub enum ProposalStatus {
     /// Matched with confidence; moved when the plan is applied.
     Ready,
-    /// Candidates were found, but a person needs to choose.
+    /// A best guess exists, but a person needs to confirm or choose.
     NeedsChoice,
     /// Nothing usable was found.
     Unmatched,
     /// The destination already holds a file.
     Conflict,
-    /// Looks like TV episodes; episode mapping is not built yet.
-    TvPending,
     /// Bonus material, a duplicate or a play-all title. Left in place.
     Skipped,
     /// Already in Jellyfin's layout. Left alone.
     Organised,
     /// Cannot be read. Never moved.
     Unreadable,
+}
+
+/// The series, season and episode a file was matched to.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TvMatch {
+    pub series: Option<SeriesSummary>,
+    pub season: Option<u32>,
+    pub episode: Option<u32>,
+    /// Set when the file holds several consecutive episodes.
+    pub last_episode: Option<u32>,
+    /// Why the match needs a person; empty when it does not.
+    pub doubts: Vec<TvDoubt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -46,6 +63,8 @@ pub struct Proposal {
     pub status: ProposalStatus,
     /// Film candidates, best first.
     pub candidates: Vec<MovieCandidate>,
+    /// Set for TV episodes.
+    pub tv: Option<TvMatch>,
     pub note: Option<String>,
 }
 
@@ -56,6 +75,7 @@ impl Proposal {
             target: None,
             status,
             candidates: Vec::new(),
+            tv: None,
             note: Some(note.into()),
         }
     }
@@ -73,13 +93,36 @@ impl OrganisePlan {
     }
 }
 
-/// Build a plan for everything in `scan`. Films would go under `movies_root`.
+/// The library folders files would be filed into.
+#[derive(Debug, Clone, Copy)]
+pub struct Libraries<'a> {
+    pub movies: &'a Path,
+    pub shows: &'a Path,
+}
+
+/// Shared state while planning one folder.
+struct Planner<'a, M> {
+    meta: &'a M,
+    libraries: Libraries<'a>,
+    /// Last episode this plan would file, per series and season. Lets the
+    /// folder for disc 2 carry on from the folder for disc 1 when neither is
+    /// in the library yet.
+    planned: Mutex<HashMap<(u64, u32), u32>>,
+}
+
+/// Build a plan for everything in `scan`.
 pub async fn plan_folder(
     scan: &FolderScan,
-    meta: &impl Metadata,
-    movies_root: &Path,
+    meta: &(impl Metadata + TvMetadata),
+    libraries: Libraries<'_>,
 ) -> Result<OrganisePlan, MetadataError> {
+    let planner = Planner {
+        meta,
+        libraries,
+        planned: Mutex::new(HashMap::new()),
+    };
     let mut proposals = Vec::new();
+    // Folders arrive in name order, so disc 1 of a season is planned before disc 2.
     for item in &scan.items {
         match item {
             FolderItem::Organised { path } => proposals.push(Proposal {
@@ -87,16 +130,15 @@ pub async fn plan_folder(
                 target: None,
                 status: ProposalStatus::Organised,
                 candidates: Vec::new(),
+                tv: None,
                 note: None,
             }),
             FolderItem::Unreadable { path, reason } => {
                 proposals.push(Proposal::plain(path, ProposalStatus::Unreadable, reason));
             }
-            FolderItem::Loose { file } => {
-                proposals.push(plan_loose(file, meta, movies_root).await?);
-            }
+            FolderItem::Loose { file } => proposals.push(planner.loose(file).await?),
             FolderItem::Disc { path, files } => {
-                proposals.extend(plan_disc(path, files, meta, movies_root).await?);
+                proposals.extend(planner.disc(path, files).await?);
             }
         }
     }
@@ -107,123 +149,433 @@ pub async fn plan_folder(
     })
 }
 
-async fn plan_loose(
-    file: &MediaFile,
-    meta: &impl Metadata,
-    movies_root: &Path,
-) -> Result<Proposal, MetadataError> {
-    let stem = stem_of(&file.path);
-    if has_episode_code(&stem) {
-        return Ok(Proposal::plain(
-            &file.path,
-            ProposalStatus::TvPending,
-            "named like a TV episode; episode mapping is not available yet",
-        ));
-    }
-    if let Some(secs) = duration_of(file)
-        && secs < MIN_FEATURE_SECS
-    {
-        return Ok(Proposal::plain(
-            &file.path,
-            ProposalStatus::Unmatched,
-            format!(
-                "{} minutes long: too short to be a film, so it may be an episode or an extra",
-                secs / 60
-            ),
-        ));
-    }
-    plan_movie(file, parse_label(&stem), meta, movies_root).await
-}
-
-async fn plan_disc(
-    folder: &Path,
-    files: &[MediaFile],
-    meta: &impl Metadata,
-    movies_root: &Path,
-) -> Result<Vec<Proposal>, MetadataError> {
-    let facts: Vec<TitleFacts> = files
-        .iter()
-        .enumerate()
-        .filter_map(|(index, file)| {
-            Some(TitleFacts {
-                id: index as u32,
-                duration_secs: duration_of(file)?,
-                size_bytes: Some(file.size_bytes),
-                // Earlier rips carry no segment map, so duplicates and
-                // play-all titles are judged on length and size alone.
-                segments_map: None,
-                order: file.title_index.unwrap_or(index as u32),
-            })
-        })
-        .collect();
-    let classification = classify(&facts);
-    let file = |id: u32| &files[id as usize];
-
-    let mut proposals = Vec::new();
-    for (id, reason) in &classification.dropped {
-        let note = match reason {
-            DropReason::Duplicate => "same content as another title in this folder",
-            DropReason::PlayAll => "a \"play all\" title: the other titles joined together",
-            DropReason::Extra => "bonus material; left in place",
-        };
-        proposals.push(Proposal::plain(
-            &file(*id).path,
-            ProposalStatus::Skipped,
-            note,
-        ));
-    }
-
-    match &classification.kind {
-        DiscKind::Movie { main, alternates } => {
-            let main_file = file(*main);
-            let mut proposal = plan_movie(
-                main_file,
-                folder_label(folder, main_file),
-                meta,
-                movies_root,
+impl<M: Metadata + TvMetadata> Planner<'_, M> {
+    async fn loose(&self, file: &MediaFile) -> Result<Proposal, MetadataError> {
+        let stem = stem_of(&file.path);
+        if let Some(code) = find_episode_code(&stem) {
+            let label = parse_label(&stem[..code.start]);
+            let identification = identify_episode_file(
+                self.meta,
+                &EpisodeFileEvidence {
+                    label: &label,
+                    season: code.season,
+                    episode: code.episode,
+                    last_episode: code.last_episode,
+                    duration_secs: duration_of(file),
+                    frame_rate: frame_rate_of(file),
+                },
             )
             .await?;
-            if !alternates.is_empty() {
-                if proposal.status == ProposalStatus::Ready {
-                    proposal.status = ProposalStatus::NeedsChoice;
-                }
-                proposal.note = Some(format!(
-                    "this folder holds {} feature-length titles; choose which to keep",
-                    alternates.len() + 1
-                ));
-                for id in alternates {
-                    proposals.push(Proposal::plain(
-                        &file(*id).path,
-                        ProposalStatus::NeedsChoice,
-                        "another feature-length title from the same disc",
-                    ));
-                }
-            }
-            proposals.push(proposal);
+            return Ok(self
+                .episodes(std::slice::from_ref(file), &[0], &label, &identification)
+                .remove(0));
         }
-        DiscKind::Tv { episodes, .. } => {
-            for id in episodes {
-                proposals.push(Proposal::plain(
-                    &file(*id).path,
-                    ProposalStatus::TvPending,
-                    "looks like a TV episode; episode mapping is not available yet",
-                ));
-            }
+        if let Some(secs) = duration_of(file)
+            && secs < MIN_FEATURE_SECS
+        {
+            return Ok(Proposal::plain(
+                &file.path,
+                ProposalStatus::Unmatched,
+                format!(
+                    "{} minutes long: too short to be a film, and the name gives no episode number",
+                    secs / 60
+                ),
+            ));
         }
-        DiscKind::Unknown => {
-            let listed: Vec<u32> = classification.dropped.iter().map(|(id, _)| *id).collect();
-            for (index, file) in files.iter().enumerate() {
-                if !listed.contains(&(index as u32)) {
-                    proposals.push(Proposal::plain(
-                        &file.path,
-                        ProposalStatus::Unmatched,
-                        "could not tell whether this folder is a film or a set of episodes",
+        self.movie(file, parse_label(&stem)).await
+    }
+
+    async fn disc(
+        &self,
+        folder: &Path,
+        files: &[MediaFile],
+    ) -> Result<Vec<Proposal>, MetadataError> {
+        let facts: Vec<TitleFacts> = files
+            .iter()
+            .enumerate()
+            .filter_map(|(index, file)| {
+                Some(TitleFacts {
+                    id: index as u32,
+                    duration_secs: duration_of(file)?,
+                    size_bytes: Some(file.size_bytes),
+                    // Earlier rips carry no segment map, so duplicates and
+                    // play-all titles are judged on length and size alone.
+                    segments_map: None,
+                    order: file.title_index.unwrap_or(index as u32),
+                })
+            })
+            .collect();
+        let classification = classify(&facts);
+        let file = |id: u32| &files[id as usize];
+
+        let mut proposals = Vec::new();
+        for (id, reason) in &classification.dropped {
+            let note = match reason {
+                DropReason::Duplicate => "same content as another title in this folder",
+                DropReason::PlayAll => "a \"play all\" title: the other titles joined together",
+                DropReason::Extra => "bonus material; left in place",
+            };
+            proposals.push(Proposal::plain(
+                &file(*id).path,
+                ProposalStatus::Skipped,
+                note,
+            ));
+        }
+
+        match &classification.kind {
+            DiscKind::Movie { main, alternates } => {
+                let main_file = file(*main);
+                let mut proposal = self
+                    .movie(main_file, folder_label(folder, main_file))
+                    .await?;
+                if !alternates.is_empty() {
+                    if proposal.status == ProposalStatus::Ready {
+                        proposal.status = ProposalStatus::NeedsChoice;
+                    }
+                    proposal.note = Some(format!(
+                        "this folder holds {} feature-length titles; choose which to keep",
+                        alternates.len() + 1
                     ));
+                    for id in alternates {
+                        proposals.push(Proposal::plain(
+                            &file(*id).path,
+                            ProposalStatus::NeedsChoice,
+                            "another feature-length title from the same disc",
+                        ));
+                    }
+                }
+                proposals.push(proposal);
+            }
+            DiscKind::Tv { episodes, doubles } => {
+                let label = folder_label(folder, file(episodes[0]));
+                let titles: Vec<EpisodeTitle> = episodes
+                    .iter()
+                    .map(|id| EpisodeTitle {
+                        id: *id,
+                        duration_secs: duration_of(file(*id)).unwrap_or(0),
+                        double: doubles.contains(id),
+                    })
+                    .collect();
+                let identification = identify_tv(
+                    self.meta,
+                    &TvEvidence {
+                        label: &label,
+                        titles: &titles,
+                        frame_rate: frame_rate_of(file(episodes[0])),
+                        last_filed: &|series, season| self.last_filed(series, season),
+                    },
+                )
+                .await?;
+                proposals.extend(self.episodes(files, episodes, &label, &identification));
+            }
+            DiscKind::Unknown => {
+                let listed: Vec<u32> = classification.dropped.iter().map(|(id, _)| *id).collect();
+                for (index, file) in files.iter().enumerate() {
+                    if !listed.contains(&(index as u32)) {
+                        proposals.push(Proposal::plain(
+                            &file.path,
+                            ProposalStatus::Unmatched,
+                            "could not tell whether this folder is a film or a set of episodes",
+                        ));
+                    }
                 }
             }
+        }
+        Ok(proposals)
+    }
+
+    /// The last episode filed for a series and season, counting both the
+    /// library and what this plan has already proposed.
+    fn last_filed(&self, series: u64, season: u32) -> Option<u32> {
+        let planned = self
+            .planned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&(series, season))
+            .copied();
+        planned.max(last_filed_episode(self.libraries.shows, series, season))
+    }
+
+    /// Turn a TV identification into one proposal per episode file.
+    /// `ids[i]` is the index in `files` of the i-th assignment's file.
+    fn episodes(
+        &self,
+        files: &[MediaFile],
+        ids: &[u32],
+        label: &LabelInfo,
+        identification: &TvIdentification,
+    ) -> Vec<Proposal> {
+        let series = identification.series();
+        let confident = identification.confident();
+        let note = (!identification.doubts.is_empty()).then(|| {
+            identification
+                .doubts
+                .iter()
+                .map(|doubt| explain(*doubt, label))
+                .collect::<Vec<_>>()
+                .join("; ")
+        });
+
+        let mut proposals = Vec::with_capacity(ids.len());
+        for (position, id) in ids.iter().enumerate() {
+            let file = &files[*id as usize];
+            let assignment = identification.assignments.get(position);
+            let target = match (series, identification.season, assignment) {
+                (Some(series), Some(season), Some(assignment)) => Some(
+                    SeriesName {
+                        title: &series.name,
+                        year: series.year,
+                        tmdb_id: series.id,
+                    }
+                    .episode_path(
+                        self.libraries.shows,
+                        season,
+                        assignment.episode,
+                        assignment.last_episode,
+                        extension_of(&file.path),
+                    ),
+                ),
+                _ => None,
+            };
+            let (status, note) = match &target {
+                None => (ProposalStatus::Unmatched, note.clone()),
+                Some(_) if !confident => (ProposalStatus::NeedsChoice, note.clone()),
+                Some(target) if target.exists() => (
+                    ProposalStatus::Conflict,
+                    Some("a file is already at the destination".to_owned()),
+                ),
+                Some(_) => (ProposalStatus::Ready, None),
+            };
+            proposals.push(Proposal {
+                source: file.path.clone(),
+                target,
+                status,
+                candidates: Vec::new(),
+                tv: Some(TvMatch {
+                    series: series.cloned(),
+                    season: identification.season,
+                    episode: assignment.map(|a| a.episode),
+                    last_episode: assignment.and_then(|a| a.last_episode),
+                    doubts: identification.doubts.clone(),
+                }),
+                note,
+            });
+        }
+
+        // Only a mapping that will be filed as it stands moves the season on
+        // for the next folder.
+        if confident
+            && let (Some(series), Some(season), Some(last)) = (
+                series,
+                identification.season,
+                identification.assignments.last(),
+            )
+        {
+            let end = last.last_episode.unwrap_or(last.episode);
+            let mut planned = self
+                .planned
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = planned.entry((series.id, season)).or_insert(end);
+            *entry = (*entry).max(end);
+        }
+        proposals
+    }
+
+    async fn movie(&self, file: &MediaFile, label: LabelInfo) -> Result<Proposal, MetadataError> {
+        let evidence = MovieEvidence {
+            label: &label,
+            duration_secs: duration_of(file),
+            frame_rate: frame_rate_of(file),
+        };
+        let identification = identify_movie(self.meta, &evidence).await?;
+
+        let Some(best) = identification.best() else {
+            let note = if label.generic {
+                "the name says nothing about the content".to_owned()
+            } else {
+                format!("no film found for \"{}\"", label.query)
+            };
+            return Ok(Proposal::plain(&file.path, ProposalStatus::Unmatched, note));
+        };
+
+        let target = MovieName {
+            title: &best.movie.title,
+            year: best.movie.year,
+            tmdb_id: best.movie.id,
+        }
+        .file_path(self.libraries.movies, None, extension_of(&file.path));
+
+        let (status, note) = if !identification.confident {
+            (
+                ProposalStatus::NeedsChoice,
+                Some("not certain enough to file without a check".to_owned()),
+            )
+        } else if target.exists() {
+            (
+                ProposalStatus::Conflict,
+                Some("a file is already at the destination".to_owned()),
+            )
+        } else {
+            (ProposalStatus::Ready, None)
+        };
+
+        Ok(Proposal {
+            source: file.path.clone(),
+            target: Some(target),
+            status,
+            candidates: identification.candidates,
+            tv: None,
+            note,
+        })
+    }
+}
+
+/// What happened to one proposal when the plan was applied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "result")]
+pub enum Applied {
+    Moved,
+    /// An identical file was already in the library. The source was left
+    /// where it is.
+    AlreadyInLibrary,
+    Failed {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AppliedFile {
+    pub source: PathBuf,
+    pub target: PathBuf,
+    pub result: Applied,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApplyReport {
+    /// The undo journal, if anything was moved.
+    pub journal: Option<PathBuf>,
+    pub files: Vec<AppliedFile>,
+}
+
+/// Carry out a plan: move every `Ready` proposal into the library.
+///
+/// Nothing else is touched. Each move is recorded in a journal under
+/// `journal_dir` as it happens, so [`undo_last`] can put the files back.
+/// `on_progress(source, done, total)` reports bytes during cross-volume copies.
+pub fn apply_plan(
+    plan: &OrganisePlan,
+    libraries: Libraries<'_>,
+    journal_dir: &Path,
+    on_progress: &mut dyn FnMut(&Path, u64, u64),
+) -> io::Result<ApplyReport> {
+    let mut journal = Journal::new(&plan.root);
+    // Prove the journal can be written before moving anything.
+    let journal_path = journal.save(journal_dir)?;
+    let mut files = Vec::new();
+
+    for proposal in &plan.proposals {
+        let (ProposalStatus::Ready, Some(target)) = (proposal.status, &proposal.target) else {
+            continue;
+        };
+        let source = &proposal.source;
+        let root = [libraries.movies, libraries.shows]
+            .into_iter()
+            .find(|root| target.starts_with(root));
+        let size_bytes = source.metadata().map(|m| m.len()).unwrap_or(0);
+
+        let result = match root {
+            None => Applied::Failed {
+                reason: "the destination is not inside a library folder".to_owned(),
+            },
+            Some(root) => {
+                match move_into_library(source, root, target, &mut |done, total| {
+                    on_progress(source, done, total);
+                }) {
+                    Ok(MoveOutcome::Renamed | MoveOutcome::Copied) => {
+                        journal.entries.push(JournalEntry {
+                            from: source.clone(),
+                            to: target.clone(),
+                            size_bytes,
+                        });
+                        journal.save(journal_dir)?;
+                        Applied::Moved
+                    }
+                    Ok(MoveOutcome::AlreadyThere) => Applied::AlreadyInLibrary,
+                    Err(MoveError::Io(e)) => Applied::Failed {
+                        reason: e.to_string(),
+                    },
+                    Err(other) => Applied::Failed {
+                        reason: other.to_string(),
+                    },
+                }
+            }
+        };
+        files.push(AppliedFile {
+            source: source.clone(),
+            target: target.clone(),
+            result,
+        });
+    }
+
+    // Tidy up folders the moves left empty. `remove_dir` refuses a folder
+    // with anything in it, and the scanned folder itself is always kept.
+    for file in files.iter().filter(|f| f.result == Applied::Moved) {
+        if let Some(parent) = file.source.parent()
+            && parent != plan.root
+            && parent.starts_with(&plan.root)
+        {
+            let _ = std::fs::remove_dir(parent);
         }
     }
-    Ok(proposals)
+
+    let journal = if journal.entries.is_empty() {
+        let _ = std::fs::remove_file(&journal_path);
+        None
+    } else {
+        Some(journal_path)
+    };
+    Ok(ApplyReport { journal, files })
+}
+
+/// Undo the most recent organise that has not been undone. Returns `None`
+/// when there is nothing to undo.
+///
+/// Files that are no longer exactly as they were filed are skipped and
+/// reported. The journal stays available for another try until every file is
+/// either back or gone.
+pub fn undo_last(journal_dir: &Path) -> io::Result<Option<Vec<(JournalEntry, UndoOutcome)>>> {
+    let Some(mut journal) = Journal::latest(journal_dir)? else {
+        return Ok(None);
+    };
+    let results = journal.undo();
+    let finished = results
+        .iter()
+        .all(|(_, outcome)| matches!(outcome, UndoOutcome::Restored | UndoOutcome::Missing));
+    if finished {
+        journal.undone = true;
+        journal.save(journal_dir)?;
+    }
+    Ok(Some(results))
+}
+
+/// A doubt about a TV match, in plain words.
+fn explain(doubt: TvDoubt, label: &LabelInfo) -> String {
+    match doubt {
+        TvDoubt::NoSeries if label.generic => "the name says nothing about the content".to_owned(),
+        TvDoubt::NoSeries => format!("no series found for \"{}\"", label.query),
+        TvDoubt::SeriesUnclear => "more than one series fits this name".to_owned(),
+        TvDoubt::SeasonUnknown => "the name does not say which season this is".to_owned(),
+        TvDoubt::StartUnknown => {
+            "not the first disc, and the earlier episodes of this season are not in the library"
+                .to_owned()
+        }
+        TvDoubt::PastEndOfSeason => "the season does not have that many episodes".to_owned(),
+        TvDoubt::RuntimeMismatch => "the length does not fit the episode".to_owned(),
+        TvDoubt::RuntimesUnknown => {
+            "no running times are listed to check the episode order against".to_owned()
+        }
+    }
 }
 
 /// Label for a disc folder: its name, or the title stored in the main file
@@ -242,65 +594,16 @@ fn folder_label(folder: &Path, main_file: &MediaFile) -> LabelInfo {
         .unwrap_or(from_folder)
 }
 
-async fn plan_movie(
-    file: &MediaFile,
-    label: LabelInfo,
-    meta: &impl Metadata,
-    movies_root: &Path,
-) -> Result<Proposal, MetadataError> {
-    let evidence = MovieEvidence {
-        label: &label,
-        duration_secs: duration_of(file),
-        frame_rate: file.info.as_ref().and_then(|info| info.frame_rate),
-    };
-    let identification = identify_movie(meta, &evidence).await?;
-
-    let Some(best) = identification.best() else {
-        let note = if label.generic {
-            "the name says nothing about the content".to_owned()
-        } else {
-            format!("no film found for \"{}\"", label.query)
-        };
-        return Ok(Proposal::plain(&file.path, ProposalStatus::Unmatched, note));
-    };
-
-    let extension = file
-        .path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("mkv");
-    let target = MovieName {
-        title: &best.movie.title,
-        year: best.movie.year,
-        tmdb_id: best.movie.id,
-    }
-    .file_path(movies_root, None, extension);
-
-    let (status, note) = if !identification.confident {
-        (
-            ProposalStatus::NeedsChoice,
-            Some("not certain enough to file without a check".to_owned()),
-        )
-    } else if target.exists() {
-        (
-            ProposalStatus::Conflict,
-            Some("a file is already at the destination".to_owned()),
-        )
-    } else {
-        (ProposalStatus::Ready, None)
-    };
-
-    Ok(Proposal {
-        source: file.path.clone(),
-        target: Some(target),
-        status,
-        candidates: identification.candidates,
-        note,
-    })
-}
-
 fn duration_of(file: &MediaFile) -> Option<u32> {
     file.info.as_ref()?.duration_secs
+}
+
+fn frame_rate_of(file: &MediaFile) -> Option<f64> {
+    file.info.as_ref()?.frame_rate
+}
+
+fn extension_of(path: &Path) -> &str {
+    path.extension().and_then(|e| e.to_str()).unwrap_or("mkv")
 }
 
 fn stem_of(path: &Path) -> String {
@@ -320,11 +623,34 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::identify::testing::{Broken, Fake};
+    use crate::identify::testing::{Broken, Fake, FakeBoth, FakeTv};
     use crate::media::MediaInfo;
 
     const ROOT: &str = "/rips";
     const MOVIES: &str = "/library/Movies";
+    const SHOWS: &str = "/library/Shows";
+
+    fn libraries() -> Libraries<'static> {
+        Libraries {
+            movies: Path::new(MOVIES),
+            shows: Path::new(SHOWS),
+        }
+    }
+
+    /// Friends: two seasons of 22-minute episodes. The id is made up.
+    fn shows() -> FakeTv {
+        FakeTv::default()
+            .series(100, "Friends", 1994)
+            .season(100, 1, &[Some(22); 24])
+            .season(100, 2, &[Some(22); 24])
+    }
+
+    fn meta() -> FakeBoth {
+        FakeBoth {
+            films: films(),
+            tv: shows(),
+        }
+    }
 
     fn media(path: &str, minutes: f64, title_index: Option<u32>) -> MediaFile {
         MediaFile {
@@ -368,7 +694,7 @@ mod tests {
     }
 
     async fn plan(items: Vec<FolderItem>) -> OrganisePlan {
-        plan_folder(&scan(items), &films(), Path::new(MOVIES))
+        plan_folder(&scan(items), &meta(), libraries())
             .await
             .unwrap()
     }
@@ -455,9 +781,13 @@ mod tests {
         ])
         .await;
 
+        let episode = find(&plan, "Friends S02E03.mkv");
+        assert_eq!(episode.status, ProposalStatus::Ready);
         assert_eq!(
-            find(&plan, "Friends S02E03.mkv").status,
-            ProposalStatus::TvPending
+            episode.target.as_deref(),
+            Some(Path::new(
+                "/library/Shows/Friends (1994) [tmdbid-100]/Season 02/Friends (1994) S02E03.mkv"
+            ))
         );
         let short = find(&plan, "Bridget Jones Diary Trailer.mkv");
         assert_eq!(short.status, ProposalStatus::Unmatched);
@@ -478,11 +808,142 @@ mod tests {
         );
     }
 
+    fn targets(plan: &OrganisePlan, folder: &str) -> Vec<String> {
+        let folder = PathBuf::from(ROOT).join(folder);
+        plan.proposals
+            .iter()
+            .filter(|p| p.source.starts_with(&folder))
+            .map(|p| {
+                p.target
+                    .as_ref()
+                    .map(|t| t.file_name().unwrap().to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "-".to_owned())
+            })
+            .collect()
+    }
+
     #[tokio::test]
-    async fn tv_folder_waits_for_tv_support() {
+    async fn tv_folder_is_mapped_to_episodes() {
         let plan = plan(vec![disc("FRIENDS_S2_D1", &[22.0, 21.5, 22.4, 22.1])]).await;
-        assert_eq!(plan.count(ProposalStatus::TvPending), 4);
-        assert_eq!(plan.proposals.len(), 4);
+        assert_eq!(plan.count(ProposalStatus::Ready), 4);
+        assert_eq!(
+            targets(&plan, "FRIENDS_S2_D1"),
+            [
+                "Friends (1994) S02E01.mkv",
+                "Friends (1994) S02E02.mkv",
+                "Friends (1994) S02E03.mkv",
+                "Friends (1994) S02E04.mkv"
+            ]
+        );
+        let first = find(&plan, "FRIENDS_S2_D1/title_t00.mkv");
+        assert_eq!(
+            first.target.as_deref().unwrap().parent().unwrap(),
+            Path::new("/library/Shows/Friends (1994) [tmdbid-100]/Season 02")
+        );
+        let tv = first.tv.as_ref().unwrap();
+        assert_eq!(
+            (tv.season, tv.episode, tv.last_episode),
+            (Some(2), Some(1), None)
+        );
+        assert!(tv.doubts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn second_disc_folder_carries_on_from_the_first() {
+        let plan = plan(vec![
+            disc("FRIENDS_S2_D1", &[22.0, 21.5, 22.4, 22.1]),
+            disc("FRIENDS_S2_D2", &[21.8, 22.2, 21.9]),
+        ])
+        .await;
+        assert_eq!(plan.count(ProposalStatus::Ready), 7);
+        assert_eq!(
+            targets(&plan, "FRIENDS_S2_D2"),
+            [
+                "Friends (1994) S02E05.mkv",
+                "Friends (1994) S02E06.mkv",
+                "Friends (1994) S02E07.mkv"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn later_disc_alone_needs_a_check_unless_the_library_has_the_earlier_episodes() {
+        // Nothing filed yet: a guess, flagged.
+        let plan = plan(vec![disc("FRIENDS_S2_D3", &[22.0, 21.5])]).await;
+        assert_eq!(plan.count(ProposalStatus::NeedsChoice), 2);
+        let first = find(&plan, "FRIENDS_S2_D3/title_t00.mkv");
+        assert!(
+            first
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("not in the library")
+        );
+        assert!(first.target.is_some(), "the best guess is still shown");
+
+        // Episodes 1 to 8 already in the library: disc 3 starts at 9.
+        let library = TempDir::new().unwrap();
+        let season = library.path().join("Friends (1994) [tmdbid-100]/Season 02");
+        std::fs::create_dir_all(&season).unwrap();
+        std::fs::write(season.join("Friends (1994) S02E08.mkv"), b"x").unwrap();
+        let plan = plan_folder(
+            &scan(vec![disc("FRIENDS_S2_D3", &[22.0, 21.5])]),
+            &meta(),
+            Libraries {
+                movies: Path::new(MOVIES),
+                shows: library.path(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan.count(ProposalStatus::Ready), 2);
+        assert_eq!(
+            targets(&plan, "FRIENDS_S2_D3"),
+            ["Friends (1994) S02E09.mkv", "Friends (1994) S02E10.mkv"]
+        );
+    }
+
+    #[tokio::test]
+    async fn episode_files_by_name() {
+        let plan = plan(vec![
+            FolderItem::Loose {
+                file: media("friends.s01e01-e02.dvdrip.mkv", 44.0, None),
+            },
+            FolderItem::Loose {
+                file: media("Unknown Show S01E01.mkv", 22.0, None),
+            },
+            FolderItem::Loose {
+                file: media("Friends S02E03 wrong length.mkv", 95.0, None),
+            },
+        ])
+        .await;
+
+        let double = find(&plan, "friends.s01e01-e02.dvdrip.mkv");
+        assert_eq!(double.status, ProposalStatus::Ready);
+        assert!(
+            double
+                .target
+                .as_deref()
+                .unwrap()
+                .ends_with("Season 01/Friends (1994) S01E01-E02.mkv")
+        );
+
+        let unknown = find(&plan, "Unknown Show S01E01.mkv");
+        assert_eq!(unknown.status, ProposalStatus::Unmatched);
+        assert!(unknown.note.as_deref().unwrap().contains("unknown show"));
+        assert_eq!(unknown.target, None);
+
+        let wrong = find(&plan, "Friends S02E03 wrong length.mkv");
+        assert_eq!(wrong.status, ProposalStatus::NeedsChoice);
+        assert!(wrong.note.as_deref().unwrap().contains("length"));
+    }
+
+    #[tokio::test]
+    async fn tv_folder_for_an_unknown_series_is_unmatched() {
+        let plan = plan(vec![disc("SOME_OBSCURE_SHOW_S1_D1", &[22.0, 21.5, 22.4])]).await;
+        assert_eq!(plan.count(ProposalStatus::Unmatched), 3);
+        let first = find(&plan, "SOME_OBSCURE_SHOW_S1_D1/title_t00.mkv");
+        assert!(first.note.as_deref().unwrap().contains("no series found"));
     }
 
     #[tokio::test]
@@ -556,8 +1017,11 @@ mod tests {
 
         let plan = plan_folder(
             &scan(vec![disc("BRIDGET_JONES_DIARY", &[93.1])]),
-            &films(),
-            library.path(),
+            &meta(),
+            Libraries {
+                movies: library.path(),
+                shows: Path::new(SHOWS),
+            },
         )
         .await
         .unwrap();
@@ -586,9 +1050,217 @@ mod tests {
         let result = plan_folder(
             &scan(vec![disc("BRIDGET_JONES_DIARY", &[93.1])]),
             &Broken,
-            Path::new(MOVIES),
+            libraries(),
         )
         .await;
         assert_eq!(result, Err(MetadataError::Unauthorized));
+    }
+
+    fn listing(root: &Path) -> Vec<(PathBuf, String)> {
+        let mut found = Vec::new();
+        let mut stack = vec![root.to_owned()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    let contents = std::fs::read_to_string(&path).unwrap();
+                    found.push((path, contents));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    struct Applying {
+        _dir: TempDir,
+        rips: PathBuf,
+        movies: PathBuf,
+        shows: PathBuf,
+        journals: PathBuf,
+    }
+
+    impl Applying {
+        fn new() -> Self {
+            let dir = TempDir::new().unwrap();
+            let at = |name: &str| dir.path().join(name);
+            let (rips, movies, shows) = (at("rips"), at("Movies"), at("Shows"));
+            for folder in [&rips, &movies, &shows] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            crate::library::mark_library_root(&movies).unwrap();
+            crate::library::mark_library_root(&shows).unwrap();
+            Self {
+                journals: at("journals"),
+                _dir: dir,
+                rips,
+                movies,
+                shows,
+            }
+        }
+
+        fn libraries(&self) -> Libraries<'_> {
+            Libraries {
+                movies: &self.movies,
+                shows: &self.shows,
+            }
+        }
+
+        fn rip(&self, relative: &str) -> PathBuf {
+            let path = self.rips.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("contents of {relative}")).unwrap();
+            path
+        }
+
+        fn proposal(
+            &self,
+            source: &Path,
+            status: ProposalStatus,
+            target: Option<PathBuf>,
+        ) -> Proposal {
+            Proposal {
+                source: source.to_owned(),
+                target,
+                status,
+                candidates: Vec::new(),
+                tv: None,
+                note: None,
+            }
+        }
+    }
+
+    #[test]
+    fn apply_moves_only_ready_rows_and_undo_restores_the_folder_exactly() {
+        let a = Applying::new();
+        let film = a.rip("HEAT/title_t00.mkv");
+        let extra = a.rip("HEAT/title_t01.mkv");
+        let episode = a.rip("FRIENDS_S2_D1/title_t00.mkv");
+        let unsure = a.rip("The Thing.mkv");
+        let film_target = a
+            .movies
+            .join("Heat (1995) [tmdbid-949]/Heat (1995) [tmdbid-949].mkv");
+        let episode_target = a
+            .shows
+            .join("Friends (1994) [tmdbid-100]/Season 02/Friends (1994) S02E01.mkv");
+        let plan = OrganisePlan {
+            root: a.rips.clone(),
+            proposals: vec![
+                a.proposal(&film, ProposalStatus::Ready, Some(film_target.clone())),
+                a.proposal(&extra, ProposalStatus::Skipped, None),
+                a.proposal(
+                    &episode,
+                    ProposalStatus::Ready,
+                    Some(episode_target.clone()),
+                ),
+                a.proposal(
+                    &unsure,
+                    ProposalStatus::NeedsChoice,
+                    Some(a.movies.join("The Thing (1982)/The Thing (1982).mkv")),
+                ),
+            ],
+        };
+        let before = listing(&a.rips);
+
+        let report = apply_plan(&plan, a.libraries(), &a.journals, &mut |_, _, _| {}).unwrap();
+
+        assert_eq!(report.files.len(), 2, "only the Ready rows");
+        assert!(report.files.iter().all(|f| f.result == Applied::Moved));
+        assert!(film_target.exists() && episode_target.exists());
+        assert!(!film.exists() && !episode.exists());
+        assert!(
+            extra.exists() && unsure.exists(),
+            "everything else is untouched"
+        );
+        assert!(
+            !a.rips.join("FRIENDS_S2_D1").exists(),
+            "an emptied folder is removed"
+        );
+        assert!(
+            a.rips.join("HEAT").exists(),
+            "a folder with files left is kept"
+        );
+        assert!(report.journal.as_ref().unwrap().exists());
+
+        let undone = undo_last(&a.journals).unwrap().unwrap();
+        assert_eq!(undone.len(), 2);
+        assert!(undone.iter().all(|(_, o)| *o == UndoOutcome::Restored));
+        assert_eq!(listing(&a.rips), before, "the folder is exactly as it was");
+        assert_eq!(
+            listing(&a.movies).len(),
+            1,
+            "only the library marker remains"
+        );
+        assert_eq!(listing(&a.shows).len(), 1);
+        // Undone once; nothing further to undo.
+        assert_eq!(undo_last(&a.journals).unwrap(), None);
+    }
+
+    #[test]
+    fn apply_never_overwrites_and_reports_each_file() {
+        let a = Applying::new();
+        let clash = a.rip("clash.mkv");
+        let same = a.rip("same.mkv");
+        let outside = a.rip("outside.mkv");
+        let clash_target = a.movies.join("Clash/Clash.mkv");
+        let same_target = a.movies.join("Same/Same.mkv");
+        std::fs::create_dir_all(clash_target.parent().unwrap()).unwrap();
+        std::fs::write(&clash_target, "a different film put here since planning").unwrap();
+        std::fs::create_dir_all(same_target.parent().unwrap()).unwrap();
+        std::fs::write(&same_target, "contents of same.mkv").unwrap();
+        let plan = OrganisePlan {
+            root: a.rips.clone(),
+            proposals: vec![
+                a.proposal(&clash, ProposalStatus::Ready, Some(clash_target.clone())),
+                a.proposal(&same, ProposalStatus::Ready, Some(same_target)),
+                a.proposal(
+                    &outside,
+                    ProposalStatus::Ready,
+                    Some(a.rips.join("elsewhere.mkv")),
+                ),
+            ],
+        };
+
+        let report = apply_plan(&plan, a.libraries(), &a.journals, &mut |_, _, _| {}).unwrap();
+
+        let result = |source: &Path| {
+            report
+                .files
+                .iter()
+                .find(|f| f.source == source)
+                .map(|f| f.result.clone())
+                .unwrap()
+        };
+        assert!(matches!(result(&clash), Applied::Failed { .. }));
+        assert_eq!(result(&same), Applied::AlreadyInLibrary);
+        assert!(matches!(result(&outside), Applied::Failed { .. }));
+        assert_eq!(
+            std::fs::read_to_string(&clash_target).unwrap(),
+            "a different film put here since planning"
+        );
+        assert!(clash.exists() && same.exists() && outside.exists());
+        // Nothing moved, so no journal is left behind and there is nothing to undo.
+        assert_eq!(report.journal, None);
+        assert_eq!(undo_last(&a.journals).unwrap(), None);
+    }
+
+    #[test]
+    fn apply_stops_before_moving_if_the_library_is_not_reachable() {
+        let a = Applying::new();
+        let film = a.rip("film.mkv");
+        std::fs::remove_file(a.movies.join(crate::library::LIBRARY_MARKER)).unwrap();
+        let plan = OrganisePlan {
+            root: a.rips.clone(),
+            proposals: vec![a.proposal(
+                &film,
+                ProposalStatus::Ready,
+                Some(a.movies.join("Film/Film.mkv")),
+            )],
+        };
+        let report = apply_plan(&plan, a.libraries(), &a.journals, &mut |_, _, _| {}).unwrap();
+        assert!(matches!(report.files[0].result, Applied::Failed { .. }));
+        assert!(film.exists());
     }
 }

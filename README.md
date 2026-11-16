@@ -15,11 +15,12 @@ Then the tray opens again for the next disc. Discs it cannot identify with
 confidence are still ripped and wait in a review queue, so a stack of discs
 never stalls on one awkward label.
 
-> **Status: early development.** The command-line tool can list drives, scan and
-> rip a disc, identify a film, and preview how a folder of earlier rips would be
-> filed. It has not yet been proven against real discs. The desktop app, TV
-> support, and actually moving files into the library are not built yet. Nothing
-> here is ready for everyday use.
+> **Status: early development.** The command-line tool works end to end for
+> films on macOS: it identifies a disc, rips it with the audio and subtitle
+> languages you want, files it for Jellyfin and opens the tray. It can also
+> preview and apply the filing of a folder of earlier rips, films and TV, with
+> undo. TV discs are ripped but not yet filed automatically. The desktop app is
+> being built. Windows and Linux are untested. Expect rough edges.
 
 ## Planned
 
@@ -37,19 +38,45 @@ never stalls on one awkward label.
 
 ## Command-line tool
 
+Set it up once:
+
+```sh
+export ROX_TMDB_KEY=<your TMDB key>      # or put it in the settings file
+cargo run -p rox-cli -- library init     # creates and marks the library folders
+```
+
+Then, with a disc in the drive:
+
+```sh
+cargo run -p rox-cli -- run              # identify, rip, file, open the tray
+```
+
+The steps are also available one at a time:
+
 ```sh
 cargo run -p rox-cli -- drives                 # list drives and loaded discs
-cargo run -p rox-cli -- scan --disc 0          # show a disc's titles
-cargo run -p rox-cli -- rip --disc 0 --title 0 --out ./out
+cargo run -p rox-cli -- scan                   # show a disc's titles
+cargo run -p rox-cli -- identify               # what is this disc, and where would it go?
+cargo run -p rox-cli -- rip --title 0 --out ./out
 cargo run -p rox-cli -- eject                  # open the tray
+```
 
-export ROX_TMDB_KEY=<your TMDB key>
-cargo run -p rox-cli -- identify --disc 0      # what is this disc, and where would it go?
-cargo run -p rox-cli -- organise ~/old-rips    # preview only; changes nothing
+To file a folder of rips you already have:
+
+```sh
+cargo run -p rox-cli -- organise ~/old-rips            # preview; changes nothing
+cargo run -p rox-cli -- organise ~/old-rips --apply    # file the rows marked ready
+cargo run -p rox-cli -- organise --undo                # put them back
 ```
 
 Add `--json` for machine-readable output. Close the MakeMKV window first: only
 one program can use the drive at a time.
+
+### What gets kept
+
+By default a rip keeps audio in your language plus the film's original
+language, and subtitles in your language only. If the film cannot be
+identified, all audio is kept. Extras are not ripped. These are settings.
 
 ## Development
 

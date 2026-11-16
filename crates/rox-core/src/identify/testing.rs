@@ -3,7 +3,10 @@
 use std::sync::Mutex;
 
 use super::movie::words;
-use super::tmdb::{Metadata, MetadataError, MovieDetails, MovieSummary};
+use super::tmdb::{
+    Episode, Metadata, MetadataError, MovieDetails, MovieSummary, Season, SeasonSummary,
+    SeriesDetails, SeriesSummary, TvMetadata,
+};
 
 pub(crate) struct Fake {
     films: Vec<(MovieSummary, Option<u32>)>,
@@ -113,5 +116,183 @@ impl Metadata for Broken {
 
     async fn movie(&self, _: u64) -> Result<MovieDetails, MetadataError> {
         Err(MetadataError::Unauthorized)
+    }
+}
+
+/// Canned TV metadata.
+#[derive(Default)]
+pub(crate) struct FakeTv {
+    series: Vec<SeriesSummary>,
+    seasons: Vec<(u64, Season)>,
+    strict: bool,
+    failing: bool,
+    searches: Mutex<Vec<String>>,
+}
+
+impl FakeTv {
+    /// Add a series; earlier ones are more popular.
+    pub(crate) fn series(mut self, id: u64, name: &str, year: u32) -> Self {
+        self.series.push(SeriesSummary {
+            id,
+            name: name.to_owned(),
+            original_name: None,
+            year: Some(year),
+            popularity: 100.0 - self.series.len() as f64,
+            poster_path: None,
+            original_language: Some("en".to_owned()),
+        });
+        self
+    }
+
+    /// Add a season whose episodes have the given running times in minutes.
+    pub(crate) fn season(mut self, series_id: u64, number: u32, runtimes: &[Option<u32>]) -> Self {
+        let episodes = runtimes
+            .iter()
+            .enumerate()
+            .map(|(i, runtime)| Episode {
+                number: i as u32 + 1,
+                name: Some(format!("Episode {}", i + 1)),
+                runtime_mins: *runtime,
+            })
+            .collect();
+        self.seasons.push((series_id, Season { number, episodes }));
+        self
+    }
+
+    /// Set how popular a series is (by default, earlier ones are slightly
+    /// more popular than later ones).
+    pub(crate) fn popularity(mut self, id: u64, popularity: f64) -> Self {
+        for series in &mut self.series {
+            if series.id == id {
+                series.popularity = popularity;
+            }
+        }
+        self
+    }
+
+    /// A search matches only if every query word is in the name.
+    pub(crate) fn strict(mut self) -> Self {
+        self.strict = true;
+        self
+    }
+
+    /// Every call fails.
+    pub(crate) fn failing(mut self) -> Self {
+        self.failing = true;
+        self
+    }
+
+    pub(crate) fn searches(&self) -> Vec<String> {
+        self.searches.lock().unwrap().clone()
+    }
+
+    fn check(&self) -> Result<(), MetadataError> {
+        if self.failing {
+            Err(MetadataError::Unauthorized)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl TvMetadata for FakeTv {
+    async fn search_tv(&self, query: &str) -> Result<Vec<SeriesSummary>, MetadataError> {
+        self.check()?;
+        self.searches.lock().unwrap().push(query.to_owned());
+        let wanted = words(query);
+        Ok(self
+            .series
+            .iter()
+            .filter(|series| {
+                let name = words(&series.name);
+                if self.strict {
+                    wanted.iter().all(|w| name.contains(w))
+                } else {
+                    wanted.iter().any(|w| name.contains(w))
+                }
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn series(&self, id: u64) -> Result<SeriesDetails, MetadataError> {
+        self.check()?;
+        let series = self
+            .series
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or(MetadataError::Http(404))?;
+        Ok(SeriesDetails {
+            id,
+            name: series.name.clone(),
+            year: series.year,
+            seasons: self
+                .seasons
+                .iter()
+                .filter(|(series_id, _)| *series_id == id)
+                .map(|(_, season)| SeasonSummary {
+                    number: season.number,
+                    episode_count: season.episodes.len() as u32,
+                })
+                .collect(),
+        })
+    }
+
+    async fn season(&self, series_id: u64, season: u32) -> Result<Season, MetadataError> {
+        self.check()?;
+        self.seasons
+            .iter()
+            .find(|(id, s)| *id == series_id && s.number == season)
+            .map(|(_, s)| s.clone())
+            .ok_or(MetadataError::Http(404))
+    }
+}
+
+impl TvMetadata for Broken {
+    async fn search_tv(&self, _: &str) -> Result<Vec<SeriesSummary>, MetadataError> {
+        Err(MetadataError::Unauthorized)
+    }
+
+    async fn series(&self, _: u64) -> Result<SeriesDetails, MetadataError> {
+        Err(MetadataError::Unauthorized)
+    }
+
+    async fn season(&self, _: u64, _: u32) -> Result<Season, MetadataError> {
+        Err(MetadataError::Unauthorized)
+    }
+}
+
+/// Film and TV fakes behind one value, as the real client is.
+pub(crate) struct FakeBoth {
+    pub(crate) films: Fake,
+    pub(crate) tv: FakeTv,
+}
+
+impl Metadata for FakeBoth {
+    async fn search_movies(
+        &self,
+        query: &str,
+        year: Option<u32>,
+    ) -> Result<Vec<MovieSummary>, MetadataError> {
+        self.films.search_movies(query, year).await
+    }
+
+    async fn movie(&self, id: u64) -> Result<MovieDetails, MetadataError> {
+        self.films.movie(id).await
+    }
+}
+
+impl TvMetadata for FakeBoth {
+    async fn search_tv(&self, query: &str) -> Result<Vec<SeriesSummary>, MetadataError> {
+        self.tv.search_tv(query).await
+    }
+
+    async fn series(&self, id: u64) -> Result<SeriesDetails, MetadataError> {
+        // Named in full: `FakeTv` also has builder methods called `series` and `season`.
+        TvMetadata::series(&self.tv, id).await
+    }
+
+    async fn season(&self, series_id: u64, season: u32) -> Result<Season, MetadataError> {
+        TvMetadata::season(&self.tv, series_id, season).await
     }
 }

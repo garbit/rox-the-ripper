@@ -88,6 +88,17 @@ pub fn move_into_library(
     if !inside {
         return Err(MoveError::OutsideLibrary(dest.to_owned()));
     }
+    move_without_replacing(source, dest, on_progress)
+}
+
+/// Move `source` to `dest` anywhere on disk, with the same guarantees as a
+/// move into the library: an existing `dest` is never replaced, and a copy
+/// across volumes is verified before the source is deleted.
+pub fn move_without_replacing(
+    source: &Path,
+    dest: &Path,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<MoveOutcome, MoveError> {
     if !source.is_file() {
         return Err(MoveError::SourceMissing(source.to_owned()));
     }

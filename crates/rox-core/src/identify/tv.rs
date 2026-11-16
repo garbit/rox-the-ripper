@@ -1,0 +1,741 @@
+//! Match a disc of TV episodes to a series, a season and episode numbers.
+//!
+//! Evidence is the cleaned label (`FRIENDS_S2_D1` → "friends", season 2,
+//! disc 1), the episode titles in disc order with their lengths, and the last
+//! episode already filed for that series and season.
+//!
+//! This is the least certain kind of identification, so every reason for
+//! doubt is reported and a mapping is only "confident" when there is none. An
+//! uncertain result still carries its best guess, for a person to correct.
+
+use serde::{Deserialize, Serialize};
+
+use super::label::LabelInfo;
+use super::movie::{runtime_delta_mins, title_similarity};
+use super::tmdb::{MetadataError, Season, SeriesSummary, TvMetadata};
+
+const MAX_SHORTENED_SEARCHES: usize = 2;
+const ACCEPT_TITLE_SCORE: f32 = 0.80;
+const ACCEPT_MARGIN: f32 = 0.15;
+const YEAR_MATCH_BONUS: f32 = 0.05;
+const YEAR_MISMATCH_PENALTY: f32 = 0.20;
+/// A title may differ from the listed running time by this many minutes, or
+/// by this fraction of it, whichever is larger.
+const RUNTIME_SLACK_MINS: f32 = 3.0;
+const RUNTIME_SLACK_FRACTION: f32 = 0.12;
+/// How many same-named series are tested against the evidence.
+const MAX_CONTENDERS: usize = 4;
+/// When several same-named series fit, the best must be this many times more
+/// popular than the next to be chosen without a person.
+const POPULARITY_LEAD: f64 = 4.0;
+
+/// One episode-length title on the disc.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EpisodeTitle {
+    pub id: u32,
+    pub duration_secs: u32,
+    /// Runs about twice the usual length, so probably holds two episodes.
+    pub double: bool,
+}
+
+pub struct TvEvidence<'a> {
+    pub label: &'a LabelInfo,
+    /// Episode titles in disc order.
+    pub titles: &'a [EpisodeTitle],
+    pub frame_rate: Option<f64>,
+    /// The last episode already filed for a series id and season, if any.
+    /// This is how disc 2 of a season knows where disc 1 stopped.
+    pub last_filed: &'a (dyn Fn(u64, u32) -> Option<u32> + Sync),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SeriesCandidate {
+    pub series: SeriesSummary,
+    pub title_score: f32,
+}
+
+/// Where one title would be filed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EpisodeAssignment {
+    pub title_id: u32,
+    pub episode: u32,
+    /// Set when the title holds several consecutive episodes.
+    pub last_episode: Option<u32>,
+    pub episode_name: Option<String>,
+    /// Difference between the title's length and the listed running time.
+    pub runtime_delta_mins: Option<f32>,
+}
+
+/// A reason the mapping cannot be trusted without a person looking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TvDoubt {
+    /// The label names no series, or none was found.
+    NoSeries,
+    /// More than one series fits the name.
+    SeriesUnclear,
+    /// The label does not say which season, and the series has several.
+    SeasonUnknown,
+    /// Not disc 1, and the previous disc of this season has not been filed.
+    StartUnknown,
+    /// More episodes on the disc than remain in the season.
+    PastEndOfSeason,
+    /// A title's length does not fit the episode it would be filed as.
+    RuntimeMismatch,
+    /// No running times are listed, so the mapping could not be checked.
+    RuntimesUnknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct TvIdentification {
+    /// Series candidates, best first.
+    pub candidates: Vec<SeriesCandidate>,
+    pub season: Option<u32>,
+    /// Best-guess mapping, one entry per title, in disc order.
+    pub assignments: Vec<EpisodeAssignment>,
+    /// Empty when the mapping can be filed as it stands.
+    pub doubts: Vec<TvDoubt>,
+}
+
+impl TvIdentification {
+    pub fn series(&self) -> Option<&SeriesSummary> {
+        self.candidates.first().map(|c| &c.series)
+    }
+
+    /// True when the mapping can be filed without review.
+    pub fn confident(&self) -> bool {
+        self.doubts.is_empty() && !self.assignments.is_empty() && self.season.is_some()
+    }
+
+    fn doubt(&mut self, doubt: TvDoubt) {
+        if !self.doubts.contains(&doubt) {
+            self.doubts.push(doubt);
+        }
+    }
+}
+
+pub async fn identify_tv(
+    meta: &impl TvMetadata,
+    evidence: &TvEvidence<'_>,
+) -> Result<TvIdentification, MetadataError> {
+    choose(meta, evidence.label, &Kind::Disc(evidence)).await
+}
+
+/// What is known about a single file whose name already states its episode,
+/// such as `Friends S02E03.mkv`.
+pub struct EpisodeFileEvidence<'a> {
+    /// The part of the name before the episode code.
+    pub label: &'a LabelInfo,
+    pub season: u32,
+    pub episode: u32,
+    /// The last episode when the file holds several.
+    pub last_episode: u32,
+    pub duration_secs: Option<u32>,
+    pub frame_rate: Option<f64>,
+}
+
+/// Match a file whose name states its season and episode to a series.
+///
+/// The episode numbers are taken as given. The series still has to be found,
+/// and the file's length is checked against the listing as a guard against a
+/// wrong name. A missing running time is not a doubt here, because nothing is
+/// being guessed.
+pub async fn identify_episode_file(
+    meta: &impl TvMetadata,
+    evidence: &EpisodeFileEvidence<'_>,
+) -> Result<TvIdentification, MetadataError> {
+    choose(meta, evidence.label, &Kind::File(evidence)).await
+}
+
+enum Kind<'a> {
+    Disc(&'a TvEvidence<'a>),
+    File(&'a EpisodeFileEvidence<'a>),
+}
+
+/// How one series fares against the evidence.
+#[derive(Default)]
+struct Evaluation {
+    season: Option<u32>,
+    assignments: Vec<EpisodeAssignment>,
+    doubts: Vec<TvDoubt>,
+}
+
+impl Evaluation {
+    fn doubt(&mut self, doubt: TvDoubt) {
+        if !self.doubts.contains(&doubt) {
+            self.doubts.push(doubt);
+        }
+    }
+
+    /// True when the series has the season and episodes the evidence calls
+    /// for, at lengths that match. Not knowing where a disc starts is a doubt
+    /// about the disc, not about which series it is.
+    fn fits(&self) -> bool {
+        !self.assignments.is_empty() && self.doubts.iter().all(|d| *d == TvDoubt::StartUnknown)
+    }
+}
+
+/// Find the series and build the mapping.
+///
+/// Many series share a name exactly (TMDB lists several called "Friends"), so
+/// a tie on the name is settled by the evidence: the candidate whose season
+/// and running times fit is the one. Popularity only decides when more than
+/// one fits.
+async fn choose(
+    meta: &impl TvMetadata,
+    label: &LabelInfo,
+    kind: &Kind<'_>,
+) -> Result<TvIdentification, MetadataError> {
+    let mut result = TvIdentification::default();
+    if label.generic || label.query.is_empty() {
+        result.doubt(TvDoubt::NoSeries);
+        return Ok(result);
+    }
+    result.candidates = find_series(meta, label).await?;
+    let Some(best_score) = result.candidates.first().map(|c| c.title_score) else {
+        result.doubt(TvDoubt::NoSeries);
+        return Ok(result);
+    };
+
+    // Candidates whose names match about as well as the best one.
+    let contenders = result
+        .candidates
+        .iter()
+        .take(MAX_CONTENDERS)
+        .take_while(|c| best_score - c.title_score < ACCEPT_MARGIN)
+        .count();
+    let mut evaluations = Vec::with_capacity(contenders);
+    for candidate in &result.candidates[..contenders] {
+        evaluations.push(evaluate(meta, kind, label, candidate.series.id).await?);
+    }
+
+    let fitting: Vec<usize> = (0..contenders).filter(|i| evaluations[*i].fits()).collect();
+    let (chosen, clear) = match fitting.as_slice() {
+        // Nothing fits: offer the best name match, with its doubts.
+        [] => (0, contenders == 1),
+        [only] => (*only, true),
+        [first, second, ..] => {
+            let popularity = |i: usize| result.candidates[i].series.popularity;
+            (
+                *first,
+                popularity(*first) >= popularity(*second) * POPULARITY_LEAD,
+            )
+        }
+    };
+    if best_score < ACCEPT_TITLE_SCORE || !clear {
+        result.doubt(TvDoubt::SeriesUnclear);
+    }
+
+    let evaluation = evaluations.swap_remove(chosen);
+    let series = result.candidates.remove(chosen);
+    result.candidates.insert(0, series);
+    result.season = evaluation.season;
+    result.assignments = evaluation.assignments;
+    for doubt in evaluation.doubts {
+        result.doubt(doubt);
+    }
+    Ok(result)
+}
+
+async fn evaluate(
+    meta: &impl TvMetadata,
+    kind: &Kind<'_>,
+    label: &LabelInfo,
+    series_id: u64,
+) -> Result<Evaluation, MetadataError> {
+    let mut evaluation = Evaluation::default();
+
+    // Season: stated by the file name or label, or the only one the series has.
+    let stated = match kind {
+        Kind::File(file) => Some(file.season),
+        Kind::Disc(_) => label.season,
+    };
+    let season_number = match stated {
+        Some(season) => season,
+        None => {
+            let details = meta.series(series_id).await?;
+            let mut regular = details.seasons.iter().filter(|s| s.number > 0);
+            match (regular.next(), regular.next()) {
+                (Some(only), None) => only.number,
+                _ => {
+                    evaluation.doubt(TvDoubt::SeasonUnknown);
+                    return Ok(evaluation);
+                }
+            }
+        }
+    };
+    evaluation.season = Some(season_number);
+    // A season the series does not have is a mismatch, not a failure.
+    let season = match meta.season(series_id, season_number).await {
+        Ok(season) => season,
+        Err(MetadataError::Http(404)) => Season {
+            number: season_number,
+            episodes: Vec::new(),
+        },
+        Err(other) => return Err(other),
+    };
+
+    match kind {
+        Kind::Disc(disc) => {
+            // Disc 1 starts the season; later discs carry on from what is
+            // already filed. Otherwise guess that every disc holds as many
+            // episodes as this one.
+            let on_this_disc: u32 = disc.titles.iter().map(episodes_in).sum();
+            let start = if label.disc == Some(1) {
+                1
+            } else if let Some(last) = (disc.last_filed)(series_id, season_number) {
+                last + 1
+            } else {
+                evaluation.doubt(TvDoubt::StartUnknown);
+                label.disc.map_or(1, |n| (n - 1) * on_this_disc + 1)
+            };
+
+            let mut next = start;
+            let mut any_checked = false;
+            for title in disc.titles {
+                let first = next;
+                let last = next + episodes_in(title) - 1;
+                next = last + 1;
+                let checked = assign(
+                    &mut evaluation,
+                    &season,
+                    title.id,
+                    first..=last,
+                    Some(title.duration_secs),
+                    disc.frame_rate,
+                );
+                any_checked |= checked;
+            }
+            if !disc.titles.is_empty() && !any_checked {
+                evaluation.doubt(TvDoubt::RuntimesUnknown);
+            }
+        }
+        Kind::File(file) => {
+            assign(
+                &mut evaluation,
+                &season,
+                0,
+                file.episode..=file.last_episode,
+                file.duration_secs,
+                file.frame_rate,
+            );
+        }
+    }
+    Ok(evaluation)
+}
+
+/// Record one title as the given episodes and check its length against the
+/// listing. Returns whether a length check was possible.
+fn assign(
+    evaluation: &mut Evaluation,
+    season: &Season,
+    title_id: u32,
+    episodes: std::ops::RangeInclusive<u32>,
+    duration_secs: Option<u32>,
+    frame_rate: Option<f64>,
+) -> bool {
+    let (first, last) = (*episodes.start(), *episodes.end());
+    let listed: Vec<_> = episodes
+        .map(|number| season.episodes.iter().find(|e| e.number == number))
+        .collect();
+    if listed.iter().any(Option::is_none) {
+        evaluation.doubt(TvDoubt::PastEndOfSeason);
+    }
+    let runtime: Option<u32> = listed.iter().map(|e| e.and_then(|e| e.runtime_mins)).sum();
+    let delta = match (duration_secs, runtime) {
+        (Some(duration), Some(runtime)) => {
+            let delta = runtime_delta_mins(duration, frame_rate, runtime);
+            if delta > RUNTIME_SLACK_MINS.max(runtime as f32 * RUNTIME_SLACK_FRACTION) {
+                evaluation.doubt(TvDoubt::RuntimeMismatch);
+            }
+            Some(delta)
+        }
+        _ => None,
+    };
+    evaluation.assignments.push(EpisodeAssignment {
+        title_id,
+        episode: first,
+        last_episode: (last > first).then_some(last),
+        episode_name: listed
+            .first()
+            .copied()
+            .flatten()
+            .and_then(|e| e.name.clone()),
+        runtime_delta_mins: delta,
+    });
+    delta.is_some()
+}
+
+fn episodes_in(title: &EpisodeTitle) -> u32 {
+    if title.double { 2 } else { 1 }
+}
+
+async fn find_series(
+    meta: &impl TvMetadata,
+    label: &LabelInfo,
+) -> Result<Vec<SeriesCandidate>, MetadataError> {
+    let mut found = meta.search_tv(&label.query).await?;
+    // Labels are often truncated or carry a stray word; retry without the tail.
+    let mut shortened = label.query.as_str();
+    for _ in 0..MAX_SHORTENED_SEARCHES {
+        if !found.is_empty() {
+            break;
+        }
+        let Some((head, _)) = shortened.rsplit_once(' ') else {
+            break;
+        };
+        shortened = head;
+        found = meta.search_tv(shortened).await?;
+    }
+
+    let mut candidates: Vec<SeriesCandidate> = found
+        .into_iter()
+        .map(|series| {
+            let mut score = title_similarity(&label.query, &series.name);
+            if let Some(original) = &series.original_name {
+                score = score.max(title_similarity(&label.query, original));
+            }
+            // A year on the label separates remakes that share a name.
+            if let (Some(hint), Some(year)) = (label.year, series.year) {
+                match hint.abs_diff(year) {
+                    0 => score += YEAR_MATCH_BONUS,
+                    1 => {}
+                    _ => score -= YEAR_MISMATCH_PENALTY,
+                }
+            }
+            SeriesCandidate {
+                series,
+                title_score: score.clamp(0.0, 1.0),
+            }
+        })
+        .collect();
+    candidates.sort_by(|a, b| {
+        b.title_score
+            .total_cmp(&a.title_score)
+            .then(b.series.popularity.total_cmp(&a.series.popularity))
+    });
+    Ok(candidates)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::label::parse_label;
+    use super::super::testing::FakeTv;
+    use super::*;
+
+    fn titles(minutes: &[f64]) -> Vec<EpisodeTitle> {
+        minutes
+            .iter()
+            .enumerate()
+            .map(|(i, m)| EpisodeTitle {
+                id: i as u32,
+                duration_secs: (m * 60.0) as u32,
+                double: false,
+            })
+            .collect()
+    }
+
+    async fn identify_with(
+        meta: &FakeTv,
+        label: &str,
+        titles: &[EpisodeTitle],
+        last_filed: &(dyn Fn(u64, u32) -> Option<u32> + Sync),
+    ) -> TvIdentification {
+        let label = parse_label(label);
+        identify_tv(
+            meta,
+            &TvEvidence {
+                label: &label,
+                titles,
+                frame_rate: Some(25.0),
+                last_filed,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn identify(meta: &FakeTv, label: &str, minutes: &[f64]) -> TvIdentification {
+        identify_with(meta, label, &titles(minutes), &|_, _| None).await
+    }
+
+    /// Friends: two seasons of 22-minute episodes. Ids are made up.
+    fn friends() -> FakeTv {
+        FakeTv::default()
+            .series(100, "Friends", 1994)
+            .season(100, 1, &[Some(22); 24])
+            .season(100, 2, &[Some(22); 24])
+            .series(101, "Friends from College", 2017)
+            .season(101, 1, &[Some(30); 8])
+    }
+
+    fn numbers(id: &TvIdentification) -> Vec<(u32, Option<u32>)> {
+        id.assignments
+            .iter()
+            .map(|a| (a.episode, a.last_episode))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn disc_one_of_a_named_season_is_confident() {
+        // 22-minute episodes at PAL speed run about 21 minutes.
+        let id = identify(&friends(), "FRIENDS_S2_D1", &[21.1, 21.3, 20.9, 21.2]).await;
+        assert_eq!(id.series().unwrap().id, 100);
+        assert_eq!(id.season, Some(2));
+        assert_eq!(numbers(&id), [(1, None), (2, None), (3, None), (4, None)]);
+        assert_eq!(id.doubts, []);
+        assert!(id.confident());
+        assert!(id.assignments[0].runtime_delta_mins.unwrap() < 1.0);
+    }
+
+    #[tokio::test]
+    async fn later_disc_continues_from_what_is_already_filed() {
+        let meta = friends();
+        let four = titles(&[21.1, 21.3, 20.9, 21.2]);
+        let filed = |series: u64, season: u32| (series == 100 && season == 2).then_some(8);
+        let id = identify_with(&meta, "FRIENDS_S2_D3", &four, &filed).await;
+        assert_eq!(
+            numbers(&id),
+            [(9, None), (10, None), (11, None), (12, None)]
+        );
+        assert!(id.confident());
+    }
+
+    #[tokio::test]
+    async fn later_disc_without_history_is_a_guess_for_review() {
+        let id = identify(&friends(), "FRIENDS_S2_D3", &[21.1, 21.3, 20.9, 21.2]).await;
+        // Assumes discs 1 and 2 held four episodes each.
+        assert_eq!(
+            numbers(&id),
+            [(9, None), (10, None), (11, None), (12, None)]
+        );
+        assert_eq!(id.doubts, [TvDoubt::StartUnknown]);
+        assert!(!id.confident());
+    }
+
+    #[tokio::test]
+    async fn no_season_on_the_label() {
+        // Friends has two seasons, so the season cannot be assumed.
+        let id = identify(&friends(), "FRIENDS_D1", &[21.1, 21.3]).await;
+        assert_eq!(id.series().unwrap().id, 100);
+        assert_eq!(id.season, None);
+        assert!(id.assignments.is_empty());
+        assert_eq!(id.doubts, [TvDoubt::SeasonUnknown]);
+
+        // A single-season series needs no season on the label.
+        let meta = FakeTv::default()
+            .series(200, "Firefly", 2002)
+            .season(200, 1, &[Some(44); 14]);
+        let id = identify(&meta, "FIREFLY_DISC_1", &[42.3, 42.1, 42.4]).await;
+        assert_eq!(id.season, Some(1));
+        assert!(id.confident(), "{:?}", id.doubts);
+    }
+
+    #[tokio::test]
+    async fn double_length_title_takes_two_episodes() {
+        let mut three = titles(&[42.2, 21.1, 21.3]);
+        three[0].double = true;
+        let id = identify_with(&friends(), "FRIENDS_S1_D1", &three, &|_, _| None).await;
+        assert_eq!(numbers(&id), [(1, Some(2)), (3, None), (4, None)]);
+        assert!(id.confident(), "{:?}", id.doubts);
+    }
+
+    #[tokio::test]
+    async fn length_that_does_not_fit_is_flagged() {
+        // 45-minute titles cannot be 22-minute Friends episodes.
+        let id = identify(&friends(), "FRIENDS_S1_D1", &[45.0, 44.0]).await;
+        assert_eq!(id.doubts, [TvDoubt::RuntimeMismatch]);
+        assert_eq!(
+            numbers(&id),
+            [(1, None), (2, None)],
+            "the guess is still offered"
+        );
+    }
+
+    #[tokio::test]
+    async fn running_off_the_end_of_the_season_is_flagged() {
+        let meta = friends();
+        let filed = |_: u64, _: u32| Some(22);
+        let id = identify_with(&meta, "FRIENDS_S2_D6", &titles(&[21.0, 21.0, 21.0]), &filed).await;
+        assert_eq!(numbers(&id), [(23, None), (24, None), (25, None)]);
+        assert!(id.doubts.contains(&TvDoubt::PastEndOfSeason));
+    }
+
+    #[tokio::test]
+    async fn unlisted_running_times_cannot_be_checked() {
+        let meta = FakeTv::default()
+            .series(300, "Blackadder", 1983)
+            .season(300, 2, &[None; 6]);
+        let id = identify(&meta, "BLACKADDER_SERIES_2_DISC_1", &[29.0, 29.5, 28.8]).await;
+        assert_eq!(id.season, Some(2));
+        assert_eq!(numbers(&id), [(1, None), (2, None), (3, None)]);
+        assert_eq!(id.doubts, [TvDoubt::RuntimesUnknown]);
+    }
+
+    #[tokio::test]
+    async fn same_named_series_are_told_apart_by_what_fits_the_disc() {
+        // The more popular one has 22-minute episodes; the disc's run 30.
+        let meta = FakeTv::default()
+            .series(400, "The Office", 2005)
+            .season(400, 1, &[Some(22); 6])
+            .series(401, "The Office", 2001)
+            .season(401, 1, &[Some(30); 6]);
+        let id = identify(&meta, "THE_OFFICE_S1_D1", &[28.8, 28.9]).await;
+        assert_eq!(id.series().unwrap().id, 401);
+        assert_eq!(id.doubts, []);
+        assert_eq!(id.candidates.len(), 2, "the other is still listed");
+
+        // A series with no such season does not fit either.
+        let meta = FakeTv::default()
+            .series(410, "Friends", 1979)
+            .season(410, 1, &[Some(22); 5])
+            .series(100, "Friends", 1994)
+            .season(100, 1, &[Some(22); 24])
+            .season(100, 2, &[Some(22); 24]);
+        let id = identify(&meta, "FRIENDS_S2_D1", &[21.1, 21.3]).await;
+        assert_eq!(id.series().unwrap().id, 100);
+        assert_eq!(id.doubts, []);
+    }
+
+    #[tokio::test]
+    async fn same_named_series_that_both_fit_need_a_clear_favourite() {
+        let twins = || {
+            FakeTv::default()
+                .series(500, "Doctor Who", 1963)
+                .season(500, 1, &[Some(25); 13])
+                .series(501, "Doctor Who", 2005)
+                .season(501, 1, &[Some(25); 13])
+        };
+        // Similar popularity: a person has to choose.
+        let id = identify(&twins(), "DOCTOR_WHO_S1_D1", &[24.0, 24.1]).await;
+        assert_eq!(id.doubts, [TvDoubt::SeriesUnclear]);
+        assert_eq!(
+            numbers(&id),
+            [(1, None), (2, None)],
+            "the guess is still offered"
+        );
+
+        // One far more popular than the other: taken.
+        let meta = twins().popularity(501, 900.0).popularity(500, 20.0);
+        let id = identify(&meta, "DOCTOR_WHO_S1_D1", &[24.0, 24.1]).await;
+        assert_eq!(id.series().unwrap().id, 501);
+        assert_eq!(id.doubts, []);
+
+        // A year on the label settles it regardless of popularity.
+        let id = identify(&twins(), "DOCTOR_WHO_1963_S1_D1", &[24.0, 24.1]).await;
+        assert_eq!(id.series().unwrap().id, 500);
+        assert_eq!(id.doubts, []);
+    }
+
+    #[tokio::test]
+    async fn same_named_series_where_none_fits_stay_unclear() {
+        let meta = FakeTv::default()
+            .series(400, "The Office", 2005)
+            .season(400, 1, &[Some(22); 6])
+            .series(401, "The Office", 2001)
+            .season(401, 1, &[Some(30); 6]);
+        let id = identify(&meta, "THE_OFFICE_S1_D1", &[58.0, 59.0]).await;
+        assert!(id.doubts.contains(&TvDoubt::SeriesUnclear));
+        assert!(id.doubts.contains(&TvDoubt::RuntimeMismatch));
+    }
+
+    #[tokio::test]
+    async fn nothing_to_go_on() {
+        let meta = friends();
+        let id = identify(&meta, "DVD_VIDEO", &[21.0, 21.0]).await;
+        assert_eq!(id.doubts, [TvDoubt::NoSeries]);
+        assert!(meta.searches().is_empty());
+
+        let id = identify(&meta, "ZZZZ_S1_D1", &[21.0]).await;
+        assert_eq!(id.doubts, [TvDoubt::NoSeries]);
+        assert!(id.candidates.is_empty());
+        assert!(!id.confident());
+    }
+
+    #[tokio::test]
+    async fn stray_trailing_word_is_dropped_but_distrusted() {
+        let meta = friends().strict();
+        let id = identify(&meta, "FRIENDS_XYZZY_S1_D1", &[21.1]).await;
+        assert_eq!(meta.searches(), ["friends xyzzy", "friends"]);
+        assert_eq!(id.series().unwrap().id, 100);
+        assert!(id.doubts.contains(&TvDoubt::SeriesUnclear));
+    }
+
+    #[tokio::test]
+    async fn metadata_errors_are_passed_on() {
+        let label = parse_label("FRIENDS_S1_D1");
+        let result = identify_tv(
+            &FakeTv::default().failing(),
+            &TvEvidence {
+                label: &label,
+                titles: &titles(&[21.0]),
+                frame_rate: None,
+                last_filed: &|_, _| None,
+            },
+        )
+        .await;
+        assert_eq!(result, Err(MetadataError::Unauthorized));
+    }
+
+    async fn identify_file(
+        meta: &FakeTv,
+        name: &str,
+        season: u32,
+        episode: u32,
+        last_episode: u32,
+        minutes: Option<f64>,
+    ) -> TvIdentification {
+        let label = parse_label(name);
+        identify_episode_file(
+            meta,
+            &EpisodeFileEvidence {
+                label: &label,
+                season,
+                episode,
+                last_episode,
+                duration_secs: minutes.map(|m| (m * 60.0) as u32),
+                frame_rate: Some(25.0),
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn named_episode_file_is_taken_at_its_word() {
+        let id = identify_file(&friends(), "Friends", 2, 3, 3, Some(21.2)).await;
+        assert_eq!(id.series().unwrap().id, 100);
+        assert_eq!(id.season, Some(2));
+        assert_eq!(numbers(&id), [(3, None)]);
+        assert_eq!(id.assignments[0].episode_name.as_deref(), Some("Episode 3"));
+        assert!(id.confident(), "{:?}", id.doubts);
+
+        let id = identify_file(&friends(), "Friends", 1, 1, 2, Some(42.3)).await;
+        assert_eq!(numbers(&id), [(1, Some(2))]);
+        assert!(id.confident(), "{:?}", id.doubts);
+    }
+
+    #[tokio::test]
+    async fn named_episode_file_checks() {
+        // Unknown length, or unlisted running times, do not block an explicit name.
+        let id = identify_file(&friends(), "Friends", 2, 3, 3, None).await;
+        assert!(id.confident(), "{:?}", id.doubts);
+        let unlisted = FakeTv::default()
+            .series(300, "Blackadder", 1983)
+            .season(300, 2, &[None; 6]);
+        let id = identify_file(&unlisted, "Blackadder", 2, 4, 4, Some(29.0)).await;
+        assert!(id.confident(), "{:?}", id.doubts);
+
+        // A length that cannot be right does.
+        let id = identify_file(&friends(), "Friends", 2, 3, 3, Some(95.0)).await;
+        assert_eq!(id.doubts, [TvDoubt::RuntimeMismatch]);
+        // So does an episode or season the series does not have.
+        let id = identify_file(&friends(), "Friends", 2, 40, 40, Some(21.0)).await;
+        assert_eq!(id.doubts, [TvDoubt::PastEndOfSeason]);
+        let id = identify_file(&friends(), "Friends", 9, 1, 1, Some(21.0)).await;
+        assert_eq!(id.doubts, [TvDoubt::PastEndOfSeason]);
+        // And a name that matches nothing.
+        let id = identify_file(&friends(), "Zzzz", 1, 1, 1, Some(21.0)).await;
+        assert_eq!(id.doubts, [TvDoubt::NoSeries]);
+    }
+}

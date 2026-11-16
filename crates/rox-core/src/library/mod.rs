@@ -1,10 +1,14 @@
 //! Filing finished files into a Jellyfin library.
 
+pub mod journal;
 pub mod mover;
 pub mod naming;
+pub mod shows;
 
+pub use journal::{Journal, JournalEntry, UndoOutcome};
 pub use mover::{
     LIBRARY_MARKER, MoveError, MoveOutcome, check_library_root, mark_library_root,
-    move_into_library,
+    move_into_library, move_without_replacing,
 };
 pub use naming::{MovieName, SeriesName, sanitize_component};
+pub use shows::{EpisodeCode, find_episode_code, last_filed_episode, series_folder};

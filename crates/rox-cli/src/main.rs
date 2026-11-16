@@ -11,11 +11,15 @@ use rox_core::identify::{MovieEvidence, MovieIdentification, Tmdb, best_label, i
 use rox_core::jobs::pipeline::{
     DiscReport, FileProbe, Outcome, Pipeline, PipelineEvent, ReviewReason, Stage, SystemTray,
 };
+use rox_core::library::{JournalEntry, UndoOutcome};
 use rox_core::library::{MovieName, check_library_root, mark_library_root};
 use rox_core::makemkv::{
     DiscScan, Drive, DriveState, MakeMkv, ProgressEvent, Source, TitleSelection,
 };
-use rox_core::organise::{OrganisePlan, ProposalStatus, plan_folder};
+use rox_core::organise::{
+    Applied, ApplyReport, Libraries, OrganisePlan, ProposalStatus, apply_plan, plan_folder,
+    undo_last,
+};
 use rox_core::platform;
 use rox_core::settings::Settings;
 use rox_core::source::{scan_folder, title_facts};
@@ -106,10 +110,18 @@ enum Cmd {
         #[command(subcommand)]
         action: LibraryCmd,
     },
-    /// Preview how a folder of earlier rips would be filed. Changes nothing.
+    /// Preview how a folder of earlier rips would be filed. Changes nothing
+    /// unless --apply is given.
     Organise {
         /// Folder to scan.
-        dir: PathBuf,
+        #[arg(required_unless_present = "undo")]
+        dir: Option<PathBuf>,
+        /// After the preview, move every file marked ready into the library.
+        #[arg(long)]
+        apply: bool,
+        /// Put back the files moved by the most recent --apply.
+        #[arg(long, conflicts_with_all = ["apply", "dir"])]
+        undo: bool,
     },
     /// Open the drive tray.
     Eject {
@@ -219,17 +231,56 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Library { action } => library(&cli, settings, action)?,
-        Cmd::Organise { dir } => {
+        Cmd::Organise { undo: true, .. } => {
+            let journals = journal_dir(&cli)?;
+            let results = tokio::task::spawn_blocking(move || undo_last(&journals)).await??;
+            match results {
+                None => println!("There is nothing to undo."),
+                Some(results) => print_undo(&results),
+            }
+        }
+        Cmd::Organise { dir, apply, .. } => {
+            let dir = dir.clone().context("a folder to scan is required")?;
             let tmdb = tmdb(&settings)?;
             let root = dir.clone();
             let scan = tokio::task::spawn_blocking(move || scan_folder(&root))
                 .await?
                 .with_context(|| format!("could not scan {}", dir.display()))?;
-            let plan = plan_folder(&scan, &tmdb, &settings.movies_dir).await?;
-            if cli.json {
+            let libraries = Libraries {
+                movies: &settings.movies_dir,
+                shows: &settings.shows_dir,
+            };
+            let plan = plan_folder(&scan, &tmdb, libraries).await?;
+            if cli.json && !apply {
                 print_json(&plan)?;
-            } else {
-                print_plan(&plan, &settings.movies_dir);
+            } else if !cli.json {
+                print_plan(&plan, libraries, *apply);
+            }
+            if *apply {
+                for root in [libraries.movies, libraries.shows] {
+                    if check_library_root(root).is_err() {
+                        bail!(
+                            "The library folder {} is not set up or not reachable. \
+                             Run `rox-cli library init` first. Nothing was moved.",
+                            root.display()
+                        );
+                    }
+                }
+                let journals = journal_dir(&cli)?;
+                let (movies, shows) = (settings.movies_dir.clone(), settings.shows_dir.clone());
+                let report = tokio::task::spawn_blocking(move || {
+                    let libraries = Libraries {
+                        movies: &movies,
+                        shows: &shows,
+                    };
+                    apply_plan(&plan, libraries, &journals, &mut |_, _, _| {})
+                })
+                .await??;
+                if cli.json {
+                    print_json(&report)?;
+                } else {
+                    print_applied(&report);
+                }
             }
         }
         Cmd::Eject { device } => {
@@ -782,12 +833,11 @@ fn print_scan(scan: &DiscScan) {
     }
 }
 
-fn print_plan(plan: &OrganisePlan, movies_root: &Path) {
+fn print_plan(plan: &OrganisePlan, libraries: Libraries<'_>, applying: bool) {
     const SECTIONS: &[(ProposalStatus, &str)] = &[
         (ProposalStatus::Ready, "READY TO FILE"),
-        (ProposalStatus::NeedsChoice, "NEEDS A CHOICE"),
+        (ProposalStatus::NeedsChoice, "NEEDS A CHECK"),
         (ProposalStatus::Conflict, "ALREADY IN THE LIBRARY"),
-        (ProposalStatus::TvPending, "TV EPISODES (not handled yet)"),
         (ProposalStatus::Unmatched, "NOT IDENTIFIED"),
         (ProposalStatus::Unreadable, "UNREADABLE (never moved)"),
         (ProposalStatus::Skipped, "LEFT IN PLACE"),
@@ -797,6 +847,16 @@ fn print_plan(plan: &OrganisePlan, movies_root: &Path) {
             .unwrap_or(path)
             .display()
             .to_string()
+    };
+    // Show a destination as "Movies/..." or "Shows/...".
+    let destination = |target: &Path| -> String {
+        if let Ok(rest) = target.strip_prefix(libraries.movies) {
+            format!("Movies/{}", rest.display())
+        } else if let Ok(rest) = target.strip_prefix(libraries.shows) {
+            format!("Shows/{}", rest.display())
+        } else {
+            target.display().to_string()
+        }
     };
 
     println!(
@@ -822,7 +882,7 @@ fn print_plan(plan: &OrganisePlan, movies_root: &Path) {
                 } else {
                     "best guess:"
                 };
-                println!("    {arrow} {}", relative(target, movies_root));
+                println!("    {arrow} {}", destination(target));
             }
             if let Some(note) = &proposal.note {
                 println!("    {note}");
@@ -834,9 +894,73 @@ fn print_plan(plan: &OrganisePlan, movies_root: &Path) {
         println!("\nALREADY ORGANISED ({organised}): left alone");
     }
     println!(
-        "\nFilms would go under {}.\nThis was a preview: nothing was changed.",
-        movies_root.display()
+        "\nMovies: {}\nShows:  {}",
+        libraries.movies.display(),
+        libraries.shows.display()
     );
+    if !applying {
+        println!(
+            "This was a preview: nothing was changed. Add --apply to file the rows marked ready."
+        );
+    }
+}
+
+fn print_applied(report: &ApplyReport) {
+    let moved = report
+        .files
+        .iter()
+        .filter(|f| f.result == Applied::Moved)
+        .count();
+    println!("\nFiled {moved} of {} file(s).", report.files.len());
+    for file in &report.files {
+        match &file.result {
+            Applied::Moved => {}
+            Applied::AlreadyInLibrary => println!(
+                "  already in the library, left where it is: {}",
+                file.source.display()
+            ),
+            Applied::Failed { reason } => {
+                println!("  not moved: {}\n    {reason}", file.source.display());
+            }
+        }
+    }
+    if report.journal.is_some() {
+        println!("To put everything back: rox-cli organise --undo");
+    }
+}
+
+fn print_undo(results: &[(JournalEntry, UndoOutcome)]) {
+    let restored = results
+        .iter()
+        .filter(|(_, outcome)| *outcome == UndoOutcome::Restored)
+        .count();
+    println!("Put back {restored} of {} file(s).", results.len());
+    for (entry, outcome) in results {
+        let why = match outcome {
+            UndoOutcome::Restored => continue,
+            UndoOutcome::Missing => "is no longer in the library".to_owned(),
+            UndoOutcome::Changed => "has changed since it was filed".to_owned(),
+            UndoOutcome::Blocked => format!(
+                "cannot go back because something is now at {}",
+                entry.from.display()
+            ),
+            UndoOutcome::Failed { reason } => reason.clone(),
+        };
+        println!("  left alone: {}\n    {why}", entry.to.display());
+    }
+}
+
+/// Where undo journals are kept: beside the settings file.
+fn journal_dir(cli: &Cli) -> Result<PathBuf> {
+    let settings_path = cli
+        .settings
+        .clone()
+        .or_else(Settings::default_path)
+        .ok_or_else(|| anyhow!("no settings location is available on this system"))?;
+    Ok(settings_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("journals"))
 }
 
 fn format_duration(secs: u32) -> String {

@@ -1,0 +1,226 @@
+//! What the shows library already holds.
+//!
+//! A disc from the middle of a season carries on from the last episode filed.
+//! The library folder itself is the record of that, so it stays right whether
+//! earlier episodes were ripped by this app, organised from old files, or put
+//! there by hand.
+
+use std::path::{Path, PathBuf};
+
+/// An episode code read from a file name: `S02E03`, or `S02E03-E04`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EpisodeCode {
+    pub season: u32,
+    pub episode: u32,
+    /// The last episode when the file holds several.
+    pub last_episode: u32,
+    /// Byte offset in the name where the code starts.
+    pub start: usize,
+}
+
+/// Find the first `SxxEyy` code in `name`, at a word boundary. A following
+/// `-Ezz` or `Ezz` extends it to a range.
+pub fn find_episode_code(name: &str) -> Option<EpisodeCode> {
+    let bytes = name.as_bytes();
+    (0..bytes.len()).find_map(|start| {
+        let at_boundary = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        if !at_boundary || !bytes[start].eq_ignore_ascii_case(&b's') {
+            return None;
+        }
+        let (season, after_season) = number_at(bytes, start + 1, 2)?;
+        if !bytes.get(after_season)?.eq_ignore_ascii_case(&b'e') {
+            return None;
+        }
+        let (episode, mut end) = number_at(bytes, after_season + 1, 3)?;
+
+        // S02E03-E04, S02E03E04
+        let mut last_episode = episode;
+        loop {
+            let mut next = end;
+            if bytes.get(next) == Some(&b'-') {
+                next += 1;
+            }
+            if !bytes
+                .get(next)
+                .is_some_and(|b| b.eq_ignore_ascii_case(&b'e'))
+            {
+                break;
+            }
+            let Some((more, after)) = number_at(bytes, next + 1, 3) else {
+                break;
+            };
+            if more <= last_episode {
+                break;
+            }
+            last_episode = more;
+            end = after;
+        }
+        Some(EpisodeCode {
+            season,
+            episode,
+            last_episode,
+            start,
+        })
+    })
+}
+
+/// Parse 1 to `max_digits` digits at `start`; returns the value and the offset
+/// after it. More digits than allowed is not a match.
+fn number_at(bytes: &[u8], start: usize, max_digits: usize) -> Option<(u32, usize)> {
+    let digits = bytes
+        .get(start..)?
+        .iter()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    if digits == 0 || digits > max_digits {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes[start..start + digits]).ok()?;
+    Some((text.parse().ok()?, start + digits))
+}
+
+/// The folder of the series with this TMDB id, if the library has one. Found
+/// by its `[tmdbid-N]` tag, so a renamed or differently titled folder still
+/// matches.
+pub fn series_folder(shows_root: &Path, tmdb_id: u64) -> Option<PathBuf> {
+    let tag = format!("[tmdbid-{tmdb_id}]");
+    std::fs::read_dir(shows_root)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .find(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.to_lowercase().contains(&tag))
+        })
+}
+
+/// The highest episode number already filed for a series and season.
+pub fn last_filed_episode(shows_root: &Path, tmdb_id: u64, season: u32) -> Option<u32> {
+    let series = series_folder(shows_root, tmdb_id)?;
+    let mut last: Option<u32> = None;
+    for season_dir in std::fs::read_dir(series).ok()?.flatten() {
+        let path = season_dir.path();
+        if !path.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(&path).ok()?.flatten() {
+            let name = file.file_name();
+            let Some(code) = name.to_str().and_then(find_episode_code) else {
+                continue;
+            };
+            // Trust the code in the file name over the folder it sits in.
+            if code.season == season {
+                last = last.max(Some(code.last_episode));
+            }
+        }
+    }
+    last
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn code(name: &str) -> Option<(u32, u32, u32)> {
+        find_episode_code(name).map(|c| (c.season, c.episode, c.last_episode))
+    }
+
+    #[test]
+    fn episode_codes() {
+        assert_eq!(code("Friends (1994) S02E03.mkv"), Some((2, 3, 3)));
+        assert_eq!(code("friends.s2e3.dvdrip.mkv"), Some((2, 3, 3)));
+        assert_eq!(code("Friends S01E01-E02.mkv"), Some((1, 1, 2)));
+        assert_eq!(code("Friends S01E01E02.mkv"), Some((1, 1, 2)));
+        assert_eq!(code("Friends S01E01-E02-E03.mkv"), Some((1, 1, 3)));
+        assert_eq!(code("Show S12E104"), Some((12, 104, 104)));
+        assert_eq!(code("S00E05 Special"), Some((0, 5, 5)));
+    }
+
+    #[test]
+    fn things_that_are_not_episode_codes() {
+        assert_eq!(code("Aliens E01"), None);
+        assert_eq!(code("Files01E02"), None, "not at a word boundary");
+        assert_eq!(code("S01"), None);
+        assert_eq!(code("S123E01"), None, "season too long");
+        assert_eq!(code("S01E"), None);
+        assert_eq!(code("Sense and Sensibility"), None);
+        assert_eq!(code(""), None);
+        // A lower following number is a different thing, not a range.
+        assert_eq!(code("Show S01E05-E02"), Some((1, 5, 5)));
+    }
+
+    #[test]
+    fn code_position_gives_the_series_name() {
+        let name = "The Office (2001) S01E02.mkv";
+        let found = find_episode_code(name).unwrap();
+        assert_eq!(name[..found.start].trim(), "The Office (2001)");
+    }
+
+    fn touch(root: &Path, relative: &str) {
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"x").unwrap();
+    }
+
+    #[test]
+    fn finds_the_last_filed_episode() {
+        let dir = TempDir::new().unwrap();
+        let shows = dir.path();
+        let friends = "Friends (1994) [tmdbid-1668]";
+        touch(
+            shows,
+            &format!("{friends}/Season 01/Friends (1994) S01E01.mkv"),
+        );
+        touch(
+            shows,
+            &format!("{friends}/Season 02/Friends (1994) S02E01.mkv"),
+        );
+        touch(
+            shows,
+            &format!("{friends}/Season 02/Friends (1994) S02E02.mkv"),
+        );
+        touch(
+            shows,
+            &format!("{friends}/Season 02/Friends (1994) S02E07-E08.mkv"),
+        );
+        touch(shows, &format!("{friends}/Season 02/notes.txt"));
+        touch(
+            shows,
+            "Frasier (1993) [tmdbid-3452]/Season 02/Frasier (1993) S02E20.mkv",
+        );
+
+        assert_eq!(last_filed_episode(shows, 1668, 2), Some(8));
+        assert_eq!(last_filed_episode(shows, 1668, 1), Some(1));
+        assert_eq!(last_filed_episode(shows, 1668, 3), None);
+        assert_eq!(last_filed_episode(shows, 3452, 2), Some(20));
+        assert_eq!(last_filed_episode(shows, 9999, 1), None);
+    }
+
+    #[test]
+    fn folder_is_found_by_its_tag_not_its_title() {
+        let dir = TempDir::new().unwrap();
+        touch(
+            dir.path(),
+            "Renamed By Hand [TMDBID-1668]/Season 01/x S01E04.mkv",
+        );
+        // 166 must not match 1668.
+        touch(dir.path(), "Other [tmdbid-16680]/Season 01/y S01E09.mkv");
+        assert_eq!(last_filed_episode(dir.path(), 1668, 1), Some(4));
+        assert_eq!(last_filed_episode(dir.path(), 166, 1), None);
+        assert!(series_folder(dir.path(), 16680).is_some());
+    }
+
+    #[test]
+    fn missing_library_is_simply_empty() {
+        assert_eq!(
+            last_filed_episode(Path::new("/nonexistent/shows"), 1, 1),
+            None
+        );
+    }
+}

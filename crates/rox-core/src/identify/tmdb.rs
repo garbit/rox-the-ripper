@@ -61,6 +61,66 @@ pub trait Metadata: Send + Sync {
     fn movie(&self, id: u64) -> impl Future<Output = Result<MovieDetails, MetadataError>> + Send;
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SeriesSummary {
+    pub id: u64,
+    pub name: String,
+    pub original_name: Option<String>,
+    /// Year the series first aired.
+    pub year: Option<u32>,
+    pub popularity: f64,
+    pub poster_path: Option<String>,
+    pub original_language: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeasonSummary {
+    /// 0 is the "Specials" season.
+    pub number: u32,
+    pub episode_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SeriesDetails {
+    pub id: u64,
+    pub name: String,
+    pub year: Option<u32>,
+    pub seasons: Vec<SeasonSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Episode {
+    pub number: u32,
+    pub name: Option<String>,
+    /// Running time in minutes, when TMDB knows it.
+    pub runtime_mins: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Season {
+    pub number: u32,
+    /// In broadcast order.
+    pub episodes: Vec<Episode>,
+}
+
+/// A source of TV series metadata.
+pub trait TvMetadata: Send + Sync {
+    fn search_tv(
+        &self,
+        query: &str,
+    ) -> impl Future<Output = Result<Vec<SeriesSummary>, MetadataError>> + Send;
+
+    /// A series with its list of seasons.
+    fn series(&self, id: u64) -> impl Future<Output = Result<SeriesDetails, MetadataError>> + Send;
+
+    /// One season's episodes.
+    fn season(
+        &self,
+        series_id: u64,
+        season: u32,
+    ) -> impl Future<Output = Result<Season, MetadataError>> + Send;
+}
+
 #[derive(Clone)]
 enum Credential {
     /// A v4 "API Read Access Token", sent as a bearer token.
@@ -168,6 +228,40 @@ impl Metadata for Tmdb {
     }
 }
 
+impl TvMetadata for Tmdb {
+    async fn search_tv(&self, query: &str) -> Result<Vec<SeriesSummary>, MetadataError> {
+        let params = [
+            ("query", query.to_owned()),
+            ("include_adult", "false".to_owned()),
+        ];
+        let page: SearchPage<SeriesDto> = self.get("/search/tv", &params).await?;
+        Ok(page.results.into_iter().map(SeriesSummary::from).collect())
+    }
+
+    async fn series(&self, id: u64) -> Result<SeriesDetails, MetadataError> {
+        let dto: SeriesDto = self.get(&format!("/tv/{id}"), &[]).await?;
+        Ok(SeriesDetails::from(dto))
+    }
+
+    async fn season(&self, series_id: u64, season: u32) -> Result<Season, MetadataError> {
+        let dto: SeasonDto = self
+            .get(&format!("/tv/{series_id}/season/{season}"), &[])
+            .await?;
+        Ok(Season {
+            number: dto.season_number.unwrap_or(season),
+            episodes: dto
+                .episodes
+                .into_iter()
+                .map(|e| Episode {
+                    number: e.episode_number,
+                    name: non_empty(e.name),
+                    runtime_mins: e.runtime.filter(|r| *r > 0),
+                })
+                .collect(),
+        })
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct SearchPage<T> {
     #[serde(default = "Vec::new")]
@@ -196,6 +290,82 @@ struct MovieDto {
     runtime: Option<u32>,
     #[serde(default)]
     imdb_id: Option<String>,
+}
+
+/// TMDB's series object, as returned by both search and details.
+#[derive(Debug, Deserialize)]
+struct SeriesDto {
+    id: u64,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    original_name: Option<String>,
+    #[serde(default)]
+    original_language: Option<String>,
+    #[serde(default)]
+    first_air_date: Option<String>,
+    #[serde(default)]
+    popularity: f64,
+    #[serde(default)]
+    poster_path: Option<String>,
+    #[serde(default)]
+    seasons: Vec<SeasonSummaryDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SeasonSummaryDto {
+    season_number: u32,
+    #[serde(default)]
+    episode_count: u32,
+}
+
+#[derive(Debug, Deserialize)]
+struct SeasonDto {
+    #[serde(default)]
+    season_number: Option<u32>,
+    #[serde(default)]
+    episodes: Vec<EpisodeDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EpisodeDto {
+    episode_number: u32,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    runtime: Option<u32>,
+}
+
+impl From<SeriesDto> for SeriesSummary {
+    fn from(dto: SeriesDto) -> Self {
+        Self {
+            id: dto.id,
+            year: year_of(dto.first_air_date.as_deref()),
+            name: dto.name,
+            original_name: non_empty(dto.original_name),
+            popularity: dto.popularity,
+            poster_path: non_empty(dto.poster_path),
+            original_language: non_empty(dto.original_language),
+        }
+    }
+}
+
+impl From<SeriesDto> for SeriesDetails {
+    fn from(dto: SeriesDto) -> Self {
+        Self {
+            id: dto.id,
+            year: year_of(dto.first_air_date.as_deref()),
+            name: dto.name,
+            seasons: dto
+                .seasons
+                .into_iter()
+                .map(|s| SeasonSummary {
+                    number: s.season_number,
+                    episode_count: s.episode_count,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// Year from a `YYYY-MM-DD` date; TMDB sends an empty string when unknown.
@@ -330,5 +500,54 @@ mod tests {
         assert_eq!(year_of(Some("")), None);
         assert_eq!(year_of(Some("abc")), None);
         assert_eq!(year_of(None), None);
+    }
+
+    // Hand-written to match the field names in TMDB's API reference.
+    #[test]
+    fn decodes_series_search_details_and_season() {
+        let page: SearchPage<SeriesDto> = serde_json::from_str(
+            r#"{"results": [{"id": 1668, "name": "Friends", "original_name": "Friends",
+                "original_language": "en", "first_air_date": "1994-09-22", "popularity": 300.5,
+                "poster_path": "/f.jpg"}]}"#,
+        )
+        .unwrap();
+        let series: Vec<SeriesSummary> = page.results.into_iter().map(Into::into).collect();
+        assert_eq!(series[0].id, 1668);
+        assert_eq!(series[0].name, "Friends");
+        assert_eq!(series[0].year, Some(1994));
+        assert_eq!(series[0].original_language.as_deref(), Some("en"));
+
+        let dto: SeriesDto = serde_json::from_str(
+            r#"{"id": 1668, "name": "Friends", "first_air_date": "1994-09-22",
+                "seasons": [{"season_number": 0, "episode_count": 40},
+                            {"season_number": 1, "episode_count": 24}]}"#,
+        )
+        .unwrap();
+        let details = SeriesDetails::from(dto);
+        assert_eq!(
+            details.seasons,
+            [
+                SeasonSummary {
+                    number: 0,
+                    episode_count: 40
+                },
+                SeasonSummary {
+                    number: 1,
+                    episode_count: 24
+                }
+            ]
+        );
+
+        let dto: SeasonDto = serde_json::from_str(
+            r#"{"season_number": 2, "episodes": [
+                {"episode_number": 1, "name": "The One with Ross's New Girlfriend", "runtime": 22},
+                {"episode_number": 2, "name": "", "runtime": null},
+                {"episode_number": 3, "runtime": 0}]}"#,
+        )
+        .unwrap();
+        assert_eq!(dto.season_number, Some(2));
+        assert_eq!(dto.episodes.len(), 3);
+        assert_eq!(dto.episodes[0].runtime, Some(22));
+        assert_eq!(dto.episodes[1].runtime, None);
     }
 }
