@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from "react";
 import { Icon } from "../components/Icon";
-import { TmdbKeyForm } from "../components/TmdbKeyForm";
+import { MakemkvInstall, MakemkvKeyForm } from "../components/MakemkvSetup";
+import { TmdbGuide, TmdbKeyForm } from "../components/TmdbKeyForm";
 import { Banner, Page, PathText, useAction } from "../components/ui";
-import { blockerCopy, MAKEMKV_DOWNLOAD } from "../lib/copy";
+import { blockerCopy } from "../lib/copy";
 import { useApp } from "../lib/store";
 import type { Check, CheckId } from "../lib/types";
 
@@ -69,10 +70,6 @@ export function Setup() {
     const picked = await backend.pickFolder("Choose the staging folder", settings.staging_dir);
     if (picked) await saveSettings({ staging_dir: picked });
   });
-  const locateMakemkv = run(async () => {
-    const picked = await backend.pickFile("Find makemkvcon");
-    if (picked) await saveSettings({ makemkvcon_path: picked });
-  });
 
   const ready = preflight?.ready ?? false;
   const finish = run(async () => {
@@ -110,21 +107,6 @@ export function Setup() {
                   : "MakeMKV is installed"
                 : "Install MakeMKV"
             }
-            actions={
-              (makemkv.status !== "ok" || refusal) && (
-                <>
-                  <button type="button" className="btn btn--primary" onClick={run(() => backend.openUrl(MAKEMKV_DOWNLOAD))}>
-                    Get MakeMKV
-                    <Icon name="external" size={14} />
-                  </button>
-                  {makemkv.status !== "ok" && (
-                    <button type="button" className="btn" onClick={locateMakemkv}>
-                      It's installed somewhere else…
-                    </button>
-                  )}
-                </>
-              )
-            }
           >
             {makemkv.status === "ok" ? (
               <p>
@@ -139,16 +121,12 @@ export function Setup() {
               </p>
             ) : (
               <p>
-                MakeMKV is the program that reads discs. Rox drives your own copy and doesn't include it.
-                Install it from makemkv.com, then come back here.
-                {makemkv.path && (
-                  <>
-                    {" "}
-                    Nothing was found at <PathText path={makemkv.path} />.
-                  </>
-                )}
+                MakeMKV is the free program that reads discs. Rox drives it but can't include it, so it's
+                installed separately: one click below.
               </p>
             )}
+            {(makemkv.status !== "ok" || refusal) && <MakemkvInstall update={makemkv.status === "ok"} />}
+            {refusal && <MakemkvKeyForm />}
           </Step>
         )}
 
@@ -166,10 +144,11 @@ export function Setup() {
             }
           >
             <p>
-              TMDB is the film database Rox uses to work out what a disc is and to name it the way Jellyfin
-              expects.
+              TMDB is the free film database Rox uses to work out what a disc is and to name it the way Jellyfin
+              expects. It needs a key of your own; getting one takes about five minutes.
             </p>
-            {(tmdb.status !== "ok" || changingKey) && <TmdbKeyForm onDone={() => setChangingKey(false)} />}
+            {tmdb.status !== "ok" && <TmdbGuide />}
+            {tmdb.status === "ok" && changingKey && <TmdbKeyForm onDone={() => setChangingKey(false)} />}
           </Step>
         )}
 

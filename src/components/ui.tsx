@@ -109,13 +109,14 @@ export function Banner({
   children,
   action,
 }: {
-  tone: "warn" | "err" | "info";
+  tone: "warn" | "err" | "info" | "ok";
   children: ReactNode;
   action?: ReactNode;
 }) {
+  const icon = tone === "info" ? "info" : tone === "ok" ? "check" : "alert";
   return (
     <div className={`banner banner--${tone}`} role={tone === "err" ? "alert" : undefined}>
-      <Icon name={tone === "info" ? "info" : "alert"} size={16} />
+      <Icon name={icon} size={16} />
       <div className="banner__text">{children}</div>
       {action}
     </div>

@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { Icon } from "../components/Icon";
-import { Banner, Chip, ConfirmButton, Page, PathText, useAction, type Tone } from "../components/ui";
-import { plural, relativeTo } from "../lib/format";
+import { Banner, Chip, ConfirmButton, Page, PathText, Poster, useAction, type Tone } from "../components/ui";
+import { plural, relativeTo, runtime, size } from "../lib/format";
 import { useApp } from "../lib/store";
-import type { ApplyReport, OrganisePlan, ProposalStatus, UndoReport } from "../lib/types";
+import type { ApplyReport, OrganisePlan, Proposal, ProposalStatus, UndoReport } from "../lib/types";
 
 interface Group {
   status: ProposalStatus;
@@ -215,6 +215,9 @@ function Preview({
 }) {
   const [asking, setAsking] = useState(false);
   const ready = plan.proposals.filter((p) => p.status === "ready").length;
+  const films = plan.proposals.filter((p) => !p.tv && p.candidates.length > 0 && p.status !== "skipped").length;
+  const episodes = plan.proposals.filter((p) => p.tv?.series).length;
+  const totalBytes = plan.proposals.reduce((sum, p) => sum + (p.size_bytes ?? 0), 0);
 
   return (
     <div className="plan">
@@ -223,6 +226,14 @@ function Preview({
           {plural(plan.proposals.length, "video file")} in <PathText path={plan.root} />
         </h2>
         <p className="muted">
+          {[
+            films > 0 ? plural(films, "film") : null,
+            episodes > 0 ? plural(episodes, "TV episode") : null,
+            totalBytes > 0 ? `${size(totalBytes)} in all` : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+          {films + episodes > 0 && ". "}
           {ready === 0
             ? "None can be filed without a decision, so there is nothing to move yet."
             : "This is the plan. Nothing has been moved."}
@@ -273,18 +284,7 @@ function Preview({
             {!group.collapsed && (
               <ul className="list plan__rows">
                 {rows.map((row) => (
-                  <li className="planrow" key={row.source}>
-                    <div className="planrow__from">
-                      <PathText path={relativeTo(row.source, plan.root)} />
-                    </div>
-                    {row.target && (
-                      <div className="planrow__to">
-                        <Icon name="arrow" size={14} />
-                        <PathText path={inLibrary(row.target, plan)} />
-                      </div>
-                    )}
-                    {row.note && <div className="planrow__note">{sentence(row.note)}</div>}
-                  </li>
+                  <PlanRow key={row.source} row={row} plan={plan} />
                 ))}
               </ul>
             )}
@@ -292,6 +292,65 @@ function Preview({
         );
       })}
     </div>
+  );
+}
+
+/** What a file was matched to, with what the file itself says. */
+function PlanRow({ row, plan }: { row: Proposal; plan: OrganisePlan }) {
+  const film = row.candidates[0];
+  const series = row.tv?.series ?? null;
+  const posterPath = series?.poster_path ?? film?.movie.poster_path ?? null;
+
+  let name: string | null = null;
+  let kind: string | null = null;
+  if (series) {
+    const ep = row.tv?.episode;
+    const last = row.tv?.last_episode;
+    const code =
+      row.tv?.season != null && ep != null
+        ? `S${String(row.tv.season).padStart(2, "0")}E${String(ep).padStart(2, "0")}${last ? `–E${String(last).padStart(2, "0")}` : ""}`
+        : null;
+    name = `${series.name}${series.year ? ` (${series.year})` : ""}`;
+    kind = code ? `Episode ${code}` : "Episode";
+  } else if (film) {
+    name = `${film.movie.title}${film.movie.year ? ` (${film.movie.year})` : ""}`;
+    kind = "Film";
+  }
+
+  const facts = [
+    row.duration_secs != null ? runtime(row.duration_secs) : null,
+    row.size_bytes ? size(row.size_bytes) : null,
+    film && !series && film.runtime_mins
+      ? film.runtime_delta_mins != null && film.runtime_delta_mins < 2
+        ? `fits the film's ${film.runtime_mins} min`
+        : `film is listed at ${film.runtime_mins} min`
+      : null,
+    row.embedded_title && row.embedded_title !== name ? `titled “${row.embedded_title}” inside` : null,
+  ].filter(Boolean);
+
+  return (
+    <li className={`planrow${name ? " planrow--matched" : ""}`}>
+      {name && <Poster path={posterPath} title={name} size="sm" />}
+      <div className="planrow__main">
+        {name && (
+          <div className="planrow__name">
+            <strong>{name}</strong>
+            {kind && <span className="planrow__kind">{kind}</span>}
+          </div>
+        )}
+        {facts.length > 0 && <div className="planrow__facts">{facts.join(" · ")}</div>}
+        <div className="planrow__from">
+          <PathText path={relativeTo(row.source, plan.root)} />
+        </div>
+        {row.target && (
+          <div className="planrow__to">
+            <Icon name="arrow" size={14} />
+            <PathText path={inLibrary(row.target, plan)} />
+          </div>
+        )}
+        {row.note && <div className="planrow__note">{sentence(row.note)}</div>}
+      </div>
+    </li>
   );
 }
 

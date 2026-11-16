@@ -3,6 +3,7 @@
 pub mod attr;
 pub mod codes;
 pub mod config_file;
+pub mod install;
 pub mod model;
 #[cfg(test)]
 mod real_output_tests;

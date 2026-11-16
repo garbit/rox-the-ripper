@@ -1,10 +1,10 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { Icon } from "../components/Icon";
-import { Banner, ConfirmButton, Empty, Page, PathText, Poster, RevealButton, useAction } from "../components/ui";
+import { useEffect, useState } from "react";
+import { FilmPicker, toChoice } from "../components/FilmPicker";
+import { Banner, ConfirmButton, Empty, Page, PathText, RevealButton, useAction } from "../components/ui";
 import { reviewExplanation, reviewHeadline } from "../lib/copy";
 import { dayLabel, filmName, jobName, plural, runtime, size, timeOfDay } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
-import type { Job, MovieCandidate, MovieChoice, MovieSummary } from "../lib/types";
+import type { Job, MovieChoice } from "../lib/types";
 
 export function Review() {
   const { state, focusJob } = useApp();
@@ -51,28 +51,9 @@ export function Review() {
   );
 }
 
-function toChoice(movie: MovieSummary): MovieChoice {
-  return { tmdb_id: movie.id, title: movie.title, year: movie.year, poster_path: movie.poster_path };
-}
-
-/** How well a suggestion fits, in words a person would use. */
-function fit(candidate: MovieCandidate): { label: string; tone: "ok" | "warn" | "muted" } {
-  if (candidate.score >= 0.8) return { label: "Strong match", tone: "ok" };
-  if (candidate.score >= 0.6) return { label: "Possible", tone: "warn" };
-  return { label: "Unlikely", tone: "muted" };
-}
-
-function lengthNote(candidate: MovieCandidate): string | null {
-  const delta = candidate.runtime_delta_mins;
-  if (delta == null) return null;
-  if (delta < 1.5) return "Same length as the disc";
-  return `${Math.round(delta)} min off the disc's length`;
-}
-
 function ReviewDetail({ job }: { job: Job }) {
   const { backend, state } = useApp();
   const filing = useAction();
-  const searching = useAction();
 
   const ripped = job.titles.filter((t) => t.file != null);
   // With several titles, only suggest one when the disc was read as a film.
@@ -85,15 +66,6 @@ function ReviewDetail({ job }: { job: Job }) {
   const [picked, setPicked] = useState<MovieChoice | null>(
     trusted && job.candidates[0] ? toChoice(job.candidates[0].movie) : null,
   );
-
-  const [query, setQuery] = useState(job.disc_name ?? "");
-  const [results, setResults] = useState<MovieSummary[] | null>(null);
-  const search = (event: FormEvent) => {
-    event.preventDefault();
-    const text = query.trim();
-    if (!text) return;
-    void searching.run(async () => setResults(await backend.searchMovies(text)));
-  };
 
   // Where the chosen film would land, worked out by the same code that files it.
   const [target, setTarget] = useState<string | null>(null);
@@ -117,10 +89,6 @@ function ReviewDetail({ job }: { job: Job }) {
     void filing.run(() => backend.resolveReview(job.id, titleId, picked));
   };
 
-  const films: { movie: MovieSummary; candidate?: MovieCandidate }[] =
-    results != null
-      ? results.map((movie) => ({ movie }))
-      : job.candidates.map((candidate) => ({ movie: candidate.movie, candidate }));
   const totalBytes = ripped.reduce((sum, t) => sum + (t.size_bytes ?? 0), 0);
 
   return (
@@ -171,70 +139,13 @@ function ReviewDetail({ job }: { job: Job }) {
       )}
 
       <section className="review__block">
-        <div className="review__block-head">
-          <h3>Which film is it?</h3>
-          {results != null && job.candidates.length > 0 && (
-            <button type="button" className="link" onClick={() => setResults(null)}>
-              Back to suggestions
-            </button>
-          )}
-        </div>
-        <form className="search" onSubmit={search} role="search">
-          <Icon name="search" size={15} />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search TMDB by title"
-            aria-label="Search TMDB by title"
-            spellCheck={false}
-          />
-          <button type="submit" className="btn btn--sm" disabled={searching.busy || !query.trim()}>
-            {searching.busy ? "Searching…" : "Search"}
-          </button>
-        </form>
-        {searching.error && <Banner tone="err">{searching.error}</Banner>}
-
-        {films.length > 0 ? (
-          <ul className="films">
-            {films.map(({ movie, candidate }) => {
-              const on = picked?.tmdb_id === movie.id;
-              const match = candidate ? fit(candidate) : null;
-              const note = candidate ? lengthNote(candidate) : null;
-              return (
-                <li key={movie.id}>
-                  <button
-                    type="button"
-                    className={`filmcard${on ? " filmcard--on" : ""}`}
-                    aria-pressed={on}
-                    onClick={() => setPicked(on ? null : toChoice(movie))}
-                  >
-                    <Poster path={movie.poster_path} title={movie.title} size="md" />
-                    <span className="filmcard__title">{movie.title}</span>
-                    <span className="filmcard__facts">
-                      {[movie.year, candidate?.runtime_mins ? runtime(candidate.runtime_mins * 60) : null]
-                        .filter(Boolean)
-                        .join(" · ") || "Year unknown"}
-                    </span>
-                    {match && <span className={`filmcard__fit filmcard__fit--${match.tone}`}>{match.label}</span>}
-                    {note && <span className="filmcard__note">{note}</span>}
-                    {on && (
-                      <span className="filmcard__tick" aria-hidden="true">
-                        <Icon name="check" size={14} />
-                      </span>
-                    )}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <p className="muted review__none">
-            {results != null
-              ? "TMDB has nothing under that title. Try a shorter or different spelling."
-              : "No suggestions. Search for the film by its title."}
-          </p>
-        )}
+        <h3>Which film is it?</h3>
+        <FilmPicker
+          candidates={job.candidates}
+          initialQuery={job.disc_name ?? ""}
+          picked={picked}
+          onPick={setPicked}
+        />
       </section>
 
       <footer className="review__foot">

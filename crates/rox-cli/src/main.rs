@@ -149,6 +149,12 @@ enum Cmd {
         #[arg(long)]
         last_episode: Option<u32>,
     },
+    /// Download MakeMKV from makemkv.com, check it, and install it (macOS).
+    InstallMakemkv {
+        /// Folder to install into (defaults to Applications).
+        #[arg(long)]
+        to: Option<PathBuf>,
+    },
     /// Open the drive tray.
     Eject {
         /// Operating-system device of the drive, if there is more than one.
@@ -405,6 +411,29 @@ async fn main() -> Result<()> {
                     }
                 }
             }
+        }
+        Cmd::InstallMakemkv { to } => {
+            use rox_core::makemkv::install::{self, InstallStep};
+            let applications = to.clone().unwrap_or_else(install::applications_dir);
+            let work = std::env::temp_dir().join(format!("rox-makemkv-{}", std::process::id()));
+            let mut last_tenth = u64::MAX;
+            let result = install::install(&applications, &work, &mut |step| match step {
+                InstallStep::Downloading {
+                    done,
+                    total: Some(total),
+                } if total > 0 => {
+                    let tenth = done * 10 / total;
+                    if tenth != last_tenth {
+                        last_tenth = tenth;
+                        eprintln!("  downloading {}%", tenth * 10);
+                    }
+                }
+                InstallStep::Downloading { .. } => {}
+                other => eprintln!("{other:?}"),
+            })
+            .await;
+            let _ = std::fs::remove_dir_all(&work);
+            println!("Installed: {}", result?.display());
         }
         Cmd::Eject { device } => {
             platform::eject(device.as_deref()).await?;

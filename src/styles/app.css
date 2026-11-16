@@ -1256,3 +1256,304 @@
     grid-template-columns: 180px minmax(0, 1fr);
   }
 }
+
+/* ---- Steps of the disc being ripped ---- */
+
+.ripsteps {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.ripsteps ol {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 10px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ripstep {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  column-gap: 7px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.ripstep__mark {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 50%;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.ripstep__detail {
+  grid-column: 2;
+  max-width: 220px;
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+
+.ripstep--done {
+  color: var(--text-2);
+}
+
+.ripstep--done .ripstep__mark {
+  border-color: var(--ok-solid);
+  background: var(--ok-solid);
+  color: #fff;
+}
+
+.ripstep--now {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.ripstep--now .ripstep__mark {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ripstep--now .ripstep__detail {
+  font-weight: 400;
+}
+
+.ripsteps__clock {
+  margin: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Naming a film while it rips ---- */
+
+.namenow {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 16px 18px;
+  border: 1px solid var(--accent-soft);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.namenow__head {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.namenow__head > .icon {
+  margin-top: 2px;
+  color: var(--accent);
+}
+
+.namenow__head h2 {
+  margin: 0 0 2px;
+  font-size: 15px;
+}
+
+.namenow__head p {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.picker {
+  display: grid;
+  gap: 10px;
+}
+
+.picker .search .link {
+  margin-left: 4px;
+  white-space: nowrap;
+}
+
+/* ---- Organise: files with what they were matched to ---- */
+
+.planrow--matched {
+  grid-template-columns: 40px minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: start;
+}
+
+.planrow--matched .poster--sm {
+  width: 40px;
+}
+
+.planrow__main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.planrow__name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.planrow__name strong {
+  font-size: 13.5px;
+}
+
+.planrow__kind {
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.planrow__facts {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+/* ---- Installing MakeMKV ---- */
+
+.mkinstall {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.mkinstall__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.mkinstall__progress {
+  display: grid;
+  gap: 6px;
+  max-width: 420px;
+  font-size: 12.5px;
+}
+
+.step__body .mkinstall__small,
+.mkinstall__small {
+  margin: 0;
+  max-width: 560px;
+  font-size: 12px;
+}
+
+.handsteps {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-left: 20px;
+  font-size: 13px;
+}
+
+.keyform__ok {
+  margin: 0;
+  color: var(--ok);
+  font-size: 12px;
+}
+
+/* ---- Getting a TMDB key ---- */
+
+.guide {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.guide__step {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.guide__step--open {
+  border-color: var(--line-strong);
+}
+
+.guide__title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.guide__n {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+}
+
+.guide__body {
+  display: grid;
+  gap: 10px;
+  padding: 0 14px 14px 42px;
+}
+
+.guide__body p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.guide__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.copyfields {
+  display: grid;
+  gap: 6px;
+}
+
+.copyfield {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--well);
+  font-size: 12px;
+}
+
+.copyfield__label {
+  color: var(--text-2);
+}
+
+.copyfield__value {
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  -webkit-user-select: text;
+  user-select: text;
+}

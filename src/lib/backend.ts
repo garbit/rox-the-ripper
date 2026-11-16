@@ -7,6 +7,7 @@
 import type {
   AppEvent,
   ApplyReport,
+  InstallStep,
   MovieChoice,
   MovieSummary,
   OrganisePlan,
@@ -29,6 +30,10 @@ export interface Backend {
   useMoviesFolder(path: string, create: boolean): Promise<Settings>;
   /** macOS: stop the system opening a player when a DVD goes in. */
   disableAutoplay(): Promise<void>;
+  /** macOS: download MakeMKV, check it, install it. Resolves to where it went. */
+  installMakemkv(onStep: (step: InstallStep) => void): Promise<string>;
+  /** Give MakeMKV a registration key. Rejects with MakeMKV's own words. */
+  registerMakemkv(key: string): Promise<void>;
 
   setPaused(paused: boolean): Promise<void>;
   cancelRip(): Promise<void>;
@@ -38,6 +43,8 @@ export interface Backend {
 
   /** File one ripped title as a film. The job's other ripped titles are deleted. */
   resolveReview(jobId: string, titleId: number, choice: MovieChoice): Promise<void>;
+  /** Name the film of a disc that is still ripping; `null` takes it back. */
+  chooseDuringRip(jobId: string, choice: MovieChoice | null): Promise<void>;
   discardJob(jobId: string): Promise<void>;
   retryJob(jobId: string): Promise<void>;
   searchMovies(query: string): Promise<MovieSummary[]>;
@@ -60,6 +67,9 @@ export interface Backend {
 }
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
+
+/** True on a Mac, where MakeMKV can be installed for the user. */
+export const onMac = /Mac/.test(navigator.platform || navigator.userAgent);
 
 async function tauriBackend(): Promise<Backend> {
   const [{ invoke, Channel }, dialog, opener, notification, app] = await Promise.all([
@@ -90,6 +100,12 @@ async function tauriBackend(): Promise<Backend> {
     testTmdb: (credential) => invoke("test_tmdb", { credential }),
     useMoviesFolder: (path, create) => invoke("use_movies_folder", { path, create }),
     disableAutoplay: () => invoke("disable_autoplay"),
+    installMakemkv(onStep) {
+      const channel = new Channel<InstallStep>();
+      channel.onmessage = onStep;
+      return invoke<string>("install_makemkv", { channel });
+    },
+    registerMakemkv: (key) => invoke("register_makemkv", { key }),
     setPaused: (paused) => invoke("set_paused", { paused }),
     cancelRip: () => invoke("cancel_rip"),
     openTray: () => invoke("open_tray"),
@@ -97,6 +113,7 @@ async function tauriBackend(): Promise<Backend> {
     checkAgain: () => invoke("check_again"),
     resolveReview: (jobId, titleId, choice) =>
       invoke("resolve_review", { jobId, titleId, choice }),
+    chooseDuringRip: (jobId, choice) => invoke("choose_during_rip", { jobId, choice }),
     discardJob: (jobId) => invoke("discard_job", { jobId }),
     retryJob: (jobId) => invoke("retry_job", { jobId }),
     searchMovies: (query) => invoke("search_movies", { query }),

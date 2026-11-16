@@ -151,7 +151,8 @@ impl Tmdb {
     /// `credential` is a TMDB v3 API key or v4 read access token. `language`
     /// is an IETF tag such as `en-GB`, used for titles.
     pub fn new(credential: &str, language: &str) -> Result<Self, MetadataError> {
-        let credential = credential.trim();
+        let credential = clean_credential(credential);
+        let credential = credential.as_str();
         if credential.is_empty() {
             return Err(MetadataError::NotConfigured);
         }
@@ -299,6 +300,21 @@ struct MovieDto {
     runtime: Option<u32>,
     #[serde(default)]
     imdb_id: Option<String>,
+}
+
+/// Tidy a key as pasted: copies from web pages often bring spaces, line
+/// breaks, quotes or the "Bearer " prefix from TMDB's examples with them.
+pub fn clean_credential(raw: &str) -> String {
+    let mut text: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    if text.len() > 6 && text[..6].eq_ignore_ascii_case("bearer") {
+        text = text[6..].to_owned();
+    }
+    for prefix in ["api_key=", "Authorization:"] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            text = rest.to_owned();
+        }
+    }
+    text.trim_matches(['"', '\'', '`', '<', '>']).to_owned()
 }
 
 /// TMDB's series object, as returned by both search and details.
@@ -565,5 +581,24 @@ mod tests {
         assert_eq!(dto.episodes.len(), 3);
         assert_eq!(dto.episodes[0].runtime, Some(22));
         assert_eq!(dto.episodes[1].runtime, None);
+    }
+
+    #[test]
+    fn pasted_keys_are_tidied() {
+        let token = "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJ4In0.abc_DEF-123";
+        for pasted in [
+            token.to_owned(),
+            format!("  {token}\n"),
+            format!("Bearer {token}"),
+            format!("\"{token}\""),
+            "eyJhbGciOiJIUzI1NiJ9.\neyJhdWQiOiJ4In0.\nabc_DEF-123".to_owned(),
+        ] {
+            assert_eq!(clean_credential(&pasted), token, "{pasted:?}");
+        }
+        assert_eq!(
+            clean_credential("api_key=0123456789abcdef0123456789abcdef"),
+            "0123456789abcdef0123456789abcdef"
+        );
+        assert_eq!(clean_credential("   "), "");
     }
 }

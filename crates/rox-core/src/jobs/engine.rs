@@ -129,6 +129,8 @@ pub enum CommandError {
     UnknownTitle,
     #[error("a disc is being read; stop it first")]
     Busy,
+    #[error("{0}")]
+    Makemkv(String),
     #[error(transparent)]
     Settings(#[from] SettingsError),
     #[error(transparent)]
@@ -491,6 +493,73 @@ impl Engine {
         Ok(())
     }
 
+    /// Say which film a disc is while it is still ripping, or take that back
+    /// with `None`. Only for a single-title film disc that was not identified
+    /// with confidence; once the rip ends it is filed as this film instead of
+    /// waiting in review.
+    pub fn choose_during_rip(
+        &self,
+        job_id: &str,
+        choice: Option<MovieChoice>,
+    ) -> Result<(), CommandError> {
+        let job = {
+            let mut shared = self.lock();
+            let job = find_job(&mut shared.jobs, job_id)?;
+            if job.state != JobState::Ripping || !can_choose_during_rip(job) {
+                return Err(CommandError::WrongState);
+            }
+            job.chosen_during_rip = choice.is_some();
+            job.choice = choice;
+            job.clone()
+        };
+        self.persist();
+        self.emit(Event::Job(Box::new(job)));
+        Ok(())
+    }
+
+    /// True when a person named this disc's film during the rip and the
+    /// reason for review is only that the app could not name it itself.
+    fn named_during_rip(&self, id: &str, reason: ReviewReason) -> bool {
+        let film_question = matches!(
+            reason,
+            ReviewReason::GenericLabel
+                | ReviewReason::NoMatch
+                | ReviewReason::NotConfident
+                | ReviewReason::LookupFailed
+        );
+        film_question
+            && self.job(id).is_some_and(|job| {
+                job.chosen_during_rip
+                    && job.choice.is_some()
+                    && job.main_file().is_some()
+                    && can_choose_during_rip(&job)
+            })
+    }
+
+    /// Register MakeMKV with a key (a purchased one, or the free beta key
+    /// from MakeMKV's forum). Refused while a disc is being read, because
+    /// MakeMKV's settings file is in use then.
+    pub async fn register_makemkv(&self, key: &str) -> Result<(), CommandError> {
+        if self.lock().rip_cancel.is_some() {
+            return Err(CommandError::Busy);
+        }
+        let settings = self.settings();
+        let exe = crate::platform::find_makemkvcon(settings.makemkvcon_path.as_deref())
+            .ok_or_else(|| CommandError::Makemkv("MakeMKV is not installed".to_owned()))?;
+        MakeMkv::new(exe)
+            .with_settings_file(self.inner.options.makemkv_settings_file.clone())
+            .register(key)
+            .await
+            .map_err(|e| CommandError::Makemkv(e.to_string()))?;
+        self.check_again();
+        Ok(())
+    }
+
+    /// True while a disc is being scanned or ripped.
+    pub fn is_busy(&self) -> bool {
+        self.lock().rip_cancel.is_some()
+    }
+
     /// Throw away a rip that is waiting in staging.
     pub fn discard_job(&self, job_id: &str) -> Result<(), CommandError> {
         let job = {
@@ -799,6 +868,13 @@ impl Engine {
         match result {
             Ok(Decision::File) => {
                 self.update_job(&id, |job| job.state = JobState::Moving);
+                self.inner.filing.notify_one();
+            }
+            Ok(Decision::Review(reason)) if self.named_during_rip(&id, reason) => {
+                self.update_job(&id, |job| {
+                    job.state = JobState::Moving;
+                    job.review = None;
+                });
                 self.inner.filing.notify_one();
             }
             Ok(Decision::Review(reason)) => {
@@ -1253,6 +1329,14 @@ impl Engine {
     }
 }
 
+/// A film disc whose one title was not identified with confidence: the only
+/// kind of disc that can be named while it rips.
+fn can_choose_during_rip(job: &Job) -> bool {
+    job.kind == Some(JobKind::Movie)
+        && job.titles.len() == 1
+        && job.titles.iter().all(|t| t.target.is_none())
+}
+
 /// True when a job's files go into the shows library: TV episodes whose
 /// destinations were decided before the rip.
 fn files_into_shows(job: &Job) -> bool {
@@ -1316,7 +1400,9 @@ struct Meter<'a> {
     phases: u32,
     saving: bool,
     saving_since: Option<Instant>,
+    started: Instant,
     task: String,
+    phase_fraction: Option<f32>,
     last_sent: Option<Instant>,
 }
 
@@ -1331,7 +1417,9 @@ impl<'a> Meter<'a> {
             phases: 0,
             saving: false,
             saving_since: None,
+            started: Instant::now(),
             task: String::new(),
+            phase_fraction: None,
             last_sent: None,
         }
     }
@@ -1340,6 +1428,7 @@ impl<'a> Meter<'a> {
         self.run = run;
         self.phases = 0;
         self.saving = false;
+        self.phase_fraction = None;
     }
 
     fn event(&mut self, event: ProgressEvent) {
@@ -1354,6 +1443,7 @@ impl<'a> Meter<'a> {
                     self.saving_since.get_or_insert_with(Instant::now);
                 }
                 self.task = name;
+                self.phase_fraction = Some(0.0);
                 self.send(None);
             }
             ProgressEvent::CurrentTask(name) => {
@@ -1362,6 +1452,7 @@ impl<'a> Meter<'a> {
                 }
             }
             ProgressEvent::Progress { total, .. } => {
+                self.phase_fraction = Some(total.clamp(0.0, 1.0));
                 if self.last_sent.is_some_and(|t| t.elapsed() < PROGRESS_GAP) {
                     return;
                 }
@@ -1399,6 +1490,12 @@ impl<'a> Meter<'a> {
             title_index: self.run + 1,
             title_count: self.runs,
             eta_secs,
+            elapsed_secs: self.started.elapsed().as_secs() as u32,
+            active_secs: self
+                .saving_since
+                .map(|since| since.elapsed().as_secs() as u32),
+            phase_fraction: self.phase_fraction,
+            phase_number: self.phases,
         }));
     }
 }
@@ -1633,6 +1730,40 @@ mod tests {
         let job = Job::new("7-disc".into(), "DISC".into(), elsewhere, 7);
         remove_job_files(&job);
         assert!(film.exists());
+    }
+
+    #[test]
+    fn only_an_unsure_single_title_film_can_be_named_during_its_rip() {
+        let title = |target: Option<&str>| RippedTitle {
+            title_id: 0,
+            duration_secs: Some(7793),
+            size_bytes: None,
+            file: None,
+            target: target.map(PathBuf::from),
+        };
+        let mut job = Job::new("1-x".into(), "THE_MATRIX".into(), "/s/1-x".into(), 0);
+        job.kind = Some(JobKind::Movie);
+        job.titles = vec![title(None)];
+        assert!(can_choose_during_rip(&job));
+
+        // Already identified with confidence: it has somewhere to go.
+        job.titles = vec![title(Some("/lib/The Matrix (1999)/The Matrix (1999).mkv"))];
+        assert!(!can_choose_during_rip(&job));
+
+        // Two feature-length titles: which one is the film is a question too.
+        job.titles = vec![
+            title(None),
+            RippedTitle {
+                title_id: 1,
+                ..title(None)
+            },
+        ];
+        assert!(!can_choose_during_rip(&job));
+
+        // Episodes are not films.
+        job.titles = vec![title(None)];
+        job.kind = Some(JobKind::Tv);
+        assert!(!can_choose_during_rip(&job));
     }
 
     #[test]

@@ -96,6 +96,8 @@ export interface Job {
   /** Where the film was filed (or, for a conflict, the file in the way). */
   target: string | null;
   note: string | null;
+  /** Someone named the film while the disc was ripping; it files itself when done. */
+  chosen_during_rip?: boolean;
 }
 
 export type Blocker =
@@ -142,6 +144,14 @@ export interface Progress {
   title_index: number;
   title_count: number;
   eta_secs: number | null;
+  /** Seconds since this stage began. */
+  elapsed_secs?: number;
+  /** Seconds spent writing the files, for working out a speed. */
+  active_secs?: number | null;
+  /** MakeMKV's progress through its current phase, 0 to 1; moves during reading too. */
+  phase_fraction?: number | null;
+  /** How many of MakeMKV's phases this run has been through. */
+  phase_number?: number;
 }
 
 export interface Notice {
@@ -212,12 +222,33 @@ export type ProposalStatus =
   | "organised"
   | "unreadable";
 
+export interface SeriesSummary {
+  id: number;
+  name: string;
+  year: number | null;
+  poster_path: string | null;
+}
+
+/** The series, season and episode a file was matched to. */
+export interface TvMatch {
+  series: SeriesSummary | null;
+  season: number | null;
+  episode: number | null;
+  last_episode: number | null;
+  doubts: string[];
+}
+
 export interface Proposal {
   source: string;
   target: string | null;
   status: ProposalStatus;
   candidates: MovieCandidate[];
+  tv?: TvMatch | null;
   note: string | null;
+  /** What the file itself says. */
+  size_bytes?: number | null;
+  duration_secs?: number | null;
+  embedded_title?: string | null;
 }
 
 export interface OrganisePlan {
@@ -246,3 +277,11 @@ export interface UndoReport {
   /** Files that could not be put back: path, then why. */
   left: [string, string][];
 }
+
+/** One step of installing MakeMKV, as it happens. */
+export type InstallStep =
+  | { step: "finding_release" }
+  | { step: "downloading"; done: number; total: number | null }
+  | { step: "checking" }
+  | { step: "installing" }
+  | { step: "done"; path: string; version: string };

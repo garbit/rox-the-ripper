@@ -1,0 +1,130 @@
+import { useState, type FormEvent } from "react";
+import { runtime } from "../lib/format";
+import { useApp } from "../lib/store";
+import type { MovieCandidate, MovieChoice, MovieSummary } from "../lib/types";
+import { Icon } from "./Icon";
+import { Banner, Poster, useAction } from "./ui";
+
+export function toChoice(movie: MovieSummary): MovieChoice {
+  return { tmdb_id: movie.id, title: movie.title, year: movie.year, poster_path: movie.poster_path };
+}
+
+/** How well a suggestion fits, in words a person would use. */
+function fit(candidate: MovieCandidate): { label: string; tone: "ok" | "warn" | "muted" } {
+  if (candidate.score >= 0.8) return { label: "Strong match", tone: "ok" };
+  if (candidate.score >= 0.6) return { label: "Possible", tone: "warn" };
+  return { label: "Unlikely", tone: "muted" };
+}
+
+function lengthNote(candidate: MovieCandidate): string | null {
+  const delta = candidate.runtime_delta_mins;
+  if (delta == null) return null;
+  if (delta < 1.5) return "Same length as the disc";
+  return `${Math.round(delta)} min off the disc's length`;
+}
+
+/**
+ * Suggestions for a disc, plus a search of TMDB, as cards to pick from.
+ * Picking the chosen card again un-picks it.
+ */
+export function FilmPicker({
+  candidates,
+  initialQuery,
+  picked,
+  onPick,
+  limit,
+  disabled,
+}: {
+  candidates: MovieCandidate[];
+  initialQuery: string;
+  picked: MovieChoice | null;
+  onPick: (choice: MovieChoice | null) => void;
+  /** Show at most this many cards. */
+  limit?: number;
+  disabled?: boolean;
+}) {
+  const { backend } = useApp();
+  const searching = useAction();
+  const [query, setQuery] = useState(initialQuery);
+  const [results, setResults] = useState<MovieSummary[] | null>(null);
+
+  const search = (event: FormEvent) => {
+    event.preventDefault();
+    const text = query.trim();
+    if (!text) return;
+    void searching.run(async () => setResults(await backend.searchMovies(text)));
+  };
+
+  const films: { movie: MovieSummary; candidate?: MovieCandidate }[] = (
+    results != null
+      ? results.map((movie) => ({ movie }))
+      : candidates.map((candidate) => ({ movie: candidate.movie, candidate }))
+  ).slice(0, limit);
+
+  return (
+    <div className="picker">
+      <form className="search" onSubmit={search} role="search">
+        <Icon name="search" size={15} />
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search TMDB by title"
+          aria-label="Search TMDB by title"
+          spellCheck={false}
+        />
+        <button type="submit" className="btn btn--sm" disabled={searching.busy || !query.trim()}>
+          {searching.busy ? "Searching…" : "Search"}
+        </button>
+        {results != null && candidates.length > 0 && (
+          <button type="button" className="link" onClick={() => setResults(null)}>
+            Suggestions
+          </button>
+        )}
+      </form>
+      {searching.error && <Banner tone="err">{searching.error}</Banner>}
+
+      {films.length > 0 ? (
+        <ul className="films">
+          {films.map(({ movie, candidate }) => {
+            const on = picked?.tmdb_id === movie.id;
+            const match = candidate ? fit(candidate) : null;
+            const note = candidate ? lengthNote(candidate) : null;
+            return (
+              <li key={movie.id}>
+                <button
+                  type="button"
+                  className={`filmcard${on ? " filmcard--on" : ""}`}
+                  aria-pressed={on}
+                  disabled={disabled}
+                  onClick={() => onPick(on ? null : toChoice(movie))}
+                >
+                  <Poster path={movie.poster_path} title={movie.title} size="md" />
+                  <span className="filmcard__title">{movie.title}</span>
+                  <span className="filmcard__facts">
+                    {[movie.year, candidate?.runtime_mins ? runtime(candidate.runtime_mins * 60) : null]
+                      .filter(Boolean)
+                      .join(" · ") || "Year unknown"}
+                  </span>
+                  {match && <span className={`filmcard__fit filmcard__fit--${match.tone}`}>{match.label}</span>}
+                  {note && <span className="filmcard__note">{note}</span>}
+                  {on && (
+                    <span className="filmcard__tick" aria-hidden="true">
+                      <Icon name="check" size={14} />
+                    </span>
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="muted review__none">
+          {results != null
+            ? "TMDB has nothing under that title. Try a shorter or different spelling."
+            : "No suggestions. Search for the film by its title."}
+        </p>
+      )}
+    </div>
+  );
+}

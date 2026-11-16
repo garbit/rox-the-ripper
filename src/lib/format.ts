@@ -30,6 +30,20 @@ export function timeLeft(secs: number | null): string | null {
   return m === 0 ? `about ${h} h left` : `about ${h} h ${m} min left`;
 }
 
+/** `4:07` or `1:02:31`, for a clock that counts. */
+export function clockTime(secs: number): string {
+  const s = Math.max(0, Math.floor(secs));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor(s / 60) % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
+}
+
+/** `3.9 MB/s`. */
+export function speed(bytesPerSec: number): string {
+  return `${(bytesPerSec / 1024 ** 2).toFixed(1)} MB/s`;
+}
+
 export function percent(fraction: number): string {
   return `${Math.min(100, Math.max(0, Math.floor(fraction * 100)))}%`;
 }

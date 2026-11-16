@@ -433,6 +433,14 @@ button {
   color: var(--warn);
 }
 
+.banner--ok {
+  background: var(--ok-soft);
+}
+
+.banner--ok > .icon {
+  color: var(--ok);
+}
+
 .banner--err {
   background: var(--err-soft);
 }

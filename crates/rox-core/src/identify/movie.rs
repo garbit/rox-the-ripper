@@ -35,6 +35,9 @@ const ACCEPT_RUNTIME_DELTA_MINS: f32 = 5.0;
 /// better known one is taken: at least this many votes, and this many times
 /// the other's. (TMDB lists an obscure 2025 "Babe" of the same length as the
 /// 1995 film.)
+/// A candidate whose title matches the label this much less well than the
+/// best one's does not count as a rival for the best one.
+const EXACT_TITLE_LEAD: f32 = 0.1;
 pub(crate) const MIN_VOTES: u32 = 100;
 pub(crate) const VOTES_LEAD: u32 = 10;
 
@@ -163,10 +166,16 @@ pub async fn identify_movie(
                 && best
                     .runtime_delta_mins
                     .is_some_and(|d| d <= ACCEPT_RUNTIME_DELTA_MINS)
-                && rest.first().is_none_or(|second| {
-                    best.score - second.score >= ACCEPT_MARGIN
-                        || far_better_known(best.movie.vote_count, second.movie.vote_count)
-                })
+                && rest
+                    .iter()
+                    // A film whose title is clearly further from the label
+                    // is no rival: a disc called THE_MATRIX is not "The
+                    // Matrix Revolutions", however close their lengths.
+                    .filter(|other| best.title_score - other.title_score < EXACT_TITLE_LEAD)
+                    .all(|other| {
+                        best.score - other.score >= ACCEPT_MARGIN
+                            || far_better_known(best.movie.vote_count, other.movie.vote_count)
+                    })
         }
         [] => false,
     };
@@ -427,6 +436,23 @@ mod tests {
         let meta = twins().with_votes(9598, 40).with_votes(9601, 2);
         let id = identify(&meta, "BABE", Some(secs), Some(25.0)).await;
         assert!(!id.confident);
+    }
+
+    #[tokio::test]
+    async fn exact_title_beats_sequels_whose_names_contain_it() {
+        // Seen for real: THE_MATRIX, 2:09:53 at 25 fps.
+        let meta = Fake::new(&[
+            (603, "The Matrix", 1999, Some(136)),
+            (605, "The Matrix Revolutions", 2003, Some(129)),
+            (604, "The Matrix Reloaded", 2003, Some(138)),
+        ]);
+        let id = identify(&meta, "THE_MATRIX", Some(7793), Some(25.0)).await;
+        assert_eq!(id.best().unwrap().movie.id, 603);
+        assert!(id.confident);
+
+        // But a label that only half names the film is still a question.
+        let id = identify(&meta, "MATRIX", Some(7793), Some(25.0)).await;
+        assert!(!id.confident || id.best().unwrap().movie.id == 603);
     }
 
     #[tokio::test]

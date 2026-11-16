@@ -52,6 +52,8 @@ pub enum Error {
     Stalled(Duration),
     #[error("cancelled")]
     Cancelled,
+    #[error("{0}")]
+    Registration(String),
 }
 
 /// What to read from.
@@ -262,6 +264,37 @@ impl MakeMkv {
             selection_applied: track_override.is_some(),
             files: mkv_files(out_dir).await?,
         })
+    }
+
+    /// Register MakeMKV with `key`. Succeeds only if MakeMKV then holds the
+    /// key in its settings file; MakeMKV's own reply is the error otherwise.
+    pub async fn register(&self, key: &str) -> Result<(), Error> {
+        let key = key.trim().trim_matches(['"', '\'']);
+        let output = Command::new(&self.exe)
+            .arg("reg")
+            .arg(key)
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    Error::NotFound(self.exe.clone())
+                } else {
+                    Error::Spawn(e)
+                }
+            })?;
+        let saved = self
+            .settings_file
+            .as_deref()
+            .and_then(|path| config_file::get(path, "app_Key").ok().flatten());
+        if saved.as_deref() == Some(key) {
+            return Ok(());
+        }
+        let said = String::from_utf8_lossy(&output.stdout);
+        let said = said.lines().map(str::trim).find(|l| !l.is_empty());
+        Err(Error::Registration(
+            said.unwrap_or("MakeMKV did not accept the key").to_owned(),
+        ))
     }
 
     fn min_length_arg(&self) -> OsString {

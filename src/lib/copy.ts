@@ -5,6 +5,10 @@ import type { Blocker, Job, ReviewReason } from "./types";
 
 export const MAKEMKV_DOWNLOAD = "https://www.makemkv.com/download/";
 export const TMDB_KEY_PAGE = "https://www.themoviedb.org/settings/api";
+export const TMDB_SIGNUP = "https://www.themoviedb.org/signup";
+export const TMDB_LOGIN = "https://www.themoviedb.org/login";
+export const MAKEMKV_BETA_KEY = "https://forum.makemkv.com/forum/viewtopic.php?t=1053";
+export const MAKEMKV_BUY = "https://www.makemkv.com/buy/";
 
 /** One line for lists. */
 export function reviewHeadline(reason: ReviewReason | null): string {

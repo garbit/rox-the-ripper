@@ -278,10 +278,12 @@ export function mockBackend(): Backend {
   const inDrive = { ...DRIVE, state: "inserted" as const, disc_label: "DVD_VIDEO" };
 
   /** A disc going through the motions, faster than life. */
-  function playDisc(from: "scanning" | "identifying" | "ripping") {
+  function playDisc(from: "scanning" | "identifying" | "ripping", unsure = false) {
     const id = "live-disc";
-    const f = FILMS.fisherKing;
-    putJob(job(id, 0, { state: "scanning", label: "DVD_VIDEO", titles: [] }));
+    const f = unsure ? FILMS.alien : FILMS.fisherKing;
+    const started = Date.now();
+    const elapsed = () => Math.round((Date.now() - started) / 1000) + (from === "ripping" ? 260 : 0);
+    putJob(job(id, 0, { state: "scanning", label: unsure ? "ALIEN_SE" : "DVD_VIDEO", titles: [] }));
     setStatus({ kind: "working", job_id: id }, inDrive);
     const progress = (patch: Partial<Progress>) =>
       emit({
@@ -294,6 +296,10 @@ export function mockBackend(): Backend {
           title_index: 1,
           title_count: 1,
           eta_secs: null,
+          elapsed_secs: elapsed(),
+          active_secs: null,
+          phase_fraction: null,
+          phase_number: 1,
           ...patch,
         },
       });
@@ -307,12 +313,26 @@ export function mockBackend(): Backend {
       setTimeout(rip, from === "identifying" ? 600_000 : 1800);
     };
     const rip = () => {
-      patchJob(id, {
-        state: "ripping",
-        choice: choice(f),
-        candidates: [candidate(f, 0.97, 0.7)],
-      });
-      progress({ task: "Opening DVD disc" });
+      patchJob(
+        id,
+        unsure
+          ? {
+              state: "ripping",
+              kind: "movie",
+              main_title: 0,
+              choice: null,
+              candidates: [candidate(f, 0.82, 1.2), candidate(FILMS.aliens, 0.74, 3.5), candidate(FILMS.heat, 0.31, 40)],
+            }
+          : {
+              state: "ripping",
+              kind: "movie",
+              main_title: 0,
+              choice: choice(f),
+              candidates: [candidate(f, 0.97, 0.7)],
+              titles: [{ title_id: 0, duration_secs: 7909, size_bytes: 7_051_618_304, file: null, target: filedAt(f) }],
+            },
+      );
+      progress({ task: "Opening DVD disc", phase_fraction: 0.4, phase_number: 2 });
       let fraction = from === "ripping" ? 0.37 : 0;
       const total = 26 * 60;
       const tick = setInterval(() => {
@@ -326,6 +346,9 @@ export function mockBackend(): Backend {
           task: "Saving to MKV file",
           fraction,
           eta_secs: Math.round(total * (1 - fraction)),
+          active_secs: Math.round(fraction * total),
+          phase_fraction: fraction,
+          phase_number: 3,
         });
       }, 400);
     };
@@ -355,19 +378,32 @@ export function mockBackend(): Backend {
     } else if (from === "identifying") {
       identify();
     } else {
-      emit({
-        type: "progress",
-        data: {
-          job_id: id,
-          stage: "scan",
-          task: "Processing title sets",
-          fraction: null,
-          title_index: 1,
-          title_count: 1,
-          eta_secs: null,
-        },
-      });
-      setTimeout(identify, 600_000);
+      const phases = ["Scanning CD-ROM devices", "Processing title sets", "Scanning contents", "Processing titles", "Decrypting data"];
+      let step = 0;
+      const tick = setInterval(() => {
+        step += 1;
+        const phase = Math.min(phases.length - 1, Math.floor(step / 12));
+        emit({
+          type: "progress",
+          data: {
+            job_id: id,
+            stage: "scan",
+            task: phases[phase] ?? "",
+            fraction: null,
+            title_index: 1,
+            title_count: 1,
+            eta_secs: null,
+            elapsed_secs: elapsed(),
+            active_secs: null,
+            phase_fraction: (step % 12) / 12,
+            phase_number: phase + 1,
+          },
+        });
+      }, 700);
+      setTimeout(() => {
+        clearInterval(tick);
+        identify();
+      }, 600_000);
     }
   }
 
@@ -376,6 +412,15 @@ export function mockBackend(): Backend {
     case "scanning":
     case "identifying":
       setTimeout(() => playDisc(scene), 0);
+      break;
+    case "unsure":
+      setTimeout(() => playDisc("ripping", true), 0);
+      break;
+    case "nomakemkv":
+      makemkvFound = false;
+      settings = { ...settings, setup_done: false, tmdb_credential: null };
+      status.activity = { kind: "blocked", blocker: "makemkv_missing" };
+      status.drive = null;
       break;
     case "finished":
       status.activity = { kind: "disc_finished", job_id: "h-fisher" };
@@ -479,6 +524,20 @@ export function mockBackend(): Backend {
       status: proposalStatus,
       candidates: f ? [candidate(f, 0.9, 1)] : [],
       note,
+      size_bytes: f ? 5_100_000_000 : 380_000_000,
+      duration_secs: f ? f.runtime * 60 - 220 : 1290,
+      embedded_title: null,
+    });
+    const friends = (n: number) => ({
+      ...row(`FRIENDS_S2_D1/title_t0${n - 1}.mkv`, "ready" as const, null),
+      target: `${settings.shows_dir}/Friends (1994) [tmdbid-1668]/Season 02/Friends (1994) S02E0${n}.mkv`,
+      tv: {
+        series: { id: 1668, name: "Friends", year: 1994, poster_path: poster("Friends", 40) },
+        season: 2,
+        episode: n,
+        last_episode: null,
+        doubts: [],
+      },
     });
     return {
       root: dir,
@@ -492,14 +551,8 @@ export function mockBackend(): Backend {
         row("BLADE_RUNNER/title_t00.mkv", "needs_choice", FILMS.bladeRunner, "this folder holds 2 feature-length titles; choose which to keep"),
         row("BLADE_RUNNER/title_t01.mkv", "needs_choice", null, "another feature-length title from the same disc"),
         row("Bridget Jones's Diary.mkv", "conflict", FILMS.bridget, "a file is already at the destination"),
-        {
-          ...row("FRIENDS_S2_D1/title_t00.mkv", "ready", null),
-          target: `${settings.shows_dir}/Friends (1994) [tmdbid-1668]/Season 02/Friends (1994) S02E01.mkv`,
-        },
-        {
-          ...row("FRIENDS_S2_D1/title_t01.mkv", "ready", null),
-          target: `${settings.shows_dir}/Friends (1994) [tmdbid-1668]/Season 02/Friends (1994) S02E02.mkv`,
-        },
+        friends(1),
+        friends(2),
         row("DVD_VIDEO/title_t00.mkv", "unmatched", null, "the name says nothing about the content"),
         row("holiday-2009.mkv", "unmatched", null, "34 minutes long: too short to be a film, so it may be an episode or an extra"),
         row("HEAT/title_t01.mkv", "skipped", null, "bonus material; left in place"),
@@ -536,6 +589,32 @@ export function mockBackend(): Backend {
     disableAutoplay() {
       autoplayIgnored = true;
       return later(undefined, 400);
+    },
+    async installMakemkv(onStep) {
+      onStep({ step: "finding_release" });
+      await later(undefined, 700);
+      const total = 43_904_499;
+      for (let done = 0; done < total; done += 2_500_000) {
+        onStep({ step: "downloading", done, total });
+        await later(undefined, 120);
+      }
+      onStep({ step: "checking" });
+      await later(undefined, 600);
+      onStep({ step: "installing" });
+      await later(undefined, 1200);
+      makemkvFound = true;
+      const path = "/Applications/MakeMKV.app/Contents/MacOS/makemkvcon";
+      onStep({ step: "done", path, version: "2.0.0" });
+      return path;
+    },
+    registerMakemkv(key) {
+      return key.includes("bad")
+        ? new Promise((_, reject) => setTimeout(() => reject("Key not found or invalid"), 600))
+        : later(undefined, 600);
+    },
+    chooseDuringRip(jobId, picked) {
+      patchJob(jobId, { choice: picked, chosen_during_rip: picked != null });
+      return later(undefined);
     },
     setPaused(paused) {
       status = { ...status, paused };

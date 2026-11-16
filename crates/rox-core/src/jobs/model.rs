@@ -127,6 +127,10 @@ pub struct Job {
     /// Where the file ended up (or, for a conflict, where it would have gone).
     pub target: Option<PathBuf>,
     pub note: Option<String>,
+    /// The film was chosen by a person while the disc was still ripping, so
+    /// the rip is filed as soon as it is done instead of waiting in review.
+    #[serde(default)]
+    pub chosen_during_rip: bool,
 }
 
 impl Job {
@@ -148,6 +152,7 @@ impl Job {
             staging_dir,
             target: None,
             note: None,
+            chosen_during_rip: false,
         }
     }
 
@@ -251,6 +256,20 @@ pub struct Progress {
     pub title_index: u32,
     pub title_count: u32,
     pub eta_secs: Option<u32>,
+    /// Seconds since this stage began.
+    #[serde(default)]
+    pub elapsed_secs: u32,
+    /// Seconds spent in the part `fraction` measures (writing the files),
+    /// so a speed can be worked out from it.
+    #[serde(default)]
+    pub active_secs: Option<u32>,
+    /// MakeMKV's progress through its current phase, 0 to 1. Unlike
+    /// `fraction` this moves while the disc is being read, too.
+    #[serde(default)]
+    pub phase_fraction: Option<f32>,
+    /// How many of MakeMKV's phases this run has been through.
+    #[serde(default)]
+    pub phase_number: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

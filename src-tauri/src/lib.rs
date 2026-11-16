@@ -14,6 +14,8 @@ use rox_core::jobs::{
     ignore_dvd_autoplay, preflight,
 };
 use rox_core::library::MovieName;
+use rox_core::makemkv::install::{self, InstallStep};
+use rox_core::media::probe;
 use rox_core::organise::{
     ApplyReport, Libraries, OrganisePlan, Proposal, apply_plan, plan_folder, undo_last,
 };
@@ -196,6 +198,54 @@ fn resolve_review(
 }
 
 #[tauri::command]
+fn choose_during_rip(
+    app: State<'_, App>,
+    job_id: String,
+    choice: Option<MovieChoice>,
+) -> CommandResult<()> {
+    app.engine.choose_during_rip(&job_id, choice).map_err(text)
+}
+
+/// Download MakeMKV from makemkv.com, check it against the published hash,
+/// and install it. The drive is left alone meanwhile. Returns where
+/// `makemkvcon` was installed.
+#[tauri::command]
+async fn install_makemkv(
+    app: State<'_, App>,
+    channel: Channel<InstallStep>,
+) -> CommandResult<String> {
+    if app.engine.is_busy() {
+        return Err("A disc is being read. Install once it has finished.".to_owned());
+    }
+    let was_paused = app.engine.snapshot().status.paused;
+    app.engine.set_paused(true);
+    let work = std::env::temp_dir().join(format!("rox-makemkv-{}", std::process::id()));
+    let applications = install::applications_dir();
+    let result = install::install(&applications, &work, &mut |step| {
+        let _ = channel.send(step);
+    })
+    .await;
+    let _ = std::fs::remove_dir_all(&work);
+    if !was_paused {
+        app.engine.set_paused(false);
+    }
+    let path = result.map_err(text)?;
+
+    // Point the app at the new copy unless it would find it by itself.
+    let mut settings = app.engine.settings();
+    let found = rox_core::platform::find_makemkvcon(None);
+    settings.makemkvcon_path = (found.as_deref() != Some(path.as_path())).then(|| path.clone());
+    app.engine.save_settings(settings).map_err(text)?;
+    app.engine.check_again();
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
+async fn register_makemkv(app: State<'_, App>, key: String) -> CommandResult<()> {
+    app.engine.register_makemkv(&key).await.map_err(text)
+}
+
+#[tauri::command]
 fn discard_job(app: State<'_, App>, job_id: String) -> CommandResult<()> {
     app.engine.discard_job(&job_id).map_err(text)
 }
@@ -229,7 +279,35 @@ struct PlanView {
     root: PathBuf,
     movies_root: PathBuf,
     shows_root: PathBuf,
-    proposals: Vec<Proposal>,
+    proposals: Vec<ProposalView>,
+}
+
+/// A proposal with what the file itself says about it.
+#[derive(Serialize)]
+struct ProposalView {
+    #[serde(flatten)]
+    proposal: Proposal,
+    size_bytes: Option<u64>,
+    duration_secs: Option<u32>,
+    /// The title stored inside the file, if any.
+    embedded_title: Option<String>,
+}
+
+/// Size, length and embedded title of each file in a plan. Only headers are
+/// read, so this is quick even for large files.
+fn with_facts(proposals: &[Proposal]) -> Vec<ProposalView> {
+    proposals
+        .iter()
+        .map(|proposal| {
+            let info = probe(&proposal.source).ok();
+            ProposalView {
+                size_bytes: std::fs::metadata(&proposal.source).ok().map(|m| m.len()),
+                duration_secs: info.as_ref().and_then(|i| i.duration_secs),
+                embedded_title: info.and_then(|i| i.title),
+                proposal: proposal.clone(),
+            }
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -251,11 +329,15 @@ async fn organise_preview(app: State<'_, App>, dir: PathBuf) -> CommandResult<Pl
     .await
     .map_err(text)?;
 
+    let proposals = plan.proposals.clone();
+    let proposals = tauri::async_runtime::spawn_blocking(move || with_facts(&proposals))
+        .await
+        .map_err(text)?;
     let view = PlanView {
         root: plan.root.clone(),
         movies_root: settings.movies_dir,
         shows_root: settings.shows_dir,
-        proposals: plan.proposals.clone(),
+        proposals,
     };
     *app.plan.lock().map_err(text)? = Some(plan);
     Ok(view)
@@ -405,6 +487,9 @@ pub fn run() {
             rip_again,
             check_again,
             resolve_review,
+            choose_during_rip,
+            install_makemkv,
+            register_makemkv,
             discard_job,
             retry_job,
             search_movies,
