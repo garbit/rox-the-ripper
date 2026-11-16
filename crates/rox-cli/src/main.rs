@@ -7,18 +7,20 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use rox_core::classify::{Classification, DiscKind, classify};
-use rox_core::identify::{MovieEvidence, MovieIdentification, Tmdb, best_label, identify_movie};
+use rox_core::identify::{
+    Metadata, MovieEvidence, MovieIdentification, Tmdb, TvMetadata, best_label, identify_movie,
+};
 use rox_core::jobs::pipeline::{
     DiscReport, FileProbe, Outcome, Pipeline, PipelineEvent, ReviewReason, Stage, SystemTray,
 };
-use rox_core::library::{JournalEntry, UndoOutcome};
+use rox_core::library::{JournalEntry, SeriesName, UndoOutcome};
 use rox_core::library::{MovieName, check_library_root, mark_library_root};
 use rox_core::makemkv::{
     DiscScan, Drive, DriveState, MakeMkv, ProgressEvent, Source, TitleSelection,
 };
 use rox_core::organise::{
-    Applied, ApplyReport, Libraries, OrganisePlan, ProposalStatus, apply_plan, plan_folder,
-    undo_last,
+    Applied, ApplyReport, Libraries, OrganisePlan, Proposal, ProposalStatus, apply_plan,
+    plan_folder, undo_last,
 };
 use rox_core::platform;
 use rox_core::settings::Settings;
@@ -104,6 +106,10 @@ enum Cmd {
         /// MakeMKV drive index. Defaults to the first drive holding a disc.
         #[arg(long)]
         disc: Option<u32>,
+        /// Keep going: after each disc, wait for the next one to be inserted.
+        /// Stop with Ctrl-C.
+        #[arg(long)]
+        watch: bool,
     },
     /// Set up the library folders rips are filed into.
     Library {
@@ -122,6 +128,25 @@ enum Cmd {
         /// Put back the files moved by the most recent --apply.
         #[arg(long, conflicts_with_all = ["apply", "dir"])]
         undo: bool,
+    },
+    /// File one video as a film or episode you name, for when the app could
+    /// not decide by itself. Undo with `organise --undo`.
+    File {
+        /// The video file.
+        path: PathBuf,
+        /// TMDB id of the film.
+        #[arg(long, conflicts_with = "series", required_unless_present = "series")]
+        movie: Option<u64>,
+        /// TMDB id of the series; needs --season and --episode.
+        #[arg(long, requires_all = ["season", "episode"])]
+        series: Option<u64>,
+        #[arg(long)]
+        season: Option<u32>,
+        #[arg(long)]
+        episode: Option<u32>,
+        /// Last episode, when the file holds several.
+        #[arg(long)]
+        last_episode: Option<u32>,
     },
     /// Open the drive tray.
     Eject {
@@ -222,13 +247,25 @@ async fn main() -> Result<()> {
                 println!("  {}", file.display());
             }
         }
-        Cmd::Run { disc } => {
-            let report = run_disc(&settings, *disc, &cancel, cli.verbose).await?;
+        Cmd::Run { disc, watch: false } => {
+            let ripper = Ripper::new(&settings, cli.verbose)?;
+            let mut status = Status::new(cli.verbose);
+            status.note("Looking for a disc");
+            let drive = ripper
+                .drive(*disc)
+                .await?
+                .filter(|d| d.state == DriveState::Inserted)
+                .ok_or_else(|| anyhow!("No disc found. Insert one and push the tray shut."))?;
+            let report = ripper.process(&drive, &cancel).await?;
             if cli.json {
                 print_json(&report)?;
             } else {
                 print_report(&report);
             }
+        }
+        Cmd::Run { disc, watch: true } => {
+            let ripper = Ripper::new(&settings, cli.verbose)?;
+            watch(&ripper, *disc, &cancel, cli.json).await?;
         }
         Cmd::Library { action } => library(&cli, settings, action)?,
         Cmd::Organise { undo: true, .. } => {
@@ -283,6 +320,91 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        Cmd::File {
+            path,
+            movie,
+            series,
+            season,
+            episode,
+            last_episode,
+        } => {
+            let tmdb = tmdb(&settings)?;
+            let source = std::fs::canonicalize(path)
+                .with_context(|| format!("could not find {}", path.display()))?;
+            let extension = source
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("mkv")
+                .to_owned();
+            let target = if let Some(id) = movie {
+                let film = Metadata::movie(&tmdb, *id).await?;
+                MovieName {
+                    title: &film.title,
+                    year: film.year,
+                    tmdb_id: film.id,
+                }
+                .file_path(&settings.movies_dir, None, &extension)
+            } else {
+                let id = series.context("give --movie or --series")?;
+                let (season, episode) = (
+                    season.context("--season is required with --series")?,
+                    episode.context("--episode is required with --series")?,
+                );
+                let show = TvMetadata::series(&tmdb, id).await?;
+                SeriesName {
+                    title: &show.name,
+                    year: show.year,
+                    tmdb_id: show.id,
+                }
+                .episode_path(
+                    &settings.shows_dir,
+                    season,
+                    episode,
+                    *last_episode,
+                    &extension,
+                )
+            };
+
+            // A one-row plan, so the same safe mover, journal and tidy-up apply.
+            let folder = source.parent().unwrap_or(Path::new("/"));
+            let plan = OrganisePlan {
+                root: folder.parent().unwrap_or(folder).to_owned(),
+                proposals: vec![Proposal {
+                    source: source.clone(),
+                    target: Some(target),
+                    status: ProposalStatus::Ready,
+                    candidates: Vec::new(),
+                    tv: None,
+                    note: None,
+                }],
+            };
+            let journals = journal_dir(&cli)?;
+            let (movies, shows) = (settings.movies_dir.clone(), settings.shows_dir.clone());
+            let report = tokio::task::spawn_blocking(move || {
+                let libraries = Libraries {
+                    movies: &movies,
+                    shows: &shows,
+                };
+                apply_plan(&plan, libraries, &journals, &mut |_, _, _| {})
+            })
+            .await??;
+            if cli.json {
+                print_json(&report)?;
+            } else {
+                for file in &report.files {
+                    match &file.result {
+                        Applied::Moved => println!("Filed as:\n  {}", file.target.display()),
+                        Applied::AlreadyInLibrary => println!(
+                            "An identical file is already at:\n  {}\nNothing was moved.",
+                            file.target.display()
+                        ),
+                        Applied::Failed { reason } => {
+                            bail!("Not filed: {reason}. Nothing was moved.");
+                        }
+                    }
+                }
+            }
+        }
         Cmd::Eject { device } => {
             platform::eject(device.as_deref()).await?;
             println!("Tray opened.");
@@ -291,87 +413,171 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// Run the whole pipeline for one disc.
-async fn run_disc(
-    settings: &Settings,
-    disc: Option<u32>,
-    cancel: &CancellationToken,
+/// How often to look for a disc while waiting.
+const WATCH_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Everything needed to take discs through the pipeline.
+struct Ripper<'a> {
+    settings: &'a Settings,
+    makemkv: MakeMkv,
+    tmdb: Tmdb,
     verbose: bool,
-) -> Result<DiscReport> {
-    let tmdb = tmdb(settings)?;
-    let makemkv = makemkv(settings)?;
-    // Fail before a long rip, not after it.
-    if check_library_root(&settings.movies_dir).is_err() {
-        bail!(
-            "The movies library folder {} is not set up or not reachable. \
-             Run `rox-cli library init` first (or reconnect the drive it is on).",
-            settings.movies_dir.display()
-        );
+}
+
+impl<'a> Ripper<'a> {
+    fn new(settings: &'a Settings, verbose: bool) -> Result<Self> {
+        let tmdb = tmdb(settings)?;
+        let makemkv = makemkv(settings)?;
+        // Fail before a long rip, not after it.
+        if check_library_root(&settings.movies_dir).is_err() {
+            bail!(
+                "The movies library folder {} is not set up or not reachable. \
+                 Run `rox-cli library init` first (or reconnect the drive it is on).",
+                settings.movies_dir.display()
+            );
+        }
+        Ok(Self {
+            settings,
+            makemkv,
+            tmdb,
+            verbose,
+        })
     }
 
-    let mut status = Status::new(verbose);
-    status.note("Looking for a disc");
-    let drives = makemkv.list_drives().await?;
-    let drive = match disc {
-        Some(index) => drives.iter().find(|d| d.index == index),
-        None => drives.iter().find(|d| d.state == DriveState::Inserted),
-    }
-    .ok_or_else(|| anyhow!("No disc found. Insert one and push the tray shut."))?;
-    if drive.state != DriveState::Inserted {
-        bail!(
-            "Drive {} has no disc ready ({:?}).",
-            drive.index,
-            drive.state
-        );
-    }
-
-    let job_id = format!(
-        "job-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs())
-    );
-    let pipeline = Pipeline {
-        reader: &makemkv,
-        meta: &tmdb,
-        tray: &SystemTray,
-        probe: &FileProbe,
-        settings,
-    };
-    let report = pipeline
-        .process(drive, &job_id, cancel, &mut |event| match event {
-            PipelineEvent::Stage(stage) => status.note(&match stage {
-                Stage::Scanning => "Reading the disc (about a minute)".to_owned(),
-                Stage::Identifying => "Looking it up".to_owned(),
-                Stage::Ripping { title, number, of } => {
-                    format!("Ripping title {title} ({number} of {of})")
-                }
-                Stage::Verifying => "Checking the file".to_owned(),
-                Stage::Ejecting => "Opening the tray".to_owned(),
-                Stage::Filing => "Filing into the library".to_owned(),
-            }),
-            PipelineEvent::Task { name } => status.event(ProgressEvent::CurrentTask(name)),
-            PipelineEvent::Progress { current, total } => {
-                status.event(ProgressEvent::Progress { current, total });
-            }
-            PipelineEvent::Identified { identification } => {
-                if let Some(best) = identification.best() {
-                    status.note(&format!(
-                        "{}: {}{}",
-                        if identification.confident {
-                            "Identified"
-                        } else {
-                            "Best guess"
-                        },
-                        best.movie.title,
-                        best.movie.year.map_or(String::new(), |y| format!(" ({y})")),
-                    ));
-                }
+    /// The drive to use: the one asked for, else the first holding a disc,
+    /// else the first drive.
+    async fn drive(&self, index: Option<u32>) -> Result<Option<Drive>> {
+        let drives = self.makemkv.list_drives().await?;
+        Ok(match index {
+            Some(index) => drives.into_iter().find(|d| d.index == index),
+            None => {
+                let loaded = drives.iter().position(|d| d.state == DriveState::Inserted);
+                drives.into_iter().nth(loaded.unwrap_or(0))
             }
         })
-        .await;
-    status.finish();
-    Ok(report?)
+    }
+
+    /// Run the whole pipeline for the disc in `drive`.
+    async fn process(&self, drive: &Drive, cancel: &CancellationToken) -> Result<DiscReport> {
+        let mut status = Status::new(self.verbose);
+        let job_id = format!(
+            "job-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs())
+        );
+        let pipeline = Pipeline {
+            reader: &self.makemkv,
+            meta: &self.tmdb,
+            tray: &SystemTray,
+            probe: &FileProbe,
+            settings: self.settings,
+        };
+        let report = pipeline
+            .process(drive, &job_id, cancel, &mut |event| match event {
+                PipelineEvent::Stage(stage) => status.note(&match stage {
+                    Stage::Scanning => "Reading the disc (about a minute)".to_owned(),
+                    Stage::Identifying => "Looking it up".to_owned(),
+                    Stage::Ripping { title, number, of } => {
+                        format!("Ripping title {title} ({number} of {of})")
+                    }
+                    Stage::Verifying => "Checking the file".to_owned(),
+                    Stage::Ejecting => "Opening the tray".to_owned(),
+                    Stage::Filing => "Filing into the library".to_owned(),
+                }),
+                PipelineEvent::Task { name } => status.event(ProgressEvent::CurrentTask(name)),
+                PipelineEvent::Progress { current, total } => {
+                    status.event(ProgressEvent::Progress { current, total });
+                }
+                PipelineEvent::Identified { identification } => {
+                    if let Some(best) = identification.best() {
+                        status.note(&format!(
+                            "{}: {}{}",
+                            if identification.confident {
+                                "Identified"
+                            } else {
+                                "Best guess"
+                            },
+                            best.movie.title,
+                            best.movie.year.map_or(String::new(), |y| format!(" ({y})")),
+                        ));
+                    }
+                }
+            })
+            .await;
+        status.finish();
+        Ok(report?)
+    }
+}
+
+/// Process disc after disc until cancelled.
+///
+/// A disc that fails does not stop the loop: the pipeline has already opened
+/// the tray, the error is reported, and the next disc is awaited.
+async fn watch(
+    ripper: &Ripper<'_>,
+    disc: Option<u32>,
+    cancel: &CancellationToken,
+    json: bool,
+) -> Result<()> {
+    let mut done = 0u32;
+    // The label of a disc already dealt with that is still in the drive
+    // (ejecting is off, or the tray would not open). It is not ripped again.
+    let mut finished_disc: Option<String> = None;
+    let mut waiting_announced = false;
+
+    // Open an empty, closed tray to invite the first disc.
+    if ripper.settings.open_tray_when_idle
+        && let Some(drive) = ripper.drive(disc).await?
+        && drive.state == DriveState::EmptyClosed
+    {
+        let _ = platform::eject(drive.device.as_deref()).await;
+    }
+
+    while !cancel.is_cancelled() {
+        let ready = match ripper.drive(disc).await? {
+            Some(drive) if drive.state == DriveState::Inserted => {
+                (finished_disc.as_deref() != Some(drive.disc_name.as_str())).then_some(drive)
+            }
+            // No disc, or the drive is opening or loading: ready for a new one.
+            Some(drive) => {
+                if drive.state != DriveState::Loading {
+                    finished_disc = None;
+                }
+                None
+            }
+            None => bail!("No optical drive was found."),
+        };
+
+        let Some(drive) = ready else {
+            if !waiting_announced {
+                eprintln!("Waiting for a disc. Insert one and push the tray shut. Ctrl-C stops.");
+                waiting_announced = true;
+            }
+            tokio::select! {
+                () = cancel.cancelled() => break,
+                () = tokio::time::sleep(WATCH_INTERVAL) => continue,
+            }
+        };
+
+        waiting_announced = false;
+        eprintln!("\nDisc found: {}", drive.disc_name);
+        match ripper.process(&drive, cancel).await {
+            Ok(report) => {
+                done += 1;
+                if json {
+                    print_json(&report)?;
+                } else {
+                    print_report(&report);
+                }
+            }
+            Err(_) if cancel.is_cancelled() => break,
+            Err(error) => eprintln!("This disc could not be processed: {error:#}"),
+        }
+        finished_disc = Some(drive.disc_name);
+    }
+    eprintln!("\nStopped. {done} disc(s) processed.");
+    Ok(())
 }
 
 fn print_report(report: &DiscReport) {
