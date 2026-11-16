@@ -1,0 +1,433 @@
+//! The desktop shell: a window, and the commands it can send.
+//!
+//! All behaviour lives in `rox-core`. This crate starts the engine, forwards
+//! its events to the window, and turns each command from the window into one
+//! call on the engine.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use rox_core::identify::{Metadata, MetadataError, MovieSummary};
+use rox_core::jobs::{
+    AppPaths, Engine, Event, Host, MovieChoice, Options, Preflight, Snapshot, SystemHost,
+    ignore_dvd_autoplay, preflight,
+};
+use rox_core::library::MovieName;
+use rox_core::organise::{
+    ApplyReport, Libraries, OrganisePlan, Proposal, apply_plan, plan_folder, undo_last,
+};
+use rox_core::platform::EjectError;
+use rox_core::settings::Settings;
+use rox_core::source::scan_folder;
+use serde::Serialize;
+use tauri::async_runtime::JoinHandle;
+use tauri::ipc::Channel;
+use tauri::{Manager, RunEvent, State};
+use tokio::sync::broadcast::error::RecvError;
+
+/// Development: keep settings and the job list in this folder, not the user's.
+const ENV_CONFIG_DIR: &str = "ROX_CONFIG_DIR";
+/// Development: MakeMKV's own settings file, or `none` to leave it alone.
+const ENV_MAKEMKV_SETTINGS: &str = "ROX_MAKEMKV_SETTINGS_FILE";
+/// Development: when set, never open the real drive tray.
+const ENV_NO_TRAY: &str = "ROX_NO_TRAY";
+
+/// How long to wait at exit for a running `makemkvcon` to be stopped.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+
+/// The real world, except that the tray can be disconnected for development
+/// so a trial run never ejects a disc somebody else is ripping.
+#[derive(Clone, Copy)]
+struct AppHost {
+    tray: bool,
+}
+
+impl Host for AppHost {
+    type Meta = <SystemHost as Host>::Meta;
+
+    fn metadata(&self, settings: &Settings) -> Result<Self::Meta, MetadataError> {
+        SystemHost.metadata(settings)
+    }
+
+    async fn eject(&self, device: Option<&str>) -> Result<(), EjectError> {
+        if self.tray {
+            SystemHost.eject(device).await
+        } else {
+            Ok(())
+        }
+    }
+}
+
+struct App {
+    engine: Engine,
+    host: AppHost,
+    /// The folder preview last shown, kept so "file these" acts on exactly
+    /// what was on screen.
+    plan: Mutex<Option<OrganisePlan>>,
+    /// The engine's loops, joined at exit.
+    running: Mutex<Option<JoinHandle<()>>>,
+}
+
+type CommandResult<T> = Result<T, String>;
+
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+#[tauri::command]
+fn subscribe(app: State<'_, App>, channel: Channel<Event>) -> Snapshot {
+    eprintln!("rox: window connected");
+    let (snapshot, mut events) = app.engine.subscribe();
+    let engine = app.engine.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let sent = match events.recv().await {
+                Ok(event) => channel.send(event).is_ok(),
+                // The window fell behind and events were dropped. Send
+                // everything again; each event replaces what the window holds.
+                Err(RecvError::Lagged(_)) => {
+                    let now = engine.snapshot();
+                    channel.send(Event::Status(now.status)).is_ok()
+                        && now
+                            .jobs
+                            .into_iter()
+                            .all(|job| channel.send(Event::Job(Box::new(job))).is_ok())
+                }
+                Err(RecvError::Closed) => false,
+            };
+            if !sent {
+                break;
+            }
+        }
+    });
+    snapshot
+}
+
+/// Something went wrong in the window's own code. Put it in the app's log,
+/// which is the only place anyone will see it.
+#[tauri::command]
+fn report_window_error(message: String) {
+    let message: String = message.chars().take(2000).collect();
+    eprintln!("rox: window error: {message}");
+}
+
+#[tauri::command]
+fn get_settings(app: State<'_, App>) -> Settings {
+    app.engine.settings()
+}
+
+#[tauri::command]
+fn save_settings(app: State<'_, App>, settings: Settings) -> CommandResult<Settings> {
+    app.engine.save_settings(settings).map_err(text)
+}
+
+#[tauri::command(rename = "preflight")]
+async fn run_preflight(app: State<'_, App>) -> CommandResult<Preflight> {
+    let settings = app.engine.settings();
+    // Touches the disk and, on macOS, runs `defaults`.
+    tauri::async_runtime::spawn_blocking(move || preflight(&settings))
+        .await
+        .map_err(text)
+}
+
+#[tauri::command]
+async fn test_tmdb(app: State<'_, App>, credential: String) -> CommandResult<()> {
+    let settings = Settings {
+        tmdb_credential: Some(credential),
+        ..app.engine.settings()
+    };
+    let tmdb = SystemHost.metadata(&settings).map_err(text)?;
+    // Any authorised request proves the key; what comes back does not matter.
+    tmdb.search_movies("Casablanca", None)
+        .await
+        .map(|_| ())
+        .map_err(text)
+}
+
+#[tauri::command]
+fn use_movies_folder(app: State<'_, App>, path: PathBuf, create: bool) -> CommandResult<Settings> {
+    app.engine.use_movies_folder(&path, create).map_err(text)
+}
+
+#[tauri::command]
+async fn disable_autoplay() -> CommandResult<()> {
+    tauri::async_runtime::spawn_blocking(ignore_dvd_autoplay)
+        .await
+        .map_err(text)?
+        .map_err(text)
+}
+
+#[tauri::command]
+fn set_paused(app: State<'_, App>, paused: bool) {
+    app.engine.set_paused(paused);
+}
+
+#[tauri::command]
+fn cancel_rip(app: State<'_, App>) {
+    app.engine.cancel_rip();
+}
+
+#[tauri::command]
+async fn open_tray(app: State<'_, App>) -> CommandResult<()> {
+    app.engine.open_tray(&app.host).await.map_err(text)
+}
+
+#[tauri::command]
+fn rip_again(app: State<'_, App>) {
+    app.engine.rip_again();
+}
+
+#[tauri::command]
+fn check_again(app: State<'_, App>) {
+    app.engine.check_again();
+}
+
+#[tauri::command]
+fn resolve_review(
+    app: State<'_, App>,
+    job_id: String,
+    title_id: u32,
+    choice: MovieChoice,
+) -> CommandResult<()> {
+    app.engine
+        .resolve_review(&job_id, title_id, choice)
+        .map_err(text)
+}
+
+#[tauri::command]
+fn discard_job(app: State<'_, App>, job_id: String) -> CommandResult<()> {
+    app.engine.discard_job(&job_id).map_err(text)
+}
+
+#[tauri::command]
+fn retry_job(app: State<'_, App>, job_id: String) -> CommandResult<()> {
+    app.engine.retry_job(&job_id).map_err(text)
+}
+
+#[tauri::command]
+async fn search_movies(app: State<'_, App>, query: String) -> CommandResult<Vec<MovieSummary>> {
+    let tmdb = SystemHost.metadata(&app.engine.settings()).map_err(text)?;
+    tmdb.search_movies(query.trim(), None).await.map_err(text)
+}
+
+/// Where a film would be filed. The window asks so that it shows the path the
+/// library code would really use, not its own guess at the naming rules.
+#[tauri::command]
+fn movie_target(app: State<'_, App>, choice: MovieChoice) -> PathBuf {
+    MovieName {
+        title: &choice.title,
+        year: choice.year,
+        tmdb_id: choice.tmdb_id,
+    }
+    .file_path(&app.engine.settings().movies_dir, None, "mkv")
+}
+
+/// A folder preview, with the library folders its targets are under.
+#[derive(Serialize)]
+struct PlanView {
+    root: PathBuf,
+    movies_root: PathBuf,
+    shows_root: PathBuf,
+    proposals: Vec<Proposal>,
+}
+
+#[tauri::command]
+async fn organise_preview(app: State<'_, App>, dir: PathBuf) -> CommandResult<PlanView> {
+    let settings = app.engine.settings();
+    let tmdb = SystemHost.metadata(&settings).map_err(text)?;
+    let scan = tauri::async_runtime::spawn_blocking(move || scan_folder(&dir))
+        .await
+        .map_err(text)?
+        .map_err(text)?;
+    let plan = plan_folder(
+        &scan,
+        &tmdb,
+        Libraries {
+            movies: &settings.movies_dir,
+            shows: &settings.shows_dir,
+        },
+    )
+    .await
+    .map_err(text)?;
+
+    let view = PlanView {
+        root: plan.root.clone(),
+        movies_root: settings.movies_dir,
+        shows_root: settings.shows_dir,
+        proposals: plan.proposals.clone(),
+    };
+    *app.plan.lock().map_err(text)? = Some(plan);
+    Ok(view)
+}
+
+/// Where undo journals are kept: beside the settings file, as `rox-cli` does.
+fn journal_dir(paths: &AppPaths) -> PathBuf {
+    paths
+        .settings
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("journals")
+}
+
+/// Move every ready file of the preview last shown into the library.
+#[tauri::command]
+async fn organise_apply(app: State<'_, App>) -> CommandResult<ApplyReport> {
+    // Taken, not copied: a plan is applied once, then the folder must be read again.
+    let plan = app
+        .plan
+        .lock()
+        .map_err(text)?
+        .take()
+        .ok_or("Read the folder again first: the preview is out of date.")?;
+    let settings = app.engine.settings();
+    let journals = journal_dir(app.engine.paths());
+    tauri::async_runtime::spawn_blocking(move || {
+        apply_plan(
+            &plan,
+            Libraries {
+                movies: &settings.movies_dir,
+                shows: &settings.shows_dir,
+            },
+            &journals,
+            &mut |_, _, _| {},
+        )
+    })
+    .await
+    .map_err(text)?
+    .map_err(text)
+}
+
+/// What undoing the last organise did.
+#[derive(Serialize)]
+struct UndoReport {
+    restored: usize,
+    /// Files that could not be put back, each with the reason.
+    left: Vec<(PathBuf, String)>,
+}
+
+/// Put the files of the most recent organise back where they came from.
+/// `None` when there is nothing to undo.
+#[tauri::command]
+async fn organise_undo(app: State<'_, App>) -> CommandResult<Option<UndoReport>> {
+    use rox_core::library::UndoOutcome;
+
+    let journals = journal_dir(app.engine.paths());
+    let results = tauri::async_runtime::spawn_blocking(move || undo_last(&journals))
+        .await
+        .map_err(text)?
+        .map_err(text)?;
+    Ok(results.map(|results| {
+        let mut report = UndoReport {
+            restored: 0,
+            left: Vec::new(),
+        };
+        for (entry, outcome) in results {
+            let why = match outcome {
+                UndoOutcome::Restored => {
+                    report.restored += 1;
+                    continue;
+                }
+                UndoOutcome::Missing => "it is no longer in the library".to_owned(),
+                UndoOutcome::Changed => "it has changed since it was filed".to_owned(),
+                UndoOutcome::Blocked => "something else is now in its old place".to_owned(),
+                UndoOutcome::Failed { reason } => reason,
+            };
+            report.left.push((entry.to, why));
+        }
+        report
+    }))
+}
+
+fn app_paths() -> AppPaths {
+    match std::env::var_os(ENV_CONFIG_DIR) {
+        Some(dir) => AppPaths::in_dir(Path::new(&dir)),
+        None => AppPaths::standard().unwrap_or_else(|| AppPaths::in_dir(Path::new("."))),
+    }
+}
+
+fn engine_options() -> Options {
+    let mut options = Options::default();
+    if let Some(value) = std::env::var_os(ENV_MAKEMKV_SETTINGS) {
+        options.makemkv_settings_file = (value != "none").then(|| PathBuf::from(value));
+    }
+    options
+}
+
+pub fn run() {
+    let engine = Engine::open(app_paths(), engine_options());
+    for warning in engine.warnings() {
+        eprintln!("rox: {warning}");
+    }
+    let host = AppHost {
+        tray: std::env::var_os(ENV_NO_TRAY).is_none(),
+    };
+
+    let app = tauri::Builder::default()
+        // Two copies would mean two programs fighting over one drive.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(App {
+            engine: engine.clone(),
+            host,
+            plan: Mutex::new(None),
+            running: Mutex::new(None),
+        })
+        .setup(move |app| {
+            let running = tauri::async_runtime::spawn({
+                let engine = engine.clone();
+                async move { engine.run(host).await }
+            });
+            if let Ok(mut slot) = app.state::<App>().running.lock() {
+                *slot = Some(running);
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            subscribe,
+            report_window_error,
+            get_settings,
+            save_settings,
+            run_preflight,
+            test_tmdb,
+            use_movies_folder,
+            disable_autoplay,
+            set_paused,
+            cancel_rip,
+            open_tray,
+            rip_again,
+            check_again,
+            resolve_review,
+            discard_job,
+            retry_job,
+            search_movies,
+            movie_target,
+            organise_preview,
+            organise_apply,
+            organise_undo,
+        ])
+        .build(tauri::generate_context!())
+        .expect("the app could not start");
+
+    app.run(|app, event| {
+        if let RunEvent::Exit = event {
+            // Stop `makemkvcon` with the app: left running, it would keep the
+            // drive busy with nothing listening to it.
+            let state = app.state::<App>();
+            state.engine.shutdown();
+            let running = state.running.lock().ok().and_then(|mut slot| slot.take());
+            if let Some(running) = running {
+                tauri::async_runtime::block_on(async {
+                    let _ = tokio::time::timeout(SHUTDOWN_GRACE, running).await;
+                });
+            }
+        }
+    });
+}

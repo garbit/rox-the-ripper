@@ -1,0 +1,92 @@
+// Words for things the Rust side reports as codes.
+
+import { plural } from "./format";
+import type { Blocker, Job, ReviewReason } from "./types";
+
+export const MAKEMKV_DOWNLOAD = "https://www.makemkv.com/download/";
+export const TMDB_KEY_PAGE = "https://www.themoviedb.org/settings/api";
+
+/** One line for lists. */
+export function reviewHeadline(reason: ReviewReason | null): string {
+  switch (reason) {
+    case "generic_label":
+      return "The disc doesn't say what it is";
+    case "no_match":
+      return "No film found under this name";
+    case "not_confident":
+      return "Not sure which film this is";
+    case "several_features":
+      return "More than one version on the disc";
+    case "tv":
+      return "Looks like TV episodes";
+    case "unknown_kind":
+      return "Can't tell a film from episodes";
+    case "lookup_failed":
+      return "Couldn't reach TMDB";
+    case "conflict":
+      return "A different file is already there";
+    default:
+      return "Needs a look";
+  }
+}
+
+/** A sentence or two for the review screen. */
+export function reviewExplanation(job: Job): string {
+  const count = job.titles.length;
+  switch (job.review) {
+    case "generic_label":
+      return `The disc is labelled “${job.label}”, which says nothing about what's on it, so there was nothing to look up. Search for the film below.`;
+    case "no_match":
+      return "TMDB had nothing under the disc's name. Search for the film by its real title below.";
+    case "not_confident":
+      return "TMDB had films with a similar name, but none matched closely enough on name and running time to file without asking. Pick the right one.";
+    case "several_features":
+      return `This disc has ${count} feature-length titles — usually two cuts of the film, or widescreen and fullscreen copies. All were ripped. Choose the one to keep; the other${count > 2 ? "s are" : " is"} deleted when you file it.`;
+    case "tv":
+      return `This looks like a TV disc: ${plural(count, "title")} of similar length. Filing episodes isn't built yet, so they're kept here until it is. If it's really a film, choose the title and the film below.`;
+    case "unknown_kind":
+      return `Rox couldn't tell whether this disc is a film or a set of episodes, so it ripped ${count === 1 ? "the title" : `all ${count} titles`}. If one of them is a film, choose it and the film below.`;
+    case "lookup_failed":
+      return "The disc was ripped, but TMDB couldn't be reached to look it up (no connection, or the key was refused). Search for the film below.";
+    case "conflict":
+      return "The library already has a file under this film's name, and it isn't the same as this rip. Nothing was replaced. Pick a different film if the match was wrong, or discard this rip.";
+    default:
+      return "This rip needs you to say what it is.";
+  }
+}
+
+export interface BlockerCopy {
+  headline: string;
+  detail: string;
+}
+
+export function blockerCopy(blocker: Blocker): BlockerCopy {
+  switch (blocker) {
+    case "setup_incomplete":
+      return {
+        headline: "Finish setup to start ripping",
+        detail: "Three things need doing once: MakeMKV, a TMDB key, and a folder for your films.",
+      };
+    case "makemkv_missing":
+      return {
+        headline: "MakeMKV isn't installed",
+        detail: "Rox reads discs with your own copy of MakeMKV, and can't find one.",
+      };
+    case "makemkv_expired":
+      return {
+        headline: "MakeMKV's trial has run out",
+        detail:
+          "MakeMKV stops reading discs when its evaluation period ends. Install the current version, or register it in MakeMKV itself (Help → Register), then check again.",
+      };
+    case "makemkv_too_old":
+      return {
+        headline: "MakeMKV needs updating",
+        detail: "This copy of MakeMKV is too old to run. Install the current version, then check again.",
+      };
+    case "tmdb_key_missing":
+      return {
+        headline: "A TMDB key is needed",
+        detail: "Rox looks films up on TMDB to name them. Add your free key in setup.",
+      };
+  }
+}

@@ -1,0 +1,108 @@
+import type { Job, MovieChoice } from "./types";
+
+/** `2 h 12 min`, `43 min`, `under a minute`. */
+export function runtime(secs: number | null | undefined): string {
+  if (secs == null) return "length unknown";
+  const mins = Math.round(secs / 60);
+  if (mins < 1) return "under a minute";
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h === 0) return `${m} min`;
+  return m === 0 ? `${h} h` : `${h} h ${m} min`;
+}
+
+/** `6.5 GB`, `740 MB`. */
+export function size(bytes: number | null | undefined): string {
+  if (bytes == null) return "";
+  const gb = bytes / 1024 ** 3;
+  if (gb >= 1) return `${gb.toFixed(gb >= 10 ? 0 : 1)} GB`;
+  return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
+}
+
+/** Time left, deliberately vague: an estimate should not look exact. */
+export function timeLeft(secs: number | null): string | null {
+  if (secs == null) return null;
+  if (secs < 50) return "less than a minute left";
+  const mins = Math.round(secs / 60);
+  if (mins < 60) return `about ${mins} min left`;
+  const h = Math.floor(mins / 60);
+  const m = Math.round((mins % 60) / 5) * 5;
+  return m === 0 ? `about ${h} h left` : `about ${h} h ${m} min left`;
+}
+
+export function percent(fraction: number): string {
+  return `${Math.min(100, Math.max(0, Math.floor(fraction * 100)))}%`;
+}
+
+const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const dayName = new Intl.DateTimeFormat(undefined, {
+  weekday: "long",
+  day: "numeric",
+  month: "long",
+});
+const dayNameWithYear = new Intl.DateTimeFormat(undefined, {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
+
+function startOfDay(date: Date): number {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+export function timeOfDay(unixSecs: number): string {
+  return clock.format(new Date(unixSecs * 1000));
+}
+
+/** `Today`, `Yesterday`, `Saturday 14 November`, `3 March 2025`. */
+export function dayLabel(unixSecs: number, now = new Date()): string {
+  const date = new Date(unixSecs * 1000);
+  const days = Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return date.getFullYear() === now.getFullYear()
+    ? dayName.format(date)
+    : dayNameWithYear.format(date);
+}
+
+export function filmName(choice: MovieChoice): string {
+  return choice.year ? `${choice.title} (${choice.year})` : choice.title;
+}
+
+/** What to call a job: the chosen film, else the disc's name, else its label. */
+export function jobName(job: Job): string {
+  if (job.choice) return filmName(job.choice);
+  return job.disc_name?.trim() || job.label.trim() || "Unnamed disc";
+}
+
+/** Last part of a path, on either kind of separator. */
+export function baseName(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
+/** `path` without `root` in front, when it is inside it. */
+export function relativeTo(path: string, root: string): string {
+  const trimmed = root.replace(/[\\/]+$/, "");
+  if (path.startsWith(trimmed) && /^[\\/]/.test(path.slice(trimmed.length))) {
+    return path.slice(trimmed.length + 1);
+  }
+  return path;
+}
+
+/** Swap the home folder for `~` so paths are shorter to read. */
+export function tidyPath(path: string): string {
+  return path.replace(/^\/Users\/[^/]+/, "~").replace(/^\/home\/[^/]+/, "~");
+}
+
+const TMDB_IMAGES = "https://image.tmdb.org/t/p/";
+
+export function posterUrl(path: string | null | undefined, width: 154 | 342 = 342): string | null {
+  if (!path) return null;
+  if (path.startsWith("data:")) return path;
+  return `${TMDB_IMAGES}w${width}${path}`;
+}
+
+export function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`;
+}

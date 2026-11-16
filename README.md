@@ -78,12 +78,35 @@ By default a rip keeps audio in your language plus the film's original
 language, and subtitles in your language only. If the film cannot be
 identified, all audio is kept. Extras are not ripped. These are settings.
 
+## Desktop app
+
+The app is in `src-tauri` (a thin [Tauri](https://tauri.app) shell) and `src`
+(the window, in React). It needs Node 24 and [pnpm](https://pnpm.io) as well as
+Rust.
+
+```sh
+pnpm install
+pnpm tauri dev       # run the app, reloading as you edit
+pnpm tauri build     # build an installer for this system
+pnpm dev             # just the window, in a browser, against scripted data
+```
+
+`pnpm dev` needs no drive: open `http://localhost:1420/?scene=ripping` (or
+`waiting`, `setup`, `finished`, `paused`, `nodrive`, `expired`, `empty`) to see
+a screen in that state, and add `&theme=light` to see it in light mode.
+
+To try the real app without touching your settings or your drive, start it with
+`ROX_CONFIG_DIR=<an empty folder>` (settings and the job list go there),
+`ROX_NO_TRAY=1` (never opens the tray) and `ROX_MAKEMKV_SETTINGS_FILE=none`
+(leaves MakeMKV's own settings alone).
+
 ## Development
 
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
+pnpm build           # type-checks and builds the window
 ```
 
 All logic lives in `crates/rox-core`, which has no user-interface code, so the

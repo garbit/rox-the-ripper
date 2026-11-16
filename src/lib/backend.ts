@@ -1,0 +1,144 @@
+// The one door between the window and the Rust side.
+//
+// Inside the app this talks to src-tauri. Opened in a plain browser during
+// development (`pnpm dev`), it is replaced by a scripted stand-in so screens
+// can be worked on without a drive.
+
+import type {
+  AppEvent,
+  ApplyReport,
+  MovieChoice,
+  MovieSummary,
+  OrganisePlan,
+  Preflight,
+  Settings,
+  Snapshot,
+  UndoReport,
+} from "./types";
+
+export interface Backend {
+  /** Current state now, and every change from here on. */
+  subscribe(onEvent: (event: AppEvent) => void): Promise<Snapshot>;
+
+  getSettings(): Promise<Settings>;
+  saveSettings(settings: Settings): Promise<Settings>;
+  preflight(): Promise<Preflight>;
+  /** Rejects with a readable message if TMDB refuses the key. */
+  testTmdb(credential: string): Promise<void>;
+  /** Mark a folder as the films library, creating it first if asked. */
+  useMoviesFolder(path: string, create: boolean): Promise<Settings>;
+  /** macOS: stop the system opening a player when a DVD goes in. */
+  disableAutoplay(): Promise<void>;
+
+  setPaused(paused: boolean): Promise<void>;
+  cancelRip(): Promise<void>;
+  openTray(): Promise<void>;
+  ripAgain(): Promise<void>;
+  checkAgain(): Promise<void>;
+
+  /** File one ripped title as a film. The job's other ripped titles are deleted. */
+  resolveReview(jobId: string, titleId: number, choice: MovieChoice): Promise<void>;
+  discardJob(jobId: string): Promise<void>;
+  retryJob(jobId: string): Promise<void>;
+  searchMovies(query: string): Promise<MovieSummary[]>;
+  /** Where a film would be filed, as a full path. */
+  movieTarget(choice: MovieChoice): Promise<string>;
+
+  /** Read-only look at how a folder of earlier rips would be filed. */
+  organisePreview(dir: string): Promise<OrganisePlan>;
+  /** Move every ready file of the preview last shown into the library. */
+  organiseApply(): Promise<ApplyReport>;
+  /** Put the last organise's files back. `null` when there is nothing to undo. */
+  organiseUndo(): Promise<UndoReport | null>;
+
+  pickFolder(title: string, startAt?: string): Promise<string | null>;
+  pickFile(title: string): Promise<string | null>;
+  reveal(path: string): Promise<void>;
+  openUrl(url: string): Promise<void>;
+  notify(title: string, body: string): Promise<void>;
+  appVersion(): Promise<string>;
+}
+
+export const inTauri = "__TAURI_INTERNALS__" in window;
+
+async function tauriBackend(): Promise<Backend> {
+  const [{ invoke, Channel }, dialog, opener, notification, app] = await Promise.all([
+    import("@tauri-apps/api/core"),
+    import("@tauri-apps/plugin-dialog"),
+    import("@tauri-apps/plugin-opener"),
+    import("@tauri-apps/plugin-notification"),
+    import("@tauri-apps/api/app"),
+  ]);
+
+  // Ask once; a refusal just means no banners.
+  let mayNotify: Promise<boolean> | null = null;
+  const notifyAllowed = () =>
+    (mayNotify ??= (async () => {
+      if (await notification.isPermissionGranted()) return true;
+      return (await notification.requestPermission()) === "granted";
+    })().catch(() => false));
+
+  return {
+    subscribe(onEvent) {
+      const channel = new Channel<AppEvent>();
+      channel.onmessage = onEvent;
+      return invoke<Snapshot>("subscribe", { channel });
+    },
+    getSettings: () => invoke("get_settings"),
+    saveSettings: (settings) => invoke("save_settings", { settings }),
+    preflight: () => invoke("preflight"),
+    testTmdb: (credential) => invoke("test_tmdb", { credential }),
+    useMoviesFolder: (path, create) => invoke("use_movies_folder", { path, create }),
+    disableAutoplay: () => invoke("disable_autoplay"),
+    setPaused: (paused) => invoke("set_paused", { paused }),
+    cancelRip: () => invoke("cancel_rip"),
+    openTray: () => invoke("open_tray"),
+    ripAgain: () => invoke("rip_again"),
+    checkAgain: () => invoke("check_again"),
+    resolveReview: (jobId, titleId, choice) =>
+      invoke("resolve_review", { jobId, titleId, choice }),
+    discardJob: (jobId) => invoke("discard_job", { jobId }),
+    retryJob: (jobId) => invoke("retry_job", { jobId }),
+    searchMovies: (query) => invoke("search_movies", { query }),
+    movieTarget: (choice) => invoke("movie_target", { choice }),
+    organisePreview: (dir) => invoke("organise_preview", { dir }),
+    organiseApply: () => invoke("organise_apply"),
+    organiseUndo: () => invoke("organise_undo"),
+    async pickFolder(title, startAt) {
+      const picked = await dialog.open({
+        title,
+        directory: true,
+        multiple: false,
+        canCreateDirectories: true,
+        defaultPath: startAt,
+      });
+      return typeof picked === "string" ? picked : null;
+    },
+    async pickFile(title) {
+      const picked = await dialog.open({ title, directory: false, multiple: false });
+      return typeof picked === "string" ? picked : null;
+    },
+    reveal: (path) => opener.revealItemInDir(path),
+    openUrl: (url) => opener.openUrl(url),
+    async notify(title, body) {
+      if (await notifyAllowed()) notification.sendNotification({ title, body });
+    },
+    appVersion: () => app.getVersion(),
+  };
+}
+
+export async function loadBackend(): Promise<Backend> {
+  if (inTauri) return tauriBackend();
+  if (import.meta.env.DEV) {
+    const { mockBackend } = await import("./mock");
+    return mockBackend();
+  }
+  throw new Error("Rox the Ripper has to be opened as an app, not in a browser.");
+}
+
+/** Text of whatever a failed command threw. */
+export function errorText(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (error instanceof Error) return error.message;
+  return String(error);
+}

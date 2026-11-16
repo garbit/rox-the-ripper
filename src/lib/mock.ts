@@ -1,0 +1,650 @@
+// A scripted stand-in for the Rust side, used only when the frontend is opened
+// in a plain browser during development (`pnpm dev`). It is never part of a
+// built app: `loadBackend` imports it only when `import.meta.env.DEV` is set.
+//
+// Pick a starting point with `?scene=`:
+//   waiting (default), ripping, scanning, identifying, finished, paused,
+//   nodrive, expired, trouble, setup, empty
+
+import type { Backend } from "./backend";
+import type {
+  Activity,
+  AppEvent,
+  Job,
+  MovieCandidate,
+  MovieChoice,
+  MovieSummary,
+  OrganisePlan,
+  Preflight,
+  Progress,
+  Settings,
+  Status,
+} from "./types";
+
+const HOME = "/Users/sam";
+const MOVIES = `${HOME}/Movies/Rox the Ripper/Movies`;
+const STAGING = `${HOME}/Movies/Rox the Ripper/Staging`;
+const NOW = Math.floor(Date.now() / 1000);
+const HOUR = 3600;
+const DAY = 24 * HOUR;
+
+/** A flat-colour poster so screens have something poster-shaped to show. */
+function poster(title: string, hue: number): string {
+  const words = title.split(" ");
+  const lines: string[] = [];
+  for (const word of words) {
+    const last = lines[lines.length - 1];
+    if (last !== undefined && (last + " " + word).length <= 11) {
+      lines[lines.length - 1] = `${last} ${word}`;
+    } else {
+      lines.push(word);
+    }
+  }
+  const text = lines
+    .map((line, i) => `<text x="24" y="${250 - (lines.length - 1 - i) * 30}">${line}</text>`)
+    .join("");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 300">
+    <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="hsl(${hue} 55% 42%)"/>
+      <stop offset="1" stop-color="hsl(${(hue + 40) % 360} 60% 18%)"/>
+    </linearGradient></defs>
+    <rect width="200" height="300" fill="url(#g)"/>
+    <circle cx="150" cy="70" r="46" fill="hsl(${hue} 70% 70% / 0.25)"/>
+    <g font-family="Helvetica, Arial, sans-serif" font-weight="700" font-size="25" fill="#fff">${text}</g>
+  </svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+function film(
+  id: number,
+  title: string,
+  year: number,
+  runtime: number,
+  hue: number,
+  overview = "",
+): MovieSummary & { runtime: number } {
+  return {
+    id,
+    title,
+    original_title: title,
+    year,
+    popularity: 50,
+    poster_path: poster(title, hue),
+    overview,
+    runtime,
+  };
+}
+
+const FILMS = {
+  fisherKing: film(177, "The Fisher King", 1991, 138, 28, "A radio DJ and a homeless man."),
+  bridget: film(634, "Bridget Jones's Diary", 2001, 97, 340),
+  alien: film(348, "Alien", 1979, 117, 190, "The crew of a commercial spacecraft."),
+  aliens: film(679, "Aliens", 1986, 137, 215),
+  alien3: film(8077, "Alien³", 1992, 114, 160),
+  bladeRunner: film(78, "Blade Runner", 1982, 118, 265),
+  amelie: film(194, "Amélie", 2001, 122, 5),
+  heat: film(949, "Heat", 1995, 170, 210),
+  paddington: film(116149, "Paddington", 2014, 96, 350),
+};
+
+type Film = (typeof FILMS)[keyof typeof FILMS];
+
+function candidate(f: Film, score: number, delta: number | null): MovieCandidate {
+  return {
+    movie: f,
+    runtime_mins: f.runtime,
+    score,
+    title_score: Math.min(1, score + 0.1),
+    runtime_delta_mins: delta,
+  };
+}
+
+function choice(f: Film): MovieChoice {
+  return { tmdb_id: f.id, title: f.title, year: f.year, poster_path: f.poster_path };
+}
+
+function filedAt(f: Film): string {
+  const name = `${f.title} (${f.year}) [tmdbid-${f.id}]`;
+  return `${MOVIES}/${name}/${name}.mkv`;
+}
+
+function job(id: string, ago: number, partial: Partial<Job>): Job {
+  return {
+    id,
+    created_at: NOW - ago,
+    finished_at: null,
+    state: "done",
+    label: "DVD_VIDEO",
+    disc_name: null,
+    kind: "movie",
+    titles: [],
+    main_title: 0,
+    candidates: [],
+    choice: null,
+    review: null,
+    error: null,
+    staging_dir: `${STAGING}/${id}`,
+    target: null,
+    note: null,
+    ...partial,
+  };
+}
+
+function ripped(id: string, minutes: number[]): Job["titles"] {
+  return minutes.map((m, i) => ({
+    title_id: i,
+    duration_secs: Math.round(m * 60),
+    size_bytes: Math.round(m * 52_000_000),
+    file: `${STAGING}/${id}/title_t0${i}.mkv`,
+  }));
+}
+
+function done(id: string, ago: number, f: Film, extra: Partial<Job> = {}): Job {
+  return job(id, ago, {
+    label: f.title.toUpperCase().replace(/[^A-Z0-9]+/g, "_"),
+    disc_name: f.title,
+    choice: choice(f),
+    target: filedAt(f),
+    finished_at: NOW - ago + 1500,
+    ...extra,
+  });
+}
+
+function history(): Job[] {
+  return [
+    done("h-fisher", 40 * 60, FILMS.fisherKing, { label: "DVD_VIDEO" }),
+    job("r-alien", 2 * HOUR, {
+      state: "needs_review",
+      review: "not_confident",
+      label: "ALIEN_SE",
+      disc_name: "Alien",
+      titles: ripped("r-alien", [116.4]),
+      candidates: [
+        candidate(FILMS.alien, 0.74, 0.6),
+        candidate(FILMS.aliens, 0.62, 20.6),
+        candidate(FILMS.alien3, 0.58, 2.4),
+      ],
+    }),
+    job("r-blade", 3 * HOUR, {
+      state: "needs_review",
+      review: "several_features",
+      label: "BLADE_RUNNER",
+      disc_name: "Blade Runner",
+      titles: ripped("r-blade", [117.6, 112.9]),
+      candidates: [candidate(FILMS.bladeRunner, 0.93, 0.4)],
+    }),
+    job("r-friends", 5 * HOUR, {
+      state: "needs_review",
+      review: "tv",
+      kind: "tv",
+      main_title: null,
+      label: "FRIENDS_S2_D1",
+      disc_name: "Friends",
+      titles: ripped("r-friends", [22.4, 22.1, 22.8, 21.9, 22.5, 22.2]),
+    }),
+    job("w-heat", 6 * HOUR, {
+      state: "waiting_for_library",
+      label: "HEAT",
+      disc_name: "Heat",
+      choice: choice(FILMS.heat),
+      titles: ripped("w-heat", [170.2]),
+      note: `Waiting for ${MOVIES}`,
+    }),
+    job("f-dvd", DAY + 2 * HOUR, {
+      state: "failed",
+      label: "DVD_VIDEO",
+      disc_name: "Paddington",
+      choice: choice(FILMS.paddington),
+      error:
+        "The ripped file runs for 0:41:12 but the disc said 1:35:40, so the rip is incomplete.",
+      finished_at: NOW - DAY - HOUR,
+    }),
+    done("h-bridget", DAY + 4 * HOUR, FILMS.bridget),
+    job("c-stopped", DAY + 5 * HOUR, {
+      state: "cancelled",
+      label: "THE_MATRIX",
+      disc_name: "The Matrix",
+      finished_at: NOW - DAY - 5 * HOUR + 400,
+    }),
+    done("h-amelie", 3 * DAY, FILMS.amelie, {
+      label: "AMELIE",
+      note: "An identical file was already in the library.",
+    }),
+    job("i-cut", 3 * DAY + HOUR, {
+      state: "interrupted",
+      label: "DISC_2",
+      finished_at: NOW - 3 * DAY,
+    }),
+    job("d-binned", 9 * DAY, {
+      state: "discarded",
+      label: "HOME_MOVIES",
+      finished_at: NOW - 9 * DAY + 4000,
+    }),
+    done("h-old", 400 * DAY, FILMS.aliens),
+  ];
+}
+
+const DRIVE = { name: "ASUS SDRW-08U9M-U", state: "empty_open" as const, disc_label: "" };
+
+export function mockBackend(): Backend {
+  const scene = new URLSearchParams(window.location.search).get("scene") ?? "waiting";
+  const listeners = new Set<(event: AppEvent) => void>();
+  const emit = (event: AppEvent) => listeners.forEach((listener) => listener(event));
+  const later = <T>(value: T, ms = 120) =>
+    new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+
+  let settings: Settings = {
+    movies_dir: MOVIES,
+    shows_dir: `${HOME}/Movies/Rox the Ripper/Shows`,
+    staging_dir: STAGING,
+    tmdb_credential: "0123456789abcdef0123456789abcdef",
+    language: "en-GB",
+    makemkvcon_path: null,
+    min_length_secs: 120,
+    tracks: { audio: "preferred_plus_original", subtitles: "preferred_only" },
+    auto_eject: true,
+    open_tray_when_idle: true,
+    setup_done: true,
+  };
+  let moviesReady = true;
+  let autoplayIgnored = true;
+  let makemkvFound = true;
+
+  let lastPlan: OrganisePlan | null = null;
+  let undoable = 0;
+
+  let jobs: Job[] = scene === "empty" || scene === "setup" ? [] : history();
+  let status: Status = {
+    activity: { kind: "waiting_for_disc", tray_open: true },
+    paused: false,
+    drive: DRIVE,
+  };
+
+  const setStatus = (activity: Activity, drive = status.drive) => {
+    status = { ...status, activity, drive };
+    emit({ type: "status", data: status });
+  };
+  const putJob = (next: Job) => {
+    jobs = [next, ...jobs.filter((j) => j.id !== next.id)].sort(
+      (a, b) => b.created_at - a.created_at,
+    );
+    emit({ type: "job", data: next });
+  };
+  const patchJob = (id: string, patch: Partial<Job>) => {
+    const current = jobs.find((j) => j.id === id);
+    if (current) putJob({ ...current, ...patch });
+  };
+
+  const inDrive = { ...DRIVE, state: "inserted" as const, disc_label: "DVD_VIDEO" };
+
+  /** A disc going through the motions, faster than life. */
+  function playDisc(from: "scanning" | "identifying" | "ripping") {
+    const id = "live-disc";
+    const f = FILMS.fisherKing;
+    putJob(job(id, 0, { state: "scanning", label: "DVD_VIDEO", titles: [] }));
+    setStatus({ kind: "working", job_id: id }, inDrive);
+    const progress = (patch: Partial<Progress>) =>
+      emit({
+        type: "progress",
+        data: {
+          job_id: id,
+          stage: "rip",
+          task: "",
+          fraction: null,
+          title_index: 1,
+          title_count: 1,
+          eta_secs: null,
+          ...patch,
+        },
+      });
+
+    const identify = () => {
+      patchJob(id, {
+        state: "identifying",
+        disc_name: f.title,
+        titles: [{ title_id: 0, duration_secs: 7909, size_bytes: 7_051_618_304, file: null }],
+      });
+      setTimeout(rip, from === "identifying" ? 600_000 : 1800);
+    };
+    const rip = () => {
+      patchJob(id, {
+        state: "ripping",
+        choice: choice(f),
+        candidates: [candidate(f, 0.97, 0.7)],
+      });
+      progress({ task: "Opening DVD disc" });
+      let fraction = from === "ripping" ? 0.37 : 0;
+      const total = 26 * 60;
+      const tick = setInterval(() => {
+        fraction += 0.004;
+        if (fraction >= 1) {
+          clearInterval(tick);
+          finish();
+          return;
+        }
+        progress({
+          task: "Saving to MKV file",
+          fraction,
+          eta_secs: Math.round(total * (1 - fraction)),
+        });
+      }, 400);
+    };
+    const finish = () => {
+      patchJob(id, { state: "moving" });
+      setStatus({ kind: "waiting_for_disc", tray_open: true }, DRIVE);
+      setTimeout(() => {
+        patchJob(id, { state: "done", target: filedAt(f), finished_at: NOW + 60 });
+        emit({
+          type: "notice",
+          data: {
+            kind: "done",
+            title: `Filed: ${f.title} (${f.year})`,
+            body: "Saved in Movies.",
+            job_id: id,
+          },
+        });
+      }, 2500);
+    };
+
+    if (from === "ripping") {
+      patchJob(id, {
+        disc_name: f.title,
+        titles: [{ title_id: 0, duration_secs: 7909, size_bytes: 7_051_618_304, file: null }],
+      });
+      rip();
+    } else if (from === "identifying") {
+      identify();
+    } else {
+      emit({
+        type: "progress",
+        data: {
+          job_id: id,
+          stage: "scan",
+          task: "Processing title sets",
+          fraction: null,
+          title_index: 1,
+          title_count: 1,
+          eta_secs: null,
+        },
+      });
+      setTimeout(identify, 600_000);
+    }
+  }
+
+  switch (scene) {
+    case "ripping":
+    case "scanning":
+    case "identifying":
+      setTimeout(() => playDisc(scene), 0);
+      break;
+    case "finished":
+      status.activity = { kind: "disc_finished", job_id: "h-fisher" };
+      status.drive = inDrive;
+      break;
+    case "paused":
+      status.paused = true;
+      status.activity = { kind: "paused" };
+      status.drive = null;
+      break;
+    case "nodrive":
+      status.activity = { kind: "no_drive" };
+      status.drive = null;
+      break;
+    case "closed":
+      status.activity = { kind: "waiting_for_disc", tray_open: false };
+      status.drive = { ...DRIVE, state: "empty_closed" };
+      break;
+    case "loading":
+      status.activity = { kind: "disc_loading" };
+      status.drive = { ...DRIVE, state: "loading" };
+      break;
+    case "expired":
+      status.activity = { kind: "blocked", blocker: "makemkv_expired" };
+      status.drive = null;
+      break;
+    case "trouble":
+      status.activity = {
+        kind: "trouble",
+        message: "makemkvcon produced no output for 60 seconds and was stopped",
+      };
+      status.drive = null;
+      break;
+    case "setup":
+      settings = { ...settings, setup_done: false, tmdb_credential: null };
+      moviesReady = false;
+      autoplayIgnored = false;
+      status.activity = { kind: "blocked", blocker: "setup_incomplete" };
+      status.drive = null;
+      break;
+  }
+
+  const preflight = (): Preflight => {
+    const hasKey = Boolean(settings.tmdb_credential);
+    const checks: Preflight["checks"] = [
+      {
+        id: "makemkv",
+        status: makemkvFound ? "ok" : "action",
+        code: makemkvFound ? "found" : "not_found",
+        path: makemkvFound ? "/Applications/MakeMKV.app/Contents/MacOS/makemkvcon" : null,
+        required: true,
+      },
+      {
+        id: "tmdb",
+        status: hasKey ? "ok" : "action",
+        code: hasKey ? "set" : "not_set",
+        path: null,
+        required: true,
+      },
+      {
+        id: "movies",
+        status: moviesReady ? "ok" : "action",
+        code: moviesReady ? "ready" : "not_found",
+        path: settings.movies_dir,
+        required: true,
+      },
+      {
+        id: "staging",
+        status: "ok",
+        code: "will_create",
+        path: settings.staging_dir,
+        required: true,
+      },
+      {
+        id: "autoplay",
+        status: autoplayIgnored ? "ok" : "warning",
+        code: autoplayIgnored ? "ignored" : "not_ignored",
+        path: null,
+        required: false,
+      },
+    ];
+    return { checks, ready: checks.every((c) => !c.required || c.status === "ok") };
+  };
+
+  const afterSettings = () => {
+    const blocked = status.activity.kind === "blocked";
+    if (settings.setup_done && blocked) {
+      setStatus({ kind: "waiting_for_disc", tray_open: true }, DRIVE);
+    }
+  };
+
+  const organise = (dir: string): OrganisePlan => {
+    const row = (
+      source: string,
+      proposalStatus: OrganisePlan["proposals"][number]["status"],
+      f: Film | null,
+      note: string | null = null,
+    ) => ({
+      source: `${dir}/${source}`,
+      target: f ? filedAt(f) : null,
+      status: proposalStatus,
+      candidates: f ? [candidate(f, 0.9, 1)] : [],
+      note,
+    });
+    return {
+      root: dir,
+      movies_root: settings.movies_dir,
+      shows_root: settings.shows_dir,
+      proposals: [
+        row("HEAT/title_t00.mkv", "ready", FILMS.heat),
+        row("Amelie (2001).mkv", "ready", FILMS.amelie),
+        row("PADDINGTON/title_t00.mkv", "ready", FILMS.paddington),
+        row("ALIEN_SE/title_t00.mkv", "needs_choice", FILMS.alien, "not certain enough to file without a check"),
+        row("BLADE_RUNNER/title_t00.mkv", "needs_choice", FILMS.bladeRunner, "this folder holds 2 feature-length titles; choose which to keep"),
+        row("BLADE_RUNNER/title_t01.mkv", "needs_choice", null, "another feature-length title from the same disc"),
+        row("Bridget Jones's Diary.mkv", "conflict", FILMS.bridget, "a file is already at the destination"),
+        {
+          ...row("FRIENDS_S2_D1/title_t00.mkv", "ready", null),
+          target: `${settings.shows_dir}/Friends (1994) [tmdbid-1668]/Season 02/Friends (1994) S02E01.mkv`,
+        },
+        {
+          ...row("FRIENDS_S2_D1/title_t01.mkv", "ready", null),
+          target: `${settings.shows_dir}/Friends (1994) [tmdbid-1668]/Season 02/Friends (1994) S02E02.mkv`,
+        },
+        row("DVD_VIDEO/title_t00.mkv", "unmatched", null, "the name says nothing about the content"),
+        row("holiday-2009.mkv", "unmatched", null, "34 minutes long: too short to be a film, so it may be an episode or an extra"),
+        row("HEAT/title_t01.mkv", "skipped", null, "bonus material; left in place"),
+        row("HEAT/title_t02.mkv", "skipped", null, "bonus material; left in place"),
+        row("half-a-rip/title_t00.mkv", "unreadable", null, "no running time is recorded; the rip was probably interrupted"),
+        row("Movies/The Fisher King (1991)/The Fisher King (1991).mkv", "organised", null),
+        row("Movies/Aliens (1986)/Aliens (1986).mkv", "organised", null),
+      ],
+    };
+  };
+
+  return {
+    subscribe(onEvent) {
+      listeners.add(onEvent);
+      return later({ status, jobs });
+    },
+    getSettings: () => later(settings),
+    saveSettings(next) {
+      settings = { ...next, tmdb_credential: next.tmdb_credential?.trim() || null };
+      afterSettings();
+      return later(settings);
+    },
+    preflight: () => later(preflight()),
+    testTmdb(credential) {
+      return credential.includes("bad")
+        ? new Promise((_, reject) => setTimeout(() => reject("TMDB rejected the API key"), 500))
+        : later(undefined, 500);
+    },
+    useMoviesFolder(path) {
+      moviesReady = true;
+      settings = { ...settings, movies_dir: path };
+      return later(settings);
+    },
+    disableAutoplay() {
+      autoplayIgnored = true;
+      return later(undefined, 400);
+    },
+    setPaused(paused) {
+      status = { ...status, paused };
+      if (status.activity.kind !== "working") {
+        setStatus(
+          paused ? { kind: "paused" } : { kind: "waiting_for_disc", tray_open: true },
+          paused ? null : DRIVE,
+        );
+      } else {
+        emit({ type: "status", data: status });
+      }
+      return later(undefined);
+    },
+    cancelRip() {
+      const { activity } = status;
+      if (activity.kind === "working") {
+        patchJob(activity.job_id, { state: "cancelled", finished_at: NOW });
+        setStatus({ kind: "waiting_for_disc", tray_open: true }, DRIVE);
+      }
+      return later(undefined);
+    },
+    openTray() {
+      setStatus({ kind: "waiting_for_disc", tray_open: true }, DRIVE);
+      return later(undefined);
+    },
+    ripAgain() {
+      playDisc("scanning");
+      return later(undefined);
+    },
+    checkAgain() {
+      makemkvFound = true;
+      return later(undefined);
+    },
+    resolveReview(jobId, titleId, picked) {
+      const current = jobs.find((j) => j.id === jobId);
+      if (!current) return Promise.reject("that disc is no longer in the list");
+      patchJob(jobId, {
+        state: "moving",
+        review: null,
+        kind: "movie",
+        choice: picked,
+        main_title: titleId,
+        titles: current.titles.filter((t) => t.title_id === titleId),
+      });
+      setTimeout(() => {
+        const name = `${picked.title}${picked.year ? ` (${picked.year})` : ""} [tmdbid-${picked.tmdb_id}]`;
+        patchJob(jobId, {
+          state: "done",
+          target: `${settings.movies_dir}/${name}/${name}.mkv`,
+          finished_at: NOW,
+          titles: [],
+        });
+      }, 2000);
+      return later(undefined);
+    },
+    discardJob(jobId) {
+      patchJob(jobId, { state: "discarded", review: null, finished_at: NOW, titles: [] });
+      return later(undefined);
+    },
+    retryJob(jobId) {
+      patchJob(jobId, { state: "moving", error: null });
+      setTimeout(() => patchJob(jobId, { state: "waiting_for_library" }), 1500);
+      return later(undefined);
+    },
+    searchMovies(query) {
+      const q = query.trim().toLowerCase();
+      if (q === "nothing") return later([], 500);
+      const found = Object.values(FILMS).filter((f) => f.title.toLowerCase().includes(q));
+      return later(found.length > 0 ? found : Object.values(FILMS).slice(0, 4), 500);
+    },
+    movieTarget(picked) {
+      const name = `${picked.title}${picked.year ? ` (${picked.year})` : ""} [tmdbid-${picked.tmdb_id}]`;
+      return later(`${settings.movies_dir}/${name}/${name}.mkv`, 30);
+    },
+    organisePreview(dir) {
+      lastPlan = organise(dir);
+      return later(lastPlan, 1400);
+    },
+    organiseApply() {
+      if (!lastPlan) return Promise.reject("Read the folder again first: the preview is out of date.");
+      const ready = lastPlan.proposals.filter((p) => p.status === "ready");
+      lastPlan = null;
+      undoable = ready.length - 1;
+      return later(
+        {
+          journal: `${HOME}/Library/Application Support/rox-the-ripper/journals/1.json`,
+          files: ready.map((p, i) => ({
+            source: p.source,
+            target: p.target ?? "",
+            result:
+              i === ready.length - 1
+                ? { result: "failed" as const, reason: "the library folder is not available" }
+                : { result: "moved" as const },
+          })),
+        },
+        1200,
+      );
+    },
+    organiseUndo() {
+      if (undoable === 0) return later(null, 300);
+      const restored = undoable;
+      undoable = 0;
+      return later({ restored, left: [] }, 800);
+    },
+    pickFolder: (title) => later(`${HOME}/${title.includes("rips") ? "Old rips" : "Films"}`),
+    pickFile: () => later("/opt/makemkv/bin/makemkvcon"),
+    reveal: (path) => later(console.info("reveal", path)),
+    openUrl: (url) => later(console.info("open", url)),
+    notify: (title, body) => later(console.info("notify", title, body)),
+    appVersion: () => later("0.1.0"),
+  };
+}

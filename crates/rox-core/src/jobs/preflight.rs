@@ -1,0 +1,332 @@
+//! Setup checks: is everything in place to rip discs and file them?
+//!
+//! Checking only looks. The one check that writes anything is the staging
+//! folder, where a small file is created and removed to prove it is writable.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::library::LIBRARY_MARKER;
+use crate::platform;
+use crate::settings::Settings;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckId {
+    Makemkv,
+    Tmdb,
+    Movies,
+    Staging,
+    /// Whether the system opens a player by itself when a DVD goes in.
+    Autoplay,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckStatus {
+    Ok,
+    /// Works, but something is likely to get in the way.
+    Warning,
+    /// Someone has to do something.
+    Action,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Check {
+    pub id: CheckId,
+    pub status: CheckStatus,
+    /// What exactly was found, for the user interface to put into words.
+    pub code: &'static str,
+    pub path: Option<PathBuf>,
+    /// True when ripping cannot start until this passes.
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Preflight {
+    pub checks: Vec<Check>,
+    /// True when every required check passes.
+    pub ready: bool,
+}
+
+pub fn preflight(settings: &Settings) -> Preflight {
+    let mut checks = vec![
+        makemkv(settings),
+        tmdb(settings),
+        movies(settings),
+        staging(settings),
+    ];
+    checks.extend(autoplay());
+    let ready = checks
+        .iter()
+        .all(|check| !check.required || check.status == CheckStatus::Ok);
+    Preflight { checks, ready }
+}
+
+fn makemkv(settings: &Settings) -> Check {
+    let explicit = settings.makemkvcon_path.as_deref();
+    match platform::find_makemkvcon(explicit) {
+        Some(path) => Check {
+            id: CheckId::Makemkv,
+            status: CheckStatus::Ok,
+            code: "found",
+            path: Some(path),
+            required: true,
+        },
+        None => Check {
+            id: CheckId::Makemkv,
+            status: CheckStatus::Action,
+            code: "not_found",
+            path: explicit.map(Path::to_owned),
+            required: true,
+        },
+    }
+}
+
+fn tmdb(settings: &Settings) -> Check {
+    let set = settings
+        .tmdb_credential
+        .as_deref()
+        .is_some_and(|c| !c.trim().is_empty());
+    Check {
+        id: CheckId::Tmdb,
+        status: if set {
+            CheckStatus::Ok
+        } else {
+            CheckStatus::Action
+        },
+        code: if set { "set" } else { "not_set" },
+        path: None,
+        required: true,
+    }
+}
+
+fn movies(settings: &Settings) -> Check {
+    let root = &settings.movies_dir;
+    let (status, code) = if !root.is_dir() {
+        (CheckStatus::Action, "not_found")
+    } else if !root.join(LIBRARY_MARKER).is_file() {
+        // The folder exists but was never chosen in the app. Filing into a
+        // folder nobody picked is how files end up on the wrong disk.
+        (CheckStatus::Action, "unmarked")
+    } else {
+        (CheckStatus::Ok, "ready")
+    };
+    Check {
+        id: CheckId::Movies,
+        status,
+        code,
+        path: Some(root.clone()),
+        required: true,
+    }
+}
+
+fn staging(settings: &Settings) -> Check {
+    let dir = &settings.staging_dir;
+    let (status, code) = if dir.is_dir() {
+        if is_writable(dir) {
+            (CheckStatus::Ok, "ready")
+        } else {
+            (CheckStatus::Action, "not_writable")
+        }
+    } else if dir.exists() {
+        (CheckStatus::Action, "not_a_folder")
+    } else if dir.ancestors().skip(1).any(Path::is_dir) {
+        // Made on the first rip.
+        (CheckStatus::Ok, "will_create")
+    } else {
+        (CheckStatus::Action, "not_found")
+    };
+    Check {
+        id: CheckId::Staging,
+        status,
+        code,
+        path: Some(dir.clone()),
+        required: true,
+    }
+}
+
+fn is_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".rox-write-test-{}", std::process::id()));
+    let made = fs::write(&probe, b"").is_ok();
+    let _ = fs::remove_file(&probe);
+    made
+}
+
+/// macOS opens DVD Player when a film goes in unless told not to, and the
+/// player then holds the drive. Other systems have no check yet.
+fn autoplay() -> Option<Check> {
+    let ignored = autoplay_ignored()?;
+    Some(Check {
+        id: CheckId::Autoplay,
+        status: if ignored {
+            CheckStatus::Ok
+        } else {
+            CheckStatus::Warning
+        },
+        code: if ignored { "ignored" } else { "not_ignored" },
+        path: None,
+        required: false,
+    })
+}
+
+#[cfg(target_os = "macos")]
+const DIGIHUB: &str = "com.apple.digihub";
+#[cfg(target_os = "macos")]
+const DVD_APPEARED: &str = "com.apple.digihub.dvd.video.appeared";
+
+#[cfg(target_os = "macos")]
+fn autoplay_ignored() -> Option<bool> {
+    let output = std::process::Command::new("defaults")
+        .args(["read", DIGIHUB, DVD_APPEARED])
+        .output()
+        .ok()?;
+    // An unset key means the system default, which is to open DVD Player.
+    Some(output.status.success() && says_ignore(&String::from_utf8_lossy(&output.stdout)))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn autoplay_ignored() -> Option<bool> {
+    None
+}
+
+/// `defaults` prints the setting as `{ action = 1; }`; action 1 is "Ignore".
+#[cfg(any(target_os = "macos", test))]
+fn says_ignore(defaults_output: &str) -> bool {
+    defaults_output
+        .split(';')
+        .filter_map(|part| part.split_once('='))
+        .any(|(key, value)| key.trim().ends_with("action") && value.trim() == "1")
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AutoplayError {
+    #[error("turning off DVD auto-play is not available on this system")]
+    Unsupported,
+    #[error("could not change the DVD setting: {0}")]
+    Failed(String),
+}
+
+/// Tell macOS to do nothing when a video DVD is inserted.
+///
+/// Two steps, both needed: the setting was ignored on macOS 26 until
+/// SystemUIServer (the menu bar's right-hand side) was restarted. It comes
+/// straight back by itself.
+#[cfg(target_os = "macos")]
+pub fn ignore_dvd_autoplay() -> Result<(), AutoplayError> {
+    use std::process::Command;
+
+    let written = Command::new("defaults")
+        .args(["write", DIGIHUB, DVD_APPEARED, "-dict", "action", "1"])
+        .output()
+        .map_err(|e| AutoplayError::Failed(e.to_string()))?;
+    if !written.status.success() {
+        return Err(AutoplayError::Failed(
+            String::from_utf8_lossy(&written.stderr).trim().to_owned(),
+        ));
+    }
+    // A failure here is not an error: the setting is saved and takes effect
+    // at the next login.
+    let _ = Command::new("killall").arg("SystemUIServer").output();
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn ignore_dvd_autoplay() -> Result<(), AutoplayError> {
+    Err(AutoplayError::Unsupported)
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::library::mark_library_root;
+
+    fn check(preflight: &Preflight, id: CheckId) -> &Check {
+        preflight.checks.iter().find(|c| c.id == id).unwrap()
+    }
+
+    fn settings_in(dir: &Path) -> Settings {
+        Settings {
+            movies_dir: dir.join("Movies"),
+            staging_dir: dir.join("Staging"),
+            tmdb_credential: None,
+            makemkvcon_path: Some(dir.join("no-such-makemkvcon")),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn a_fresh_install_needs_everything() {
+        let dir = TempDir::new().unwrap();
+        let result = preflight(&settings_in(dir.path()));
+
+        assert!(!result.ready);
+        let makemkv = check(&result, CheckId::Makemkv);
+        assert_eq!(
+            (makemkv.status, makemkv.code),
+            (CheckStatus::Action, "not_found")
+        );
+        assert_eq!(check(&result, CheckId::Tmdb).code, "not_set");
+        assert_eq!(check(&result, CheckId::Movies).code, "not_found");
+        // Staging is made on demand, so a missing folder is fine.
+        let staging = check(&result, CheckId::Staging);
+        assert_eq!(
+            (staging.status, staging.code),
+            (CheckStatus::Ok, "will_create")
+        );
+        assert!(
+            !dir.path().join("Staging").exists(),
+            "checking makes nothing"
+        );
+    }
+
+    #[test]
+    fn ready_when_every_required_check_passes() {
+        let dir = TempDir::new().unwrap();
+        let mut settings = settings_in(dir.path());
+        settings.makemkvcon_path = Some(std::env::current_exe().unwrap());
+        settings.tmdb_credential = Some("key".into());
+        fs::create_dir_all(&settings.movies_dir).unwrap();
+        fs::create_dir_all(&settings.staging_dir).unwrap();
+
+        // A films folder that exists but was never chosen is not enough.
+        let result = preflight(&settings);
+        assert_eq!(check(&result, CheckId::Movies).code, "unmarked");
+        assert!(!result.ready);
+
+        mark_library_root(&settings.movies_dir).unwrap();
+        let result = preflight(&settings);
+        assert_eq!(check(&result, CheckId::Movies).code, "ready");
+        assert_eq!(check(&result, CheckId::Staging).code, "ready");
+        assert_eq!(check(&result, CheckId::Tmdb).code, "set");
+        assert!(result.ready);
+        // The write test cleans up after itself.
+        assert_eq!(fs::read_dir(&settings.staging_dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_blank_key_and_a_file_in_place_of_staging_are_caught() {
+        let dir = TempDir::new().unwrap();
+        let mut settings = settings_in(dir.path());
+        settings.tmdb_credential = Some("   ".into());
+        fs::write(&settings.staging_dir, b"not a folder").unwrap();
+
+        let result = preflight(&settings);
+        assert_eq!(check(&result, CheckId::Tmdb).code, "not_set");
+        assert_eq!(check(&result, CheckId::Staging).code, "not_a_folder");
+    }
+
+    #[test]
+    fn reads_the_dvd_setting_as_macos_prints_it() {
+        assert!(says_ignore("{\n    action = 1;\n}\n"));
+        assert!(!says_ignore("{\n    action = 105;\n}\n"));
+        assert!(!says_ignore(
+            "{\n    action = 5;\n    otherapp = { path = \"/x\"; };\n}\n"
+        ));
+        assert!(!says_ignore(""));
+    }
+}

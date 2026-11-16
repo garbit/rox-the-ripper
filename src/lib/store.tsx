@@ -1,0 +1,236 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { errorText, loadBackend, type Backend } from "./backend";
+import type { AppEvent, Job, Preflight, Progress, Settings, Status } from "./types";
+
+export type View = "rip" | "review" | "history" | "organise" | "setup" | "settings" | "about";
+
+interface State {
+  status: Status;
+  /** Newest first. */
+  jobs: Job[];
+  /** Latest progress per job id. */
+  progress: Record<string, Progress>;
+  settings: Settings;
+  preflight: Preflight | null;
+}
+
+type Action =
+  | { type: "event"; event: AppEvent }
+  | { type: "settings"; settings: Settings }
+  | { type: "preflight"; preflight: Preflight };
+
+const BUSY: ReadonlySet<Job["state"]> = new Set(["scanning", "identifying", "ripping", "moving"]);
+
+function withJob(jobs: Job[], job: Job): Job[] {
+  const rest = jobs.filter((j) => j.id !== job.id);
+  rest.push(job);
+  return rest.sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1));
+}
+
+function reduce(state: State, action: Action): State {
+  switch (action.type) {
+    case "settings":
+      return { ...state, settings: action.settings };
+    case "preflight":
+      return { ...state, preflight: action.preflight };
+    case "event": {
+      const { event } = action;
+      switch (event.type) {
+        case "status":
+          return { ...state, status: event.data };
+        case "job": {
+          const job = event.data;
+          let progress = state.progress;
+          // A step has ended, so its progress no longer describes anything.
+          const stale = progress[job.id];
+          const wrongStage = stale && (job.state === "moving") !== (stale.stage === "move");
+          if (stale && (!BUSY.has(job.state) || wrongStage)) {
+            progress = { ...progress };
+            delete progress[job.id];
+          }
+          return { ...state, jobs: withJob(state.jobs, job), progress };
+        }
+        case "progress":
+          return { ...state, progress: { ...state.progress, [event.data.job_id]: event.data } };
+        case "notice":
+          return state;
+      }
+    }
+  }
+}
+
+interface App {
+  state: State;
+  backend: Backend;
+  view: View;
+  /** The job a screen was opened for, if it was opened for one. */
+  focusJob: string | null;
+  go(view: View, jobId?: string): void;
+  /** Save a change to the settings. Rejects with a readable message. */
+  saveSettings(patch: Partial<Settings>): Promise<void>;
+  /** Make `path` the films folder, creating it first if asked. */
+  useMoviesFolder(path: string, create: boolean): Promise<void>;
+  refreshPreflight(): Promise<void>;
+}
+
+const AppContext = createContext<App | null>(null);
+
+export function useApp(): App {
+  const app = useContext(AppContext);
+  if (!app) throw new Error("useApp must be used inside AppProvider");
+  return app;
+}
+
+type Boot =
+  | { phase: "loading" }
+  | { phase: "failed"; message: string }
+  | { phase: "ready"; backend: Backend; initial: State };
+
+/** Events arrive outside React. They wait here until the reducer is mounted. */
+interface Inbox {
+  waiting: AppEvent[];
+  deliver: ((event: AppEvent) => void) | null;
+}
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const [boot, setBoot] = useState<Boot>({ phase: "loading" });
+  const inbox = useRef<Inbox>({ waiting: [], deliver: null }).current;
+
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      const backend = await loadBackend();
+      const snapshot = await backend.subscribe((event) => {
+        if (!live) return;
+        if (event.type === "notice") {
+          void backend.notify(event.data.title, event.data.body);
+        }
+        if (inbox.deliver) inbox.deliver(event);
+        else inbox.waiting.push(event);
+      });
+      const [settings, preflight] = await Promise.all([
+        backend.getSettings(),
+        backend.preflight(),
+      ]);
+      if (!live) return;
+      setBoot({
+        phase: "ready",
+        backend,
+        initial: { ...snapshot, progress: {}, settings, preflight },
+      });
+    })().catch((error) => {
+      if (live) setBoot({ phase: "failed", message: errorText(error) });
+    });
+    return () => {
+      live = false;
+    };
+  }, [inbox]);
+
+  if (boot.phase === "loading") return <div className="boot" />;
+  if (boot.phase === "failed") {
+    return (
+      <div className="boot">
+        <div className="boot__error">
+          <h1>Rox the Ripper could not start</h1>
+          <p>{boot.message}</p>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <Ready backend={boot.backend} initial={boot.initial} inbox={inbox}>
+      {children}
+    </Ready>
+  );
+}
+
+function Ready({
+  backend,
+  initial,
+  inbox,
+  children,
+}: {
+  backend: Backend;
+  initial: State;
+  inbox: Inbox;
+  children: ReactNode;
+}) {
+  const [state, dispatch] = useReducer(reduce, initial);
+  const [view, setView] = useState<View>(initial.settings.setup_done ? "rip" : "setup");
+  const [focusJob, setFocusJob] = useState<string | null>(null);
+  const go = useCallback((next: View, jobId?: string) => {
+    setView(next);
+    setFocusJob(jobId ?? null);
+  }, []);
+
+  useEffect(() => {
+    inbox.deliver = (event) => dispatch({ type: "event", event });
+    for (const event of inbox.waiting.splice(0)) inbox.deliver(event);
+    return () => {
+      inbox.deliver = null;
+    };
+  }, [inbox]);
+
+  const refreshPreflight = useCallback(async () => {
+    dispatch({ type: "preflight", preflight: await backend.preflight() });
+  }, [backend]);
+
+  const settings = state.settings;
+  const saveSettings = useCallback(
+    async (patch: Partial<Settings>) => {
+      const saved = await backend.saveSettings({ ...settings, ...patch } as Settings);
+      dispatch({ type: "settings", settings: saved });
+      await refreshPreflight();
+    },
+    [backend, settings, refreshPreflight],
+  );
+
+  const useMoviesFolder = useCallback(
+    async (path: string, create: boolean) => {
+      const saved = await backend.useMoviesFolder(path, create);
+      dispatch({ type: "settings", settings: saved });
+      await refreshPreflight();
+    },
+    [backend, refreshPreflight],
+  );
+
+  // Coming back from installing MakeMKV or plugging a drive in: look again.
+  useEffect(() => {
+    const onFocus = () => {
+      void refreshPreflight();
+      void backend.getSettings().then((s) => dispatch({ type: "settings", settings: s }));
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [backend, refreshPreflight]);
+
+  const app = useMemo<App>(
+    () => ({
+      state,
+      backend,
+      view,
+      focusJob,
+      go,
+      saveSettings,
+      useMoviesFolder,
+      refreshPreflight,
+    }),
+    [state, backend, view, focusJob, go, saveSettings, useMoviesFolder, refreshPreflight],
+  );
+  return <AppContext.Provider value={app}>{children}</AppContext.Provider>;
+}
+
+/** Jobs waiting for a person, oldest first: the order they were ripped in. */
+export function reviewQueue(jobs: Job[]): Job[] {
+  return jobs.filter((job) => job.state === "needs_review").reverse();
+}

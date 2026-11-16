@@ -1,0 +1,129 @@
+import { reviewHeadline } from "../lib/copy";
+import { dayLabel, jobName, percent, relativeTo, tidyPath, timeOfDay } from "../lib/format";
+import { useApp } from "../lib/store";
+import type { Job, Progress } from "../lib/types";
+import type { IconName } from "./Icon";
+import { Icon } from "./Icon";
+import { Chip, Poster, RevealButton, useAction, type Tone } from "./ui";
+
+interface StatusWords {
+  tone: Tone;
+  label: string;
+  icon?: IconName;
+}
+
+export function jobStatus(job: Job, progress?: Progress): StatusWords {
+  switch (job.state) {
+    case "scanning":
+      return { tone: "busy", label: "Reading" };
+    case "identifying":
+      return { tone: "busy", label: "Identifying" };
+    case "ripping":
+      return { tone: "busy", label: "Ripping" };
+    case "moving":
+      return {
+        tone: "busy",
+        label: progress?.fraction != null ? `Filing ${percent(progress.fraction)}` : "Filing",
+      };
+    case "needs_review":
+      return { tone: "warn", label: "Needs review" };
+    case "waiting_for_library":
+      return { tone: "warn", label: "Waiting for library" };
+    case "done":
+      return { tone: "ok", label: "Filed", icon: "check" };
+    case "failed":
+      return { tone: "err", label: "Failed" };
+    case "interrupted":
+      return { tone: "muted", label: "Interrupted" };
+    case "cancelled":
+      return { tone: "muted", label: "Stopped" };
+    case "discarded":
+      return { tone: "muted", label: "Discarded" };
+  }
+}
+
+function detail(job: Job, moviesDir: string): string {
+  switch (job.state) {
+    case "done": {
+      const where = job.target ? tidyPath(relativeTo(job.target, moviesDir)) : "";
+      return job.note ? `${job.note} ${where}` : where;
+    }
+    case "failed":
+      return job.error ?? "Something went wrong.";
+    case "needs_review":
+      return reviewHeadline(job.review);
+    case "waiting_for_library":
+      return "Ripped. It will be filed as soon as the films folder is reachable.";
+    case "moving":
+      return "Moving into the library.";
+    case "interrupted":
+      return "The app closed part-way through. Put the disc back in to rip it again.";
+    case "cancelled":
+      return "Stopped before it finished. Nothing was kept.";
+    case "discarded":
+      return "Ripped, then thrown away.";
+    default:
+      return job.disc_name && job.disc_name !== job.label ? `Disc label ${job.label}` : "";
+  }
+}
+
+/** When the job started, as briefly as still makes sense. */
+function when(job: Job): string {
+  const day = dayLabel(job.created_at);
+  return day === "Today" ? timeOfDay(job.created_at) : day;
+}
+
+export function JobRow({ job, showDay = true }: { job: Job; showDay?: boolean }) {
+  const { state, backend, go } = useApp();
+  const action = useAction();
+  const status = jobStatus(job, state.progress[job.id]);
+  const text = action.error ?? detail(job, state.settings.movies_dir);
+  const canRetry =
+    (job.state === "failed" || job.state === "waiting_for_library") &&
+    job.choice != null &&
+    job.titles.some((t) => t.file != null);
+
+  return (
+    <li className="jobrow">
+      {job.choice ? (
+        <Poster path={job.choice.poster_path} title={job.choice.title} size="sm" />
+      ) : (
+        <div className="poster poster--sm">
+          <Icon name={job.kind === "tv" ? "tv" : "disc"} size={16} />
+        </div>
+      )}
+      <div className="jobrow__main">
+        <div className="jobrow__title">
+          <span className="jobrow__name">{jobName(job)}</span>
+          <Chip tone={status.tone} icon={status.icon}>
+            {status.label}
+          </Chip>
+        </div>
+        {text && (
+          <div className={`jobrow__detail${job.state === "failed" || action.error ? " jobrow__detail--err" : ""}`} title={text}>
+            {text}
+          </div>
+        )}
+      </div>
+      <div className="jobrow__side">
+        {job.state === "done" && job.target && <RevealButton path={job.target} label="Show" />}
+        {job.state === "needs_review" && (
+          <button type="button" className="btn btn--sm" onClick={() => go("review", job.id)}>
+            Review
+          </button>
+        )}
+        {canRetry && (
+          <button
+            type="button"
+            className="btn btn--sm"
+            disabled={action.busy}
+            onClick={() => void action.run(() => backend.retryJob(job.id))}
+          >
+            Try again
+          </button>
+        )}
+        <time className="jobrow__time">{showDay ? when(job) : timeOfDay(job.created_at)}</time>
+      </div>
+    </li>
+  );
+}

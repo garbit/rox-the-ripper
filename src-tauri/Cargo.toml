@@ -1,0 +1,29 @@
+[package]
+name = "rox-app"
+description = "Rox the Ripper desktop app: a thin Tauri shell around rox-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# Tauri 2.12 needs a newer compiler than the rest of the workspace.
+rust-version = "1.90"
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "rox-the-ripper"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "=2.7.4", features = [] }
+
+[dependencies]
+rox-core = { version = "0.1.0", path = "../crates/rox-core" }
+serde = { version = "1.0.229", features = ["derive"] }
+tauri = { version = "=2.12.5", features = [] }
+tauri-plugin-dialog = "=2.8.4"
+tauri-plugin-notification = "=2.8.0"
+tauri-plugin-opener = "=2.7.2"
+tauri-plugin-single-instance = "=2.5.5"
+tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
