@@ -49,6 +49,7 @@ pub enum ProbeError {
 pub fn probe(path: &Path) -> Result<MediaInfo, ProbeError> {
     match extension_of(path).as_deref() {
         Some("mkv" | "webm") => probe_matroska(path),
+        Some("mp4" | "m4v" | "mov") => probe_mp4(path),
         Some(other) => Err(ProbeError::Unsupported(other.to_owned())),
         None => Err(ProbeError::Unsupported(String::new())),
     }
@@ -89,6 +90,50 @@ fn probe_matroska(path: &Path) -> Result<MediaInfo, ProbeError> {
         frame_rate,
         audio_tracks: count(matroska::Tracktype::Audio),
         subtitle_tracks: count(matroska::Tracktype::Subtitle),
+    })
+}
+
+fn probe_mp4(path: &Path) -> Result<MediaInfo, ProbeError> {
+    use mp4::Metadata as _;
+
+    // As with Matroska, a damaged file must be an error, never a crash.
+    let path = path.to_owned();
+    let parsed = std::panic::catch_unwind(move || -> Result<_, String> {
+        let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        mp4::Mp4Reader::read_header(std::io::BufReader::new(file), size).map_err(|e| e.to_string())
+    })
+    .map_err(|_| ProbeError::Unreadable("the file structure is damaged".to_owned()))?
+    .map_err(ProbeError::Unreadable)?;
+
+    let count = |kind: mp4::TrackType| -> u32 {
+        parsed
+            .tracks()
+            .values()
+            .filter(|t| t.track_type().is_ok_and(|k| k == kind))
+            .count() as u32
+    };
+    let frame_rate = parsed
+        .tracks()
+        .values()
+        .filter(|t| t.track_type().is_ok_and(|k| k == mp4::TrackType::Video))
+        .map(mp4::Mp4Track::frame_rate)
+        .find(|rate| rate.is_finite() && *rate > 0.0)
+        .map(|rate| (rate * 1000.0).round() / 1000.0);
+
+    Ok(MediaInfo {
+        duration_secs: Some(parsed.duration().as_secs_f64().round() as u32)
+            .filter(|secs| *secs > 0),
+        title: parsed
+            .metadata()
+            .title()
+            .map(|t| t.into_owned())
+            .filter(|t| !t.trim().is_empty()),
+        // MP4 chapter lists are not read.
+        chapters: 0,
+        frame_rate,
+        audio_tracks: count(mp4::TrackType::Audio),
+        subtitle_tracks: count(mp4::TrackType::Subtitle),
     })
 }
 
@@ -136,6 +181,27 @@ mod tests {
             probe(&fixture("does-not-exist.mkv")),
             Err(ProbeError::Unreadable(_))
         ));
+    }
+
+    #[test]
+    fn reads_a_complete_mp4() {
+        let info = probe(&fixture("tiny.mp4")).unwrap();
+        assert_eq!(info.duration_secs, Some(4));
+        assert_eq!(info.title.as_deref(), Some("Test Film"));
+        assert_eq!(info.frame_rate, Some(25.0));
+        assert_eq!(info.audio_tracks, 1);
+        assert!(info.is_complete());
+        // The same reader serves the other MP4-family extensions.
+        assert_eq!(extension_of(Path::new("a.M4V")).as_deref(), Some("m4v"));
+    }
+
+    #[test]
+    fn truncated_mp4_is_an_error_not_a_panic() {
+        match probe(&fixture("truncated.mp4")) {
+            Ok(info) => assert!(!info.is_complete(), "{info:?}"),
+            Err(ProbeError::Unreadable(_)) => {}
+            Err(other) => panic!("unexpected: {other:?}"),
+        }
     }
 
     #[test]
