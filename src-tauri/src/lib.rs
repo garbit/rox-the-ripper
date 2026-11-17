@@ -9,16 +9,17 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use rox_core::identify::{Metadata, MetadataError, MovieSummary};
+use rox_core::identify::{Metadata, MetadataError, MovieSummary, SeriesSummary, TvMetadata};
 use rox_core::jobs::{
     AppPaths, Engine, Event, Host, MovieChoice, Notice, NoticeKind, Options, Preflight, Snapshot,
     SystemHost, ignore_dvd_autoplay, preflight,
 };
 use rox_core::legal;
-use rox_core::library::MovieName;
 use rox_core::library::catalogue::{
     self, Catalogue, DetailsCache, fetch_details, missing_details, scan_catalogue,
 };
+use rox_core::library::refile::{self, RefileReport};
+use rox_core::library::{MovieName, SeriesName};
 use rox_core::makemkv::install::{self, InstallStep};
 use rox_core::media::probe;
 use rox_core::organise::{
@@ -436,6 +437,98 @@ async fn search_movies(app: State<'_, App>, query: String) -> CommandResult<Vec<
     tmdb.search_movies(query.trim(), None).await.map_err(text)
 }
 
+#[tauri::command]
+async fn search_series(app: State<'_, App>, query: String) -> CommandResult<Vec<SeriesSummary>> {
+    let tmdb = SystemHost.metadata(&app.engine.settings()).map_err(text)?;
+    tmdb.search_tv(query.trim()).await.map_err(text)
+}
+
+/// File a film already in the library as a different film: its folder and
+/// everything in it take the new film's name.
+#[tauri::command]
+async fn refile_film(
+    app: State<'_, App>,
+    folder: PathBuf,
+    choice: MovieChoice,
+) -> CommandResult<RefileReport> {
+    let settings = app.engine.settings();
+    if !refile::is_inside(&settings.movies_dir, &folder) {
+        return Err("That folder is not in the films library.".into());
+    }
+    let root = settings.movies_dir.clone();
+    let film = choice.clone();
+    let old = folder.clone();
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        let name = MovieName {
+            title: &film.title,
+            year: film.year,
+            tmdb_id: film.tmdb_id,
+        };
+        refile::apply(&refile::plan_film(&root, &old, &name))
+    })
+    .await
+    .map_err(text)?;
+    app.engine.refiled(&report, &[folder], Some(choice), None);
+    Ok(report)
+}
+
+/// File a show already in the library as a different series. Episodes keep
+/// their numbers and take the new series' episode names.
+#[tauri::command]
+async fn refile_show(
+    app: State<'_, App>,
+    folders: Vec<PathBuf>,
+    series_id: u64,
+) -> CommandResult<RefileReport> {
+    let settings = app.engine.settings();
+    if folders.is_empty()
+        || !folders
+            .iter()
+            .all(|f| refile::is_inside(&settings.shows_dir, f))
+    {
+        return Err("Those folders are not in the shows library.".into());
+    }
+    let tmdb = SystemHost.metadata(&settings).map_err(text)?;
+    let series = tmdb.series(series_id).await.map_err(text)?;
+    let mut names: Vec<(u32, u32, String)> = Vec::new();
+    for season in refile::seasons_in(&folders) {
+        // A season TMDB cannot list just goes without names.
+        if let Ok(listing) = tmdb.season(series_id, season).await {
+            names.extend(
+                listing
+                    .episodes
+                    .into_iter()
+                    .filter_map(|e| Some((season, e.number, e.name?))),
+            );
+        }
+    }
+    let root = settings.shows_dir.clone();
+    let (old, show) = (folders.clone(), series.clone());
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        let name = SeriesName {
+            title: &show.name,
+            year: show.year,
+            tmdb_id: show.id,
+        };
+        let lookup = |season: u32, episode: u32| {
+            names
+                .iter()
+                .find(|(s, e, _)| *s == season && *e == episode)
+                .map(|(_, _, name)| name.clone())
+        };
+        refile::apply(&refile::plan_show(&root, &old, &name, &lookup))
+    })
+    .await
+    .map_err(text)?;
+    let note = format!(
+        "{}{}",
+        series.name,
+        series.year.map_or(String::new(), |y| format!(" ({y})"))
+    );
+    app.engine.refiled(&report, &folders, None, Some(note));
+    Ok(report)
+}
+
 /// Where a film would be filed. The window asks so that it shows the path the
 /// library code would really use, not its own guess at the naming rules.
 #[tauri::command]
@@ -791,6 +884,9 @@ pub fn run() {
             discard_job,
             retry_job,
             search_movies,
+            search_series,
+            refile_film,
+            refile_show,
             movie_target,
             organise_preview,
             organise_apply,

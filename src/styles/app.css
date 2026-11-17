@@ -2321,3 +2321,27 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Library: putting a wrongly named film or show right. */
+.libdetail__changer {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.libdetail__changer h3 {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.libdetail__changer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.libdetail__changer .search {
+  display: flex;
+  gap: 8px;
+}

@@ -14,6 +14,8 @@ import type {
   MovieSummary,
   OrganisePlan,
   Preflight,
+  RefileReport,
+  SeriesSummary,
   Settings,
   Snapshot,
   UndoReport,
@@ -73,6 +75,11 @@ export interface Backend {
   discardJob(jobId: string): Promise<void>;
   retryJob(jobId: string): Promise<void>;
   searchMovies(query: string): Promise<MovieSummary[]>;
+  searchSeries(query: string): Promise<SeriesSummary[]>;
+  /** File a film folder already in the library as a different film. */
+  refileFilm(folder: string, choice: MovieChoice): Promise<RefileReport>;
+  /** File a show's folders as a different series (or the same, to add episode names). */
+  refileShow(folders: string[], seriesId: number): Promise<RefileReport>;
   /** Where a film would be filed, as a full path. */
   movieTarget(choice: MovieChoice): Promise<string>;
 
@@ -153,6 +160,9 @@ async function tauriBackend(): Promise<Backend> {
     discardJob: (jobId) => invoke("discard_job", { jobId }),
     retryJob: (jobId) => invoke("retry_job", { jobId }),
     searchMovies: (query) => invoke("search_movies", { query }),
+    searchSeries: (query) => invoke("search_series", { query }),
+    refileFilm: (folder, choice) => invoke("refile_film", { folder, choice }),
+    refileShow: (folders, seriesId) => invoke("refile_show", { folders, seriesId }),
     movieTarget: (choice) => invoke("movie_target", { choice }),
     organisePreview: (dir) => invoke("organise_preview", { dir }),
     organiseApply: () => invoke("organise_apply"),

@@ -422,3 +422,11 @@ export interface CatalogueView {
   /** How many items still have no details. */
   missing: number;
 }
+
+/** What moving a film or show to a different name did. */
+export interface RefileReport {
+  new_folder: string;
+  moved: { from: string; to: string }[];
+  /** Files left where they were, with the reason. */
+  left: [string, string][];
+}

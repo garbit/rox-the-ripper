@@ -1,10 +1,20 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Icon } from "../components/Icon";
+import { FilmPicker } from "../components/FilmPicker";
 import { Banner, Chip, Empty, Page, PathText, Poster, RevealButton, useAction } from "../components/ui";
 import { dayLabel, plural, runtime, size } from "../lib/format";
 import { libraryVersion } from "../lib/libraryVersion";
 import { useApp } from "../lib/store";
-import type { CatalogueView, Details, FilmEntry, ShowEntry, VideoFile } from "../lib/types";
+import type {
+  CatalogueView,
+  Details,
+  FilmEntry,
+  MovieChoice,
+  RefileReport,
+  SeriesSummary,
+  ShowEntry,
+  VideoFile,
+} from "../lib/types";
 
 type Tab = "all" | "films" | "shows";
 type Sort = "title" | "added" | "year";
@@ -212,9 +222,9 @@ export function Library() {
               <Icon name="x" size={14} />
             </button>
             {current.kind === "film" ? (
-              <FilmDetail key={current.key} item={current} film={current.film} />
+              <FilmDetail key={current.key} item={current} film={current.film} onChanged={load} />
             ) : (
-              <ShowDetail key={current.key} item={current} show={current.show} />
+              <ShowDetail key={current.key} item={current} show={current.show} onChanged={load} />
             )}
           </>
         ) : (
@@ -448,7 +458,7 @@ function DetailHead({ item, tmdbUrl }: { item: Item; tmdbUrl: string | null }) {
   );
 }
 
-function FilmDetail({ item, film }: { item: Item; film: FilmEntry }) {
+function FilmDetail({ item, film, onChanged }: { item: Item; film: FilmEntry; onChanged: () => void }) {
   const main = film.files[0];
   const listed = item.details?.runtime_mins;
   return (
@@ -489,6 +499,7 @@ function FilmDetail({ item, film }: { item: Item; film: FilmEntry }) {
         </div>
       ))}
       <RevealButton path={main?.path ?? film.folder} />
+      <ChangeFilm film={film} onChanged={onChanged} />
     </div>
   );
 }
@@ -508,7 +519,7 @@ function absentSeasons(show: ShowEntry, sizes: Map<number, number>): number[] {
   return Array.from({ length: last - first + 1 }, (_, i) => first + i).filter((n) => !held.has(n));
 }
 
-function ShowDetail({ item, show }: { item: Item; show: ShowEntry }) {
+function ShowDetail({ item, show, onChanged }: { item: Item; show: ShowEntry; onChanged: () => void }) {
   const sizes = new Map(item.details?.season_sizes ?? []);
   const absent = absentSeasons(show, sizes);
   const listed = [
@@ -601,6 +612,170 @@ function ShowDetail({ item, show }: { item: Item; show: ShowEntry }) {
       ) : (
         <RevealButton path={show.folder} />
       )}
+      <ChangeSeries show={show} onChanged={onChanged} />
     </div>
+  );
+}
+
+/** What a refile did, in a sentence. */
+function refiled(report: RefileReport): string {
+  const moved = plural(report.moved.length, "file");
+  if (report.left.length === 0) return `Done: ${moved} moved.`;
+  return `${moved} moved; ${plural(report.left.length, "file")} couldn't be, because something is already there under the new name. Nothing was replaced.`;
+}
+
+/**
+ * Put a film filed under the wrong name right: pick the film it really is,
+ * and its folder and every file in it take that film's name.
+ */
+function ChangeFilm({ film, onChanged }: { film: FilmEntry; onChanged: () => void }) {
+  const { backend } = useApp();
+  const action = useAction();
+  const [open, setOpen] = useState(false);
+  const [picked, setPicked] = useState<MovieChoice | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  if (!open) {
+    return (
+      <button type="button" className="btn btn--sm btn--quiet libdetail__change" onClick={() => setOpen(true)}>
+        Wrong film? Change it
+      </button>
+    );
+  }
+  const apply = () =>
+    void action.run(async () => {
+      if (!picked) return;
+      const report = await backend.refileFilm(film.folder, picked);
+      setDone(refiled(report));
+      onChanged();
+    });
+  return (
+    <section className="libdetail__changer">
+      <h3>Which film is it really?</h3>
+      <FilmPicker candidates={[]} initialQuery={film.title} picked={picked} onPick={setPicked} limit={6} />
+      {picked && (
+        <p className="muted">
+          The folder and its {plural(film.files.length + film.extras, "file")} will be renamed to{" "}
+          {picked.title}
+          {picked.year ? ` (${picked.year})` : ""}. Nothing already in the library is replaced.
+        </p>
+      )}
+      <div className="libdetail__changer-actions">
+        <button type="button" className="btn btn--sm btn--primary" disabled={!picked || action.busy} onClick={apply}>
+          {action.busy ? "Renaming…" : "Rename"}
+        </button>
+        <button type="button" className="btn btn--sm btn--quiet" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+      </div>
+      {done && <p className="muted">{done}</p>}
+      {action.error && <p className="review__error">{action.error}</p>}
+    </section>
+  );
+}
+
+/**
+ * Put a show filed under the wrong series right, or give its episode files
+ * their names. Episodes keep their numbers either way.
+ */
+function ChangeSeries({ show, onChanged }: { show: ShowEntry; onChanged: () => void }) {
+  const { backend } = useApp();
+  const action = useAction();
+  const searching = useAction();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState(show.title);
+  const [results, setResults] = useState<SeriesSummary[] | null>(null);
+  const [picked, setPicked] = useState<SeriesSummary | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+
+  const refile = (seriesId: number) =>
+    void action.run(async () => {
+      const report = await backend.refileShow(show.folders, seriesId);
+      setDone(refiled(report));
+      onChanged();
+    });
+  const search = (e: FormEvent) => {
+    e.preventDefault();
+    void searching.run(async () => setResults(await backend.searchSeries(query)));
+  };
+
+  return (
+    <section className="libdetail__changer">
+      <div className="libdetail__changer-actions">
+        {show.tmdb_id != null && (
+          <button
+            type="button"
+            className="btn btn--sm btn--quiet"
+            disabled={action.busy}
+            onClick={() => show.tmdb_id != null && refile(show.tmdb_id)}
+            title="Rename the episode files to include each episode's name from TMDB"
+          >
+            Add episode names
+          </button>
+        )}
+        {!open && (
+          <button type="button" className="btn btn--sm btn--quiet" onClick={() => setOpen(true)}>
+            Wrong series? Change it
+          </button>
+        )}
+      </div>
+      {open && (
+        <>
+          <h3>Which series is it really?</h3>
+          <form className="search" onSubmit={search}>
+            <input
+              className="input"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              aria-label="Search TMDB for a series"
+              spellCheck={false}
+            />
+            <button type="submit" className="btn btn--sm" disabled={searching.busy || !query.trim()}>
+              {searching.busy ? "Searching…" : "Search"}
+            </button>
+          </form>
+          {results && results.length === 0 && <p className="muted">Nothing found. Try another spelling.</p>}
+          {results && results.length > 0 && (
+            <ul className="choices">
+              {results.slice(0, 6).map((series) => (
+                <li key={series.id}>
+                  <label className={`choice${picked?.id === series.id ? " choice--on" : ""}`}>
+                    <input
+                      type="radio"
+                      name={`series-${show.folder}`}
+                      checked={picked?.id === series.id}
+                      onChange={() => setPicked(series)}
+                    />
+                    <span className="choice__name">{series.name}</span>
+                    <span className="choice__facts">{series.year ?? ""}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          )}
+          {picked && (
+            <p className="muted">
+              Every episode keeps its season and episode number and is renamed under {picked.name}
+              {picked.year ? ` (${picked.year})` : ""}, with that series' episode names. Nothing already in
+              the library is replaced.
+            </p>
+          )}
+          <div className="libdetail__changer-actions">
+            <button
+              type="button"
+              className="btn btn--sm btn--primary"
+              disabled={!picked || action.busy}
+              onClick={() => picked && refile(picked.id)}
+            >
+              {action.busy ? "Renaming…" : "Rename"}
+            </button>
+            <button type="button" className="btn btn--sm btn--quiet" onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </div>
+        </>
+      )}
+      {done && <p className="muted">{done}</p>}
+      {action.error && <p className="review__error">{action.error}</p>}
+    </section>
   );
 }

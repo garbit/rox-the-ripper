@@ -754,6 +754,22 @@ export function mockBackend(): Backend {
       const found = Object.values(FILMS).filter((f) => f.title.toLowerCase().includes(q));
       return later(found.length > 0 ? found : Object.values(FILMS).slice(0, 4), 500);
     },
+    searchSeries(query) {
+      const shows = [
+        { id: 7246, name: "Blackadder", year: 1983 },
+        { id: 1668, name: "Friends", year: 1994 },
+        { id: 1972, name: "Black Books", year: 2000 },
+      ].map((s) => ({ ...s, original_name: null, popularity: 1, vote_count: 0, poster_path: null, original_language: "en" }));
+      const q = query.trim().toLowerCase();
+      return later(shows.filter((s) => s.name.toLowerCase().includes(q)), 400);
+    },
+    refileFilm(folder, choice) {
+      const name = `${choice.title}${choice.year ? ` (${choice.year})` : ""} [tmdbid-${choice.tmdb_id}]`;
+      return later({ new_folder: `${settings.movies_dir}/${name}`, moved: [{ from: folder, to: name }], left: [] }, 700);
+    },
+    refileShow(folders) {
+      return later({ new_folder: folders[0] ?? "", moved: [], left: [] }, 700);
+    },
     movieTarget(picked) {
       const name = `${picked.title}${picked.year ? ` (${picked.year})` : ""} [tmdbid-${picked.tmdb_id}]`;
       return later(`${settings.movies_dir}/${name}/${name}.mkv`, 30);

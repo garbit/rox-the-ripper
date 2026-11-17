@@ -4,6 +4,7 @@ pub mod catalogue;
 pub mod journal;
 pub mod mover;
 pub mod naming;
+pub mod refile;
 pub mod shows;
 
 pub use journal::{Journal, JournalEntry, UndoOutcome};

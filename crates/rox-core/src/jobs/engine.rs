@@ -33,6 +33,7 @@ use crate::identify::{
     SeriesDetails, SeriesSummary, Tmdb, TvEvidence, TvMetadata, best_label, identify_movie,
     identify_tv,
 };
+use crate::library::refile::RefileReport;
 use crate::library::{
     MoveError, MoveOutcome, MovieName, SeriesName, already_filed, check_library_root,
     last_filed_episode, mark_library_root, move_into_library,
@@ -853,6 +854,60 @@ impl Engine {
     /// True while any disc is being scanned or ripped.
     pub fn is_busy(&self) -> bool {
         !self.lock().busy.is_empty()
+    }
+
+    /// Keep the job list in step after filed files were moved to another
+    /// film or series (see [`crate::library::refile`]): each job's recorded
+    /// destination follows its files, and takes `choice` and `note`.
+    pub fn refiled(
+        &self,
+        report: &RefileReport,
+        old_folders: &[PathBuf],
+        choice: Option<MovieChoice>,
+        note: Option<String>,
+    ) {
+        let follow = |path: &Path| -> Option<PathBuf> {
+            if let Some(rename) = report.moved.iter().find(|r| r.from == path) {
+                return Some(rename.to.clone());
+            }
+            // A TV job records its season folder.
+            old_folders.iter().find_map(|folder| {
+                let rel = path.strip_prefix(folder).ok()?;
+                Some(report.new_folder.join(rel))
+            })
+        };
+        let changed: Vec<Job> = {
+            let mut shared = self.lock();
+            let mut changed = Vec::new();
+            for job in &mut shared.jobs {
+                let moved = job.target.as_deref().and_then(follow);
+                let Some(target) = moved else {
+                    continue;
+                };
+                job.target = Some(target);
+                for title in &mut job.titles {
+                    if let Some(to) = title.target.as_deref().and_then(follow) {
+                        title.target = Some(to);
+                    }
+                }
+                if choice.is_some() {
+                    job.choice.clone_from(&choice);
+                }
+                if note.is_some() {
+                    job.note.clone_from(&note);
+                }
+                changed.push(job.clone());
+            }
+            changed
+        };
+        if changed.is_empty() {
+            return;
+        }
+        self.persist();
+        for job in changed {
+            self.emit(Event::Job(Box::new(job)));
+        }
+        self.refresh_jellyfin();
     }
 
     /// Throw away a rip that is waiting in staging.
