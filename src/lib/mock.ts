@@ -4,7 +4,8 @@
 //
 // Pick a starting point with `?scene=`:
 //   waiting (default), ripping, scanning, identifying, finished, paused,
-//   nodrive, expired, trouble, setup, empty, legal (the notice not yet accepted)
+//   nodrive, expired, trouble, setup, empty, legal (the notice not yet accepted),
+//   drives (three drives, one ripping)
 
 import type { Backend } from "./backend";
 import type {
@@ -235,7 +236,7 @@ function history(): Job[] {
   ];
 }
 
-const DRIVE = { name: "ASUS SDRW-08U9M-U", state: "empty_open" as const, disc_label: "" };
+const DRIVE = { index: 0, name: "ASUS SDRW-08U9M-U", state: "empty_open" as const, disc_label: "" };
 
 export function mockBackend(): Backend {
   const scene = new URLSearchParams(window.location.search).get("scene") ?? "waiting";
@@ -433,6 +434,20 @@ export function mockBackend(): Backend {
       break;
     case "unsure":
       setTimeout(() => playDisc("ripping", true), 0);
+      break;
+    case "drives":
+      status.drives = [
+        { drive: { ...inDrive, index: 0 }, activity: { kind: "working", job_id: "live-disc" } },
+        {
+          drive: { index: 1, name: "LG WH16NS40", state: "inserted", disc_label: "FISHER_KING" },
+          activity: { kind: "disc_finished", job_id: "h-fisher" },
+        },
+        {
+          drive: { index: 2, name: "Pioneer BDR-XD08", state: "empty_open", disc_label: "" },
+          activity: { kind: "waiting_for_disc", tray_open: true },
+        },
+      ];
+      setTimeout(() => playDisc("ripping"), 0);
       break;
     case "nomakemkv":
       makemkvFound = false;

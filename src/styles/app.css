@@ -2259,3 +2259,50 @@
 .test--err {
   color: var(--err);
 }
+
+/* Rip: every drive at a glance, when there is more than one. */
+.drives {
+  display: grid;
+  gap: 8px;
+}
+
+.drives h3 {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.drives ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.drives__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+
+.drives__text {
+  display: grid;
+  flex: 1;
+  gap: 4px;
+  min-width: 0;
+}
+
+.drives__name {
+  font-weight: 600;
+}
+
+.drives__what {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

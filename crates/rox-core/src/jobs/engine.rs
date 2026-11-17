@@ -5,7 +5,7 @@
 //! moves finished rips into the library, so a slow copy to a network share
 //! never holds up the next disc.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -13,11 +13,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{Notify, broadcast};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::model::{
-    Activity, Blocker, DriveInfo, Event, Job, JobKind, JobState, MovieChoice, Notice, NoticeKind,
-    Progress, ReviewReason, RippedTitle, Snapshot, Stage, Status,
+    Activity, Blocker, DriveInfo, DriveStatus, Event, Job, JobKind, JobState, MovieChoice, Notice,
+    NoticeKind, Progress, ReviewReason, RippedTitle, Snapshot, Stage, Status,
 };
 use super::pipeline::{
     self, FileProbe, FilingPlan, Library, Pipeline, PipelineError, PipelineEvent, SCAN_LOG_FILE,
@@ -180,15 +181,25 @@ struct Shared {
     /// Newest first.
     jobs: Vec<Job>,
     status: Status,
-    /// Cancels the scan or rip in progress.
-    rip_cancel: Option<CancellationToken>,
-    /// Label of a disc that is still in the drive after being dealt with, so
-    /// it is not ripped again.
-    handled: Option<String>,
-    /// Operating-system device of the drive last seen.
+    /// Drives with a disc being scanned or ripped, by MakeMKV's drive
+    /// number: the job, and what cancels it.
+    busy: BTreeMap<u32, (String, CancellationToken)>,
+    /// Per drive, the label of a disc still in it after being dealt with,
+    /// so it is not ripped again.
+    handled: BTreeMap<u32, String>,
+    /// Every drive as last seen, with its device and what it is doing.
+    drives: BTreeMap<u32, DriveSlot>,
+    /// Drives listed at least once this session.
+    seen: BTreeSet<u32>,
+    /// How many drives the last listing found.
+    drive_count: usize,
+}
+
+/// One drive as last seen.
+struct DriveSlot {
     device: Option<String>,
-    /// False until the drive has been listed once this session.
-    seen_drive: bool,
+    info: DriveInfo,
+    activity: Activity,
 }
 
 /// Why a disc's trip through the pipeline ended early.
@@ -336,10 +347,11 @@ impl Engine {
                     settings,
                     jobs,
                     status: Status::default(),
-                    rip_cancel: None,
-                    handled: None,
-                    device: None,
-                    seen_drive: false,
+                    busy: BTreeMap::new(),
+                    handled: BTreeMap::new(),
+                    drives: BTreeMap::new(),
+                    seen: BTreeSet::new(),
+                    drive_count: 0,
                 }),
                 save_lock: Mutex::new(()),
                 events,
@@ -362,9 +374,11 @@ impl Engine {
 
     /// Run until [`Engine::shutdown`] is called.
     pub async fn run<H: Host>(&self, host: H) {
+        // Shared with the task ripping each drive's disc.
+        let host = Arc::new(host);
         tokio::join!(
             async {
-                self.pick_up_rips(&host).await;
+                self.pick_up_rips(&*host).await;
                 self.drive_loop(&host).await;
             },
             self.filing_loop()
@@ -437,30 +451,45 @@ impl Engine {
         self.inner.filing.notify_one();
     }
 
-    /// Stop the scan or rip in progress.
-    pub fn cancel_rip(&self) {
-        if let Some(cancel) = &self.lock().rip_cancel {
-            cancel.cancel();
+    /// Stop the scan or rip of the job `job_id`, or of every disc.
+    pub fn cancel_rip(&self, job_id: Option<&str>) {
+        for (id, cancel) in self.lock().busy.values() {
+            if job_id.is_none_or(|wanted| wanted == id) {
+                cancel.cancel();
+            }
         }
     }
 
-    /// Rip the disc in the drive even though it has been dealt with already.
+    /// Rip the discs in the drives even though they have been dealt with.
     pub fn rip_again(&self) {
-        self.lock().handled = None;
+        self.lock().handled.clear();
         self.inner.wake.notify_one();
     }
 
-    /// Open the tray on request. Refused while a disc is being read.
-    pub async fn open_tray<H: Host>(&self, host: &H) -> Result<(), CommandError> {
-        let device = {
+    /// Open a drive's tray on request: drive number `drive`, or the one the
+    /// status is about. Refused while that drive is reading a disc.
+    pub async fn open_tray<H: Host>(
+        &self,
+        host: &H,
+        drive: Option<u32>,
+    ) -> Result<(), CommandError> {
+        let (index, device) = {
             let shared = self.lock();
-            if shared.rip_cancel.is_some() {
+            let index = drive
+                .or_else(|| shared.status.drive.as_ref().map(|d| d.index))
+                .or_else(|| shared.drives.keys().next().copied());
+            if index.is_some_and(|i| shared.busy.contains_key(&i)) {
                 return Err(CommandError::Busy);
             }
-            shared.device.clone()
+            let device = index
+                .and_then(|i| shared.drives.get(&i))
+                .and_then(|slot| slot.device.clone());
+            (index, device)
         };
         host.eject(device.as_deref()).await?;
-        self.lock().handled = None;
+        if let Some(index) = index {
+            self.lock().handled.remove(&index);
+        }
         self.inner.wake.notify_one();
         Ok(())
     }
@@ -561,7 +590,7 @@ impl Engine {
     /// from MakeMKV's forum). Refused while a disc is being read, because
     /// MakeMKV's settings file is in use then.
     pub async fn register_makemkv(&self, key: &str) -> Result<(), CommandError> {
-        if self.lock().rip_cancel.is_some() {
+        if self.is_busy() {
             return Err(CommandError::Busy);
         }
         let settings = self.settings();
@@ -576,9 +605,9 @@ impl Engine {
         Ok(())
     }
 
-    /// True while a disc is being scanned or ripped.
+    /// True while any disc is being scanned or ripped.
     pub fn is_busy(&self) -> bool {
-        self.lock().rip_cancel.is_some()
+        !self.lock().busy.is_empty()
     }
 
     /// Throw away a rip that is waiting in staging.
@@ -674,6 +703,68 @@ impl Engine {
         let _ = self.inner.events.send(event);
     }
 
+    /// Record what drive `index` is doing, and bring the status up to date.
+    fn set_drive(&self, device: Option<String>, info: DriveInfo, activity: Activity) {
+        {
+            let mut shared = self.lock();
+            match shared.drives.get_mut(&info.index) {
+                Some(slot) => {
+                    if device.is_some() {
+                        slot.device = device;
+                    }
+                    slot.info = info;
+                    slot.activity = activity;
+                }
+                None => {
+                    shared.drives.insert(
+                        info.index,
+                        DriveSlot {
+                            device,
+                            info,
+                            activity,
+                        },
+                    );
+                }
+            }
+        }
+        self.show_drives();
+    }
+
+    /// Show every drive, the busiest as the status's own.
+    fn show_drives(&self) {
+        let drives: Vec<DriveStatus> = self
+            .lock()
+            .drives
+            .values()
+            .map(|slot| DriveStatus {
+                drive: slot.info.clone(),
+                activity: slot.activity.clone(),
+            })
+            .collect();
+        let main = drives
+            .iter()
+            .min_by_key(|d| (busyness(&d.activity), d.drive.index))
+            .cloned();
+        self.set_status(|status| {
+            if let Some(main) = main {
+                status.activity = main.activity;
+                status.drive = Some(main.drive);
+            }
+            // One drive needs no list beside it.
+            status.drives = if drives.len() > 1 { drives } else { Vec::new() };
+        });
+    }
+
+    /// Something stops every drive, or there are none: show that instead.
+    fn clear_drives(&self, activity: Activity) {
+        self.lock().drives.clear();
+        self.set_status(|status| {
+            status.activity = activity;
+            status.drive = None;
+            status.drives = Vec::new();
+        });
+    }
+
     fn set_status(&self, change: impl FnOnce(&mut Status)) {
         let status = {
             let mut shared = self.lock();
@@ -751,28 +842,38 @@ impl Engine {
             .with_settings_file(self.inner.options.makemkv_settings_file.clone()))
     }
 
-    async fn drive_loop<H: Host>(&self, host: &H) {
+    async fn drive_loop<H: Host>(&self, host: &Arc<H>) {
         let shutdown = &self.inner.shutdown;
         let options = &self.inner.options;
+        // One task per disc being read, so other drives are watched meanwhile.
+        let mut discs = JoinSet::new();
         loop {
+            while discs.try_join_next().is_some() {}
             if shutdown.is_cancelled() {
-                return;
+                break;
             }
             let settings = self.settings();
             let makemkv = match self.gate(&settings) {
                 Ok(makemkv) => makemkv,
                 Err(activity) => {
-                    self.set_status(|status| {
-                        status.activity = activity;
-                        status.drive = None;
-                    });
+                    // A disc already being read carries on, and says so.
+                    if !self.is_busy() {
+                        self.clear_drives(activity);
+                    }
                     self.idle(options.blocked_interval).await;
                     continue;
                 }
             };
+            // With a single drive, nothing else needs watching while it reads
+            // a disc, and MakeMKV is left alone with the drive.
+            let only_drive = self.lock().drive_count <= 1;
+            if self.is_busy() && only_drive {
+                self.idle(options.poll_interval).await;
+                continue;
+            }
 
             let drives = tokio::select! {
-                () = shutdown.cancelled() => return,
+                () = shutdown.cancelled() => break,
                 drives = makemkv.list_drives() => drives,
             };
             if self.lock().status.paused {
@@ -781,7 +882,8 @@ impl Engine {
             }
             match drives {
                 Ok(drives) => {
-                    self.on_drives(host, &makemkv, &settings, &drives).await;
+                    self.on_drives(host, &makemkv, &settings, &drives, &mut discs)
+                        .await;
                     self.idle(options.poll_interval).await;
                 }
                 Err(error) => {
@@ -799,82 +901,130 @@ impl Engine {
                             message: other.to_string(),
                         },
                     };
-                    self.set_status(|status| {
-                        status.activity = activity;
-                        status.drive = None;
-                    });
+                    if !self.is_busy() {
+                        self.clear_drives(activity);
+                    }
                     self.idle(options.blocked_interval).await;
                 }
             }
         }
+        // Discs in progress end themselves on shutdown; let them record it.
+        while discs.join_next().await.is_some() {}
     }
 
     async fn on_drives<H: Host>(
         &self,
-        host: &H,
+        host: &Arc<H>,
         makemkv: &MakeMkv,
         settings: &Settings,
         drives: &[Drive],
+        discs: &mut JoinSet<()>,
     ) {
-        let first_look = {
+        {
             let mut shared = self.lock();
-            !std::mem::replace(&mut shared.seen_drive, true)
-        };
-        let Some(drive) = pick_drive(drives) else {
-            {
-                let mut shared = self.lock();
-                shared.handled = None;
-                shared.device = None;
-            }
-            self.set_status(|status| {
-                status.activity = Activity::NoDrive;
-                status.drive = None;
-            });
+            shared.drive_count = drives.len();
+            // Forget drives that have gone, unless one is still reading.
+            let listed: BTreeSet<u32> = drives.iter().map(|d| d.index).collect();
+            let busy: BTreeSet<u32> = shared.busy.keys().copied().collect();
+            shared
+                .drives
+                .retain(|index, _| listed.contains(index) || busy.contains(index));
+            shared.handled.retain(|index, _| listed.contains(index));
+        }
+        if drives.is_empty() && !self.is_busy() {
+            self.clear_drives(Activity::NoDrive);
             return;
-        };
-        let info = DriveInfo {
-            name: drive.drive_name.clone(),
-            state: drive.state,
-            disc_label: drive.disc_name.clone(),
-        };
-        if drive.device.is_some() {
-            self.lock().device.clone_from(&drive.device);
         }
 
-        let activity = match drive.state {
-            DriveState::Inserted => {
-                let handled = self.lock().handled.clone();
-                if handled.as_deref() != Some(drive.disc_name.as_str()) {
-                    self.process_disc(host, makemkv, settings, drive, info)
-                        .await;
-                    return;
-                }
-                // Keep pointing at the job that was just finished, if any.
-                match self.lock().status.activity.clone() {
-                    current @ Activity::DiscFinished { .. } => current,
-                    _ => Activity::DiscFinished { job_id: None },
-                }
+        for drive in drives {
+            // A drive reading a disc reports for itself.
+            if self.lock().busy.contains_key(&drive.index) {
+                continue;
             }
-            DriveState::Loading => Activity::DiscLoading,
-            DriveState::EmptyOpen => Activity::WaitingForDisc { tray_open: true },
-            DriveState::EmptyClosed => {
-                // On launch with an empty drive, open the tray as an invitation.
-                // Only then: a tray shut empty later was shut on purpose.
-                let invite = first_look && settings.open_tray_when_idle;
-                let tray_open = invite && host.eject(drive.device.as_deref()).await.is_ok();
-                Activity::WaitingForDisc { tray_open }
+            let first_look = self.lock().seen.insert(drive.index);
+            let info = DriveInfo {
+                index: drive.index,
+                name: drive.drive_name.clone(),
+                state: drive.state,
+                disc_label: drive.disc_name.clone(),
+            };
+            let activity = match drive.state {
+                DriveState::Inserted => {
+                    let handled = self.lock().handled.get(&drive.index).cloned();
+                    if handled.as_deref() != Some(drive.disc_name.as_str()) {
+                        let (id, cancel) = self.start_disc(settings, drive, info);
+                        let (engine, host) = (self.clone(), Arc::clone(host));
+                        let (makemkv, settings, drive) =
+                            (makemkv.clone(), settings.clone(), drive.clone());
+                        discs.spawn(async move {
+                            engine
+                                .process_disc(&*host, &makemkv, &settings, &drive, &id, &cancel)
+                                .await;
+                        });
+                        continue;
+                    }
+                    // Keep pointing at the job that was just finished, if any.
+                    let current = self
+                        .lock()
+                        .drives
+                        .get(&drive.index)
+                        .map(|slot| slot.activity.clone());
+                    match current {
+                        Some(current @ Activity::DiscFinished { .. }) => current,
+                        _ => Activity::DiscFinished { job_id: None },
+                    }
+                }
+                DriveState::Loading => Activity::DiscLoading,
+                DriveState::EmptyOpen => Activity::WaitingForDisc { tray_open: true },
+                DriveState::EmptyClosed => {
+                    // On launch with an empty drive, open the tray as an
+                    // invitation. Only then: a tray shut empty later was shut
+                    // on purpose.
+                    let invite = first_look && settings.open_tray_when_idle;
+                    let tray_open = invite && host.eject(drive.device.as_deref()).await.is_ok();
+                    Activity::WaitingForDisc { tray_open }
+                }
+                DriveState::NoDrive | DriveState::Unknown => Activity::Trouble {
+                    message: "The drive reported a state that is not understood.".to_owned(),
+                },
+            };
+            if drive.state != DriveState::Inserted {
+                self.lock().handled.remove(&drive.index);
             }
-            DriveState::NoDrive | DriveState::Unknown => Activity::Trouble {
-                message: "The drive reported a state that is not understood.".to_owned(),
-            },
-        };
-        if drive.state != DriveState::Inserted {
-            self.lock().handled = None;
+            self.set_drive(drive.device.clone(), info, activity);
         }
-        self.set_status(|status| {
-            status.activity = activity;
-            status.drive = Some(info);
-        });
+    }
+
+    /// Make the job for the disc in `drive` and mark the drive as busy with
+    /// it, before its task starts, so the next look at the drives leaves it be.
+    fn start_disc(
+        &self,
+        settings: &Settings,
+        drive: &Drive,
+        info: DriveInfo,
+    ) -> (String, CancellationToken) {
+        let now = unix_now();
+        let cancel = self.inner.shutdown.child_token();
+        let job = {
+            let mut shared = self.lock();
+            let id = new_job_id(&shared.jobs, &drive.disc_name, now);
+            let staging = settings.staging_dir.join(&id);
+            let mut job = Job::new(id.clone(), drive.disc_name.clone(), staging, now);
+            job.drive = Some(drive.index);
+            job.device.clone_from(&drive.device);
+            shared.jobs.insert(0, job.clone());
+            shared.busy.insert(drive.index, (id, cancel.clone()));
+            job
+        };
+        let id = job.id.clone();
+        self.persist();
+        self.emit(Event::Job(Box::new(job)));
+        self.set_drive(
+            drive.device.clone(),
+            info,
+            Activity::Working { job_id: id.clone() },
+        );
+        (id, cancel)
     }
 
     /// Take one disc through the whole pipeline. Returns once the disc has
@@ -885,36 +1035,19 @@ impl Engine {
         makemkv: &MakeMkv,
         settings: &Settings,
         drive: &Drive,
-        info: DriveInfo,
+        id: &str,
+        cancel: &CancellationToken,
     ) {
-        let now = unix_now();
-        let cancel = self.inner.shutdown.child_token();
-        let job = {
-            let mut shared = self.lock();
-            let id = new_job_id(&shared.jobs, &drive.disc_name, now);
-            let staging = settings.staging_dir.join(&id);
-            let job = Job::new(id, drive.disc_name.clone(), staging, now);
-            shared.jobs.insert(0, job.clone());
-            shared.rip_cancel = Some(cancel.clone());
-            job
-        };
-        let id = job.id.clone();
-        self.persist();
-        self.emit(Event::Job(Box::new(job)));
-        self.set_status(|status| {
-            status.activity = Activity::Working { job_id: id.clone() };
-            status.drive = Some(info.clone());
-        });
-
+        let id = id.to_owned();
         let result = self
-            .rip_disc(host, makemkv, settings, drive, &id, &cancel)
+            .rip_disc(host, makemkv, settings, drive, &id, cancel)
             .await;
-        self.lock().rip_cancel = None;
 
         if self.inner.shutdown.is_cancelled() {
             // The app is closing. Leave the tray alone; the disc is ripped
             // afresh next time.
             self.end_without_files(&id, JobState::Interrupted, None);
+            self.lock().busy.remove(&drive.index);
             return;
         }
 
@@ -971,24 +1104,42 @@ impl Engine {
         }
 
         let ejected = settings.auto_eject && self.eject(host, drive.device.as_deref()).await;
-        self.lock().handled = (!ejected).then(|| drive.disc_name.clone());
-        self.set_status(|status| {
-            if ejected {
-                status.activity = Activity::WaitingForDisc { tray_open: true };
-                status.drive = Some(DriveInfo {
-                    state: DriveState::EmptyOpen,
-                    disc_label: String::new(),
-                    ..info
-                });
+        let info = DriveInfo {
+            index: drive.index,
+            name: drive.drive_name.clone(),
+            state: if ejected {
+                DriveState::EmptyOpen
             } else {
-                status.activity = Activity::DiscFinished {
-                    job_id: Some(id.clone()),
-                };
+                drive.state
+            },
+            disc_label: if ejected {
+                String::new()
+            } else {
+                drive.disc_name.clone()
+            },
+        };
+        let activity = if ejected {
+            Activity::WaitingForDisc { tray_open: true }
+        } else {
+            Activity::DiscFinished {
+                job_id: Some(id.clone()),
             }
-        });
+        };
+        {
+            let mut shared = self.lock();
+            shared.busy.remove(&drive.index);
+            if ejected {
+                shared.handled.remove(&drive.index);
+            } else {
+                shared.handled.insert(drive.index, drive.disc_name.clone());
+            }
+        }
+        self.set_drive(drive.device.clone(), info, activity);
         if let Some(notice) = notice {
             self.notify(notice);
         }
+        // Look at the drives again now rather than at the next poll.
+        self.inner.wake.notify_one();
     }
 
     /// Scan, identify, rip and verify, using the same per-disc pipeline as
@@ -1292,8 +1443,13 @@ impl Engine {
         }
 
         // The disc is done with, as after any rip.
-        let ejected = self.settings().auto_eject && self.eject(host, None).await;
-        self.lock().handled = (!ejected).then(|| job.label.clone());
+        let ejected = self.settings().auto_eject && self.eject(host, job.device.as_deref()).await;
+        if !ejected {
+            // Jobs from before drives were told apart were all from the first.
+            self.lock()
+                .handled
+                .insert(job.drive.unwrap_or(0), job.label.clone());
+        }
         self.set_status(|status| {
             status.activity = if ejected {
                 Activity::WaitingForDisc { tray_open: true }
@@ -1837,13 +1993,17 @@ fn eta(elapsed: Duration, fraction: f32) -> Option<u32> {
     Some((total - elapsed.as_secs_f32()).max(0.0).round() as u32)
 }
 
-/// The drive to watch: one with a disc if there is one, else the first.
-fn pick_drive(drives: &[Drive]) -> Option<&Drive> {
-    drives
-        .iter()
-        .find(|d| d.state == DriveState::Inserted)
-        .or_else(|| drives.iter().find(|d| d.state == DriveState::Loading))
-        .or_else(|| drives.first())
+/// How much a drive's activity matters to someone glancing at the app:
+/// lower first. The status shows the drive that matters most.
+fn busyness(activity: &Activity) -> u8 {
+    match activity {
+        Activity::Working { .. } => 0,
+        Activity::DiscLoading => 1,
+        Activity::DiscFinished { .. } => 2,
+        Activity::Trouble { .. } => 3,
+        Activity::WaitingForDisc { .. } => 4,
+        _ => 5,
+    }
 }
 
 fn find_job<'a>(jobs: &'a mut [Job], id: &str) -> Result<&'a mut Job, CommandError> {
@@ -2243,6 +2403,10 @@ if [ "$mode" = "info" ]; then
     *) cat "$dir/scan.txt" ;;
   esac
 else
+  if [ -f "$dir/rip-delay" ]; then
+    echo 'MSG:1005,0,1,"MakeMKV started","%1 started","MakeMKV"'
+    sleep "$(cat "$dir/rip-delay")"
+  fi
   cp "$dir/film.mkv" "$last/The Fisher King-A5_t00.mkv"
   cat "$dir/rip.txt"
 fi
@@ -2316,6 +2480,18 @@ fi
                 leftover: bool,
                 before: impl FnOnce(&Path, &Path) -> Vec<Job>,
             ) -> Self {
+                Self::start_in(films, mark_library, leftover, before, |_| {})
+            }
+
+            /// As `start_with`, with `tools` run on the fake MakeMKV's
+            /// folder once its files are in place, to change what it says.
+            fn start_in(
+                films: &[(u64, &'static str, u32, Option<u32>)],
+                mark_library: bool,
+                leftover: bool,
+                before: impl FnOnce(&Path, &Path) -> Vec<Job>,
+                tools_setup: impl FnOnce(&Path),
+            ) -> Self {
                 let dir = TempDir::new().unwrap();
                 let tools = dir.path().join("tools");
                 let movies = dir.path().join("Movies");
@@ -2335,6 +2511,7 @@ fi
                 fs::write(tools.join("rip.txt"), RIP).unwrap();
                 // The scan fixture's feature runs 2:11:49.
                 fs::write(tools.join("film.mkv"), mkv_claiming(7909)).unwrap();
+                tools_setup(&tools);
 
                 let paths = AppPaths::in_dir(&dir.path().join("config"));
                 if !earlier.is_empty() {
@@ -2456,6 +2633,66 @@ fi
                 store::load(&bench.engine.paths().jobs).unwrap(),
                 snapshot.jobs
             );
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn discs_in_two_drives_are_ripped_side_by_side() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    let second = "DRV:1,2,999,1,\"Second Drive\",\"DVD_VIDEO\",\"/dev/rdisk6\"";
+                    let drives = DRIVES_INSERTED.replace("DRV:1,256,999,0,\"\",\"\",\"\"", second);
+                    fs::write(tools.join("drives.txt"), drives).unwrap();
+                    fs::write(tools.join("rip-delay"), "1").unwrap();
+                },
+            );
+
+            // Both drives are busy at once, each with its own job.
+            let both = async {
+                loop {
+                    let status = bench.engine.snapshot().status;
+                    let working = status
+                        .drives
+                        .iter()
+                        .filter(|d| matches!(d.activity, Activity::Working { .. }))
+                        .count();
+                    if working == 2 {
+                        return status;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            let status = tokio::time::timeout(Duration::from_secs(20), both)
+                .await
+                .expect("both drives work at once");
+            let indexes: Vec<u32> = status.drives.iter().map(|d| d.drive.index).collect();
+            assert_eq!(indexes, [0, 1]);
+            assert!(matches!(status.activity, Activity::Working { .. }));
+
+            // Both finish. The second copy of the same film is spotted as
+            // identical to the first and not kept twice.
+            let done = async {
+                loop {
+                    let jobs = bench.engine.snapshot().jobs;
+                    if jobs.len() == 2 && jobs.iter().all(|j| j.state.is_finished()) {
+                        return jobs;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            let jobs = tokio::time::timeout(Duration::from_secs(20), done)
+                .await
+                .unwrap_or_else(|_| panic!("jobs: {:#?}", bench.engine.snapshot().jobs));
+            let mut drives: Vec<Option<u32>> = jobs.iter().map(|j| j.drive).collect();
+            drives.sort_unstable();
+            assert_eq!(drives, [Some(0), Some(1)]);
+            assert!(jobs.iter().all(|j| j.state == JobState::Done), "{jobs:#?}");
+            assert!(bench.movies.join(FILED_AS).is_file());
+            assert_eq!(bench.ejects.load(Ordering::SeqCst), 2, "each tray opens");
             bench.engine.shutdown();
         }
 

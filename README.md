@@ -123,6 +123,14 @@ When a disc goes to review, Rox keeps MakeMKV's description of it. Once you
 know what it is, the Review screen offers to add it to TheDiscDB, which needs
 a free account there.
 
+### Several drives
+
+With more than one drive, the app rips a disc in each at the same time, and
+the Rip screen lists every drive with its own progress, Stop and Open tray.
+Each drive's tray opens when its disc is done. With a single drive nothing
+changes: Rox leaves MakeMKV alone with the drive while it reads a disc.
+Several drives have so far been tested only against a simulated MakeMKV.
+
 ### Jellyfin and notifications
 
 Settings → **Telling other apps** has two optional addresses, also usable by

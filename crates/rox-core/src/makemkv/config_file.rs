@@ -7,6 +7,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 /// Key holding the track selection rule.
 pub const SELECTION_KEY: &str = "app_DefaultSelectionString";
@@ -84,38 +85,81 @@ fn unescape(value: &str) -> String {
     out
 }
 
-/// A selection rule put in place for the duration of one rip. Dropping it
-/// restores whatever was there before, including "nothing".
+/// What a settings file held before the first of the overrides now in place
+/// on it, so the last one to end can put it back.
+struct Original {
+    path: PathBuf,
+    previous: Option<String>,
+    file_existed: bool,
+    /// Overrides still in place.
+    holders: usize,
+}
+
+/// Shared by every rip in this program: with several drives, rips overlap,
+/// and each must not "restore" a rule another put in place.
+static ORIGINALS: Mutex<Vec<Original>> = Mutex::new(Vec::new());
+
+fn originals() -> std::sync::MutexGuard<'static, Vec<Original>> {
+    ORIGINALS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A selection rule put in place for the duration of one rip. When the last
+/// override on the file ends, whatever was there before the first one is
+/// restored, including "nothing".
+///
+/// MakeMKV reads the rule as it starts, so two rips starting at the same
+/// moment would both get the later rule; the caller lets one `makemkvcon`
+/// start at a time.
 pub struct SelectionOverride {
     path: PathBuf,
-    /// The rule that was there before, if any.
-    previous: Option<String>,
-    /// Whether the settings file existed before the override.
-    file_existed: bool,
 }
 
 impl SelectionOverride {
     pub fn apply(path: &Path, rule: &str) -> io::Result<Self> {
-        let file_existed = path.exists();
-        let previous = get(path, SELECTION_KEY)?;
-        set(path, SELECTION_KEY, Some(rule))?;
+        let mut originals = originals();
+        if let Some(held) = originals.iter_mut().find(|o| o.path == path) {
+            held.holders += 1;
+        } else {
+            originals.push(Original {
+                path: path.to_owned(),
+                previous: get(path, SELECTION_KEY)?,
+                file_existed: path.exists(),
+                holders: 1,
+            });
+        }
+        if let Err(error) = set(path, SELECTION_KEY, Some(rule)) {
+            release(&mut originals, path);
+            return Err(error);
+        }
         Ok(Self {
             path: path.to_owned(),
-            previous,
-            file_existed,
         })
+    }
+}
+
+/// One override on `path` has ended; restore the file once none are left.
+fn release(originals: &mut Vec<Original>, path: &Path) {
+    let Some(at) = originals.iter().position(|o| o.path == path) else {
+        return;
+    };
+    let held = &mut originals[at];
+    held.holders = held.holders.saturating_sub(1);
+    if held.holders > 0 {
+        return;
+    }
+    let held = originals.remove(at);
+    // Nothing useful can be done with a failure here; the next rip sets the
+    // rule again anyway.
+    if held.file_existed {
+        let _ = set(&held.path, SELECTION_KEY, held.previous.as_deref());
+    } else {
+        let _ = fs::remove_file(&held.path);
     }
 }
 
 impl Drop for SelectionOverride {
     fn drop(&mut self) {
-        // Nothing useful can be done with a failure here; the next rip sets
-        // the rule again anyway.
-        if self.file_existed {
-            let _ = set(&self.path, SELECTION_KEY, self.previous.as_deref());
-        } else {
-            let _ = fs::remove_file(&self.path);
-        }
+        release(&mut originals(), &self.path);
     }
 }
 
@@ -223,5 +267,25 @@ mod tests {
             assert!(path.exists());
         }
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn overlapping_overrides_restore_the_original_once_both_end() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("settings.conf");
+        fs::write(&path, "app_DefaultSelectionString = \"+sel:all\"\n").unwrap();
+        let first = SelectionOverride::apply(&path, RULE).unwrap();
+        let second = SelectionOverride::apply(&path, "-sel:all,+sel:video").unwrap();
+        // The first rip ends while the second is still going: its rule stays.
+        drop(first);
+        assert_eq!(
+            get(&path, SELECTION_KEY).unwrap().as_deref(),
+            Some("-sel:all,+sel:video")
+        );
+        drop(second);
+        assert_eq!(
+            get(&path, SELECTION_KEY).unwrap().as_deref(),
+            Some("+sel:all")
+        );
     }
 }

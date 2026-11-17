@@ -129,6 +129,9 @@ pub struct RipSummary {
     pub files: Vec<PathBuf>,
 }
 
+/// Taken while a rip's `makemkvcon` starts up (see [`MakeMkv::rip`]).
+static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Handle on a `makemkvcon` executable.
 #[derive(Debug, Clone)]
 pub struct MakeMkv {
@@ -239,6 +242,10 @@ impl MakeMkv {
     ) -> Result<RipSummary, Error> {
         tokio::fs::create_dir_all(out_dir).await?;
 
+        // One rip starts at a time, so each `makemkvcon` reads its own track
+        // rule: released once it prints anything, by which time it has read
+        // its settings.
+        let mut starting = Some(STARTING.lock().await);
         // Held until the rip ends, then MakeMKV's previous setting is restored.
         let track_override = match (selection_rule, &self.settings_file) {
             (Some(rule), Some(path)) => Some(SelectionOverride::apply(path, rule)?),
@@ -260,6 +267,7 @@ impl MakeMkv {
 
         let mut log = MessageLog::default();
         self.run(args, RIP_STALL, cancel, |line, _| {
+            starting.take();
             log.push(&line);
             forward(line, &mut on_event);
         })

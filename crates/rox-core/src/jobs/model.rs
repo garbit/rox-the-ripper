@@ -139,6 +139,12 @@ pub struct Job {
     /// it can be added to TheDiscDB.
     #[serde(default)]
     pub scan_log: Option<PathBuf>,
+    /// MakeMKV's number for the drive the disc was in, and the drive's
+    /// operating-system device, so the right tray opens afterwards.
+    #[serde(default)]
+    pub drive: Option<u32>,
+    #[serde(default)]
+    pub device: Option<String>,
 }
 
 impl Job {
@@ -163,6 +169,8 @@ impl Job {
             chosen_during_rip: false,
             discdb: None,
             scan_log: None,
+            drive: None,
+            device: None,
         }
     }
 
@@ -239,6 +247,9 @@ pub enum Activity {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DriveInfo {
+    /// MakeMKV's number for the drive.
+    #[serde(default)]
+    pub index: u32,
     pub name: String,
     pub state: DriveState,
     pub disc_label: String,
@@ -293,9 +304,22 @@ pub struct Progress {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Status {
+    /// What the busiest drive is doing, or what stops every drive.
     pub activity: Activity,
     pub paused: bool,
+    /// The drive `activity` is about.
     pub drive: Option<DriveInfo>,
+    /// Every drive and what it is doing, when there is more than one to
+    /// tell apart. Empty while something stops them all.
+    #[serde(default)]
+    pub drives: Vec<DriveStatus>,
+}
+
+/// One drive and what it is doing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriveStatus {
+    pub drive: DriveInfo,
+    pub activity: Activity,
 }
 
 impl Default for Status {
@@ -304,6 +328,7 @@ impl Default for Status {
             activity: Activity::Starting,
             paused: false,
             drive: None,
+            drives: Vec::new(),
         }
     }
 }

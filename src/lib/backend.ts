@@ -57,8 +57,10 @@ export interface Backend {
   registerMakemkv(key: string): Promise<void>;
 
   setPaused(paused: boolean): Promise<void>;
-  cancelRip(): Promise<void>;
-  openTray(): Promise<void>;
+  /** Stop the rip of one job, or every rip. */
+  cancelRip(jobId?: string): Promise<void>;
+  /** Open a drive's tray, by MakeMKV's number; by default the one the status is about. */
+  openTray(drive?: number): Promise<void>;
   ripAgain(): Promise<void>;
   checkAgain(): Promise<void>;
 
@@ -138,8 +140,8 @@ async function tauriBackend(): Promise<Backend> {
     },
     registerMakemkv: (key) => invoke("register_makemkv", { key }),
     setPaused: (paused) => invoke("set_paused", { paused }),
-    cancelRip: () => invoke("cancel_rip"),
-    openTray: () => invoke("open_tray"),
+    cancelRip: (jobId) => invoke("cancel_rip", { jobId: jobId ?? null }),
+    openTray: (drive) => invoke("open_tray", { drive: drive ?? null }),
     ripAgain: () => invoke("rip_again"),
     checkAgain: () => invoke("check_again"),
     resolveReview: (jobId, titleId, choice) =>

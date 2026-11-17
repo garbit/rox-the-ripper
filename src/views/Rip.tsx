@@ -8,7 +8,7 @@ import { Banner, Chip, ConfirmButton, Page, Poster, ProgressBar, useAction } fro
 import { blockerCopy } from "../lib/copy";
 import { clockTime, dayLabel, jobName, percent, plural, sizeOf, speed, timeLeftShort, timeOfDay } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
-import type { Job, MovieChoice, Progress } from "../lib/types";
+import type { Activity, Job, MovieChoice, Progress } from "../lib/types";
 
 /** Everything the big panel at the top shows for one moment in time. */
 interface Scene {
@@ -163,7 +163,7 @@ export function Rip() {
             icon="stop"
             outlined
             confirmLabel="Stop and delete this rip"
-            onConfirm={run(() => backend.cancelRip())}
+            onConfirm={run(() => backend.cancelRip(current?.id))}
           />
         ));
     }
@@ -223,6 +223,8 @@ export function Rip() {
         )}
         {current && <RipSteps job={current} progress={progress[current.id]} />}
       </section>
+
+      {(status.drives?.length ?? 0) > 1 && <Drives />}
 
       {current && canNameNow(current) && <NameWhileRipping job={current} />}
 
@@ -475,4 +477,78 @@ function RecentDiscs({ jobs, queue, compact }: { jobs: Job[]; queue: number; com
 function dayOrTime(unix: number): string {
   const day = dayLabel(unix);
   return day === "Today" ? timeOfDay(unix) : day;
+}
+
+/** What a drive is doing, in a few words. */
+function driveSummary(activity: Activity, jobs: Job[], progress: Record<string, Progress>): string {
+  switch (activity.kind) {
+    case "working": {
+      const job = jobs.find((j) => j.id === activity.job_id);
+      if (!job) return "Working on a disc";
+      const fraction = progress[job.id]?.fraction;
+      const step = job.state === "scanning" ? "Reading" : job.state === "identifying" ? "Looking up" : "Ripping";
+      return `${step} ${jobName(job)}${fraction != null ? ` · ${percent(fraction)}` : ""}`;
+    }
+    case "disc_finished": {
+      const job = jobs.find((j) => j.id === activity.job_id);
+      return job ? `${jobName(job)} is done; take it out` : "Done; take the disc out";
+    }
+    case "disc_loading":
+      return "Disc going in";
+    case "waiting_for_disc":
+      return activity.tray_open ? "Ready for a disc" : "Empty, tray shut";
+    case "trouble":
+      return activity.message;
+    default:
+      return "";
+  }
+}
+
+/** Every drive at a glance, when there is more than one. */
+function Drives() {
+  const { state, backend } = useApp();
+  const action = useAction();
+  const { status, jobs, progress } = state;
+  return (
+    <section className="drives" aria-label="Drives">
+      <h3>Drives</h3>
+      <ul>
+        {(status.drives ?? []).map(({ drive, activity }) => {
+          const job = activity.kind === "working" ? jobs.find((j) => j.id === activity.job_id) : undefined;
+          const fraction = job ? (progress[job.id]?.fraction ?? null) : undefined;
+          return (
+            <li key={drive.index} className="drives__row">
+              <Icon name="disc" size={16} />
+              <div className="drives__text">
+                <span className="drives__name">{drive.name || `Drive ${drive.index + 1}`}</span>
+                <span className="drives__what">{driveSummary(activity, jobs, progress)}</span>
+                {fraction !== undefined && <ProgressBar fraction={fraction} />}
+              </div>
+              {job ? (
+                <ConfirmButton
+                  label="Stop"
+                  icon="stop"
+                  confirmLabel="Stop and delete this rip"
+                  onConfirm={() => void action.run(() => backend.cancelRip(job.id))}
+                />
+              ) : (
+                (activity.kind === "disc_finished" || (activity.kind === "waiting_for_disc" && !activity.tray_open)) && (
+                  <button
+                    type="button"
+                    className="btn btn--sm btn--quiet"
+                    disabled={action.busy}
+                    onClick={() => void action.run(() => backend.openTray(drive.index))}
+                  >
+                    <Icon name="eject" size={14} />
+                    Open tray
+                  </button>
+                )
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {action.error && <p className="stage__error">{action.error}</p>}
+    </section>
+  );
 }

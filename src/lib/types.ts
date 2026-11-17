@@ -102,6 +102,8 @@ export interface Job {
   discdb?: DiscDbFinding | null;
   /** MakeMKV's description of the disc, kept for adding it to TheDiscDB. */
   scan_log?: string | null;
+  /** MakeMKV's number for the drive the disc was in. */
+  drive?: number | null;
 }
 
 /** Why a TheDiscDB record was found but not used. */
@@ -144,15 +146,26 @@ export type Activity =
   | { kind: "trouble"; message: string };
 
 export interface DriveInfo {
+  /** MakeMKV's number for the drive. */
+  index: number;
   name: string;
   state: "empty_closed" | "empty_open" | "inserted" | "loading" | "no_drive" | "unknown";
   disc_label: string;
 }
 
 export interface Status {
+  /** What the busiest drive is doing, or what stops every drive. */
   activity: Activity;
   paused: boolean;
+  /** The drive `activity` is about. */
   drive: DriveInfo | null;
+  /** Every drive, when there is more than one. */
+  drives?: DriveStatus[];
+}
+
+export interface DriveStatus {
+  drive: DriveInfo;
+  activity: Activity;
 }
 
 export type Stage = "scan" | "rip" | "move";

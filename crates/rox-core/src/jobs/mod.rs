@@ -13,7 +13,7 @@ pub mod store;
 pub use engine::{AppPaths, CommandError, Engine, Host, Options, SystemHost};
 pub use from_discdb::{DiscDbFinding, DiscDbSkip, RecordSummary};
 pub use model::{
-    Activity, Blocker, DriveInfo, Event, Job, JobKind, JobState, MovieChoice, Notice, NoticeKind,
-    Progress, ReviewReason, RippedTitle, Snapshot, Stage, Status,
+    Activity, Blocker, DriveInfo, DriveStatus, Event, Job, JobKind, JobState, MovieChoice, Notice,
+    NoticeKind, Progress, ReviewReason, RippedTitle, Snapshot, Stage, Status,
 };
 pub use preflight::{Check, CheckId, CheckStatus, Preflight, ignore_dvd_autoplay, preflight};

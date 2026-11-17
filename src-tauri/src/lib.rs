@@ -324,14 +324,16 @@ fn set_paused(app: State<'_, App>, paused: bool) {
     app.engine.set_paused(paused);
 }
 
+/// Stop the rip of job `job_id`, or every rip.
 #[tauri::command]
-fn cancel_rip(app: State<'_, App>) {
-    app.engine.cancel_rip();
+fn cancel_rip(app: State<'_, App>, job_id: Option<String>) {
+    app.engine.cancel_rip(job_id.as_deref());
 }
 
+/// Open drive number `drive`'s tray, or the one the status is about.
 #[tauri::command]
-async fn open_tray(app: State<'_, App>) -> CommandResult<()> {
-    app.engine.open_tray(&app.host).await.map_err(text)
+async fn open_tray(app: State<'_, App>, drive: Option<u32>) -> CommandResult<()> {
+    app.engine.open_tray(&app.host, drive).await.map_err(text)
 }
 
 #[tauri::command]
