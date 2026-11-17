@@ -33,8 +33,8 @@ export function About() {
         </div>
 
         <p>
-          Feed it DVDs; get a tidy Jellyfin library. RoxTheRipper rips each disc with your copy of MakeMKV, works out
-          which film it is, and files it under the name Jellyfin expects.
+          Feed it DVDs; get a tidy Jellyfin or Plex library. RoxTheRipper rips each disc with your copy of MakeMKV,
+          works out which film it is, and files it under the name your media server expects.
         </p>
 
         <section>
@@ -92,7 +92,7 @@ export function About() {
           <p>
             RoxTheRipper is open-source software under the MIT licence; the legal notice above adds to it.
             It collects nothing about you or your discs. RoxTheRipper is independent and is not affiliated with or
-            endorsed by MakeMKV, Jellyfin, TMDB or any film studio or rights holder.
+            endorsed by MakeMKV, Jellyfin, Plex, TMDB or any film studio or rights holder.
           </p>
         </section>
       </div>

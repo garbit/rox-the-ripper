@@ -25,7 +25,7 @@ use rox_core::media::probe;
 use rox_core::organise::{
     ApplyReport, Libraries, OrganisePlan, Proposal, apply_plan, plan_folder, undo_last,
 };
-use rox_core::outbound::{Jellyfin, send_webhook};
+use rox_core::outbound::{self, Jellyfin, Plex, PlexAccount, send_webhook};
 use rox_core::platform::EjectError;
 use rox_core::settings::Settings;
 use rox_core::source::scan_folder;
@@ -333,6 +333,92 @@ async fn test_tmdb(app: State<'_, App>, credential: String) -> CommandResult<()>
 async fn test_jellyfin(url: String, api_key: String) -> CommandResult<String> {
     let server = Jellyfin::new(&url, &api_key).map_err(text)?;
     server.check().await.map_err(text)
+}
+
+/// Check a Plex server's address and token. Returns the server's name.
+#[tauri::command]
+async fn test_plex(url: String, token: String) -> CommandResult<String> {
+    let server = Plex::new(&url, &token).map_err(text)?;
+    server.check().await.map_err(text)
+}
+
+/// A sign-in with Plex that has been started.
+#[derive(Serialize)]
+struct PlexSignIn {
+    /// What to ask `plex_sign_in_result` about.
+    pin_id: u64,
+    /// The page on plex.tv where the user approves it.
+    url: String,
+}
+
+/// One of the account's servers, as offered to the user to choose from.
+#[derive(Serialize)]
+struct PlexChoice {
+    name: String,
+    /// The address it answered on; `None` when it could not be reached
+    /// from this computer.
+    url: Option<String>,
+    token: String,
+}
+
+/// The app's account with Plex's sign-in service, under the name this copy
+/// of the app gives itself, which is made and saved the first time.
+fn plex_account(app: &App) -> CommandResult<PlexAccount> {
+    let mut settings = app.engine.settings();
+    let client_id = match settings
+        .plex_client_id
+        .clone()
+        .filter(|id| !id.trim().is_empty())
+    {
+        Some(id) => id,
+        None => {
+            let id = outbound::new_plex_client_id();
+            settings.plex_client_id = Some(id.clone());
+            app.engine.save_settings(settings).map_err(text)?;
+            id
+        }
+    };
+    PlexAccount::new(&client_id).map_err(text)
+}
+
+/// Start signing in with Plex. The window opens the page it is given, then
+/// asks `plex_sign_in_result` until the user has finished there.
+#[tauri::command]
+async fn plex_sign_in(app: State<'_, App>) -> CommandResult<PlexSignIn> {
+    let account = plex_account(&app)?;
+    let pin = account.start().await.map_err(text)?;
+    Ok(PlexSignIn {
+        pin_id: pin.id,
+        url: account.sign_in_url(&pin),
+    })
+}
+
+/// `None` until the user has approved the sign-in; then the account's own
+/// servers, each with the address it answers on from here. The account's
+/// token is used for this and not kept: only the chosen server's is saved.
+#[tauri::command]
+async fn plex_sign_in_result(
+    app: State<'_, App>,
+    pin_id: u64,
+) -> CommandResult<Option<Vec<PlexChoice>>> {
+    let account = plex_account(&app)?;
+    let Some(token) = account.poll(pin_id).await.map_err(text)? else {
+        return Ok(None);
+    };
+    let mut choices = Vec::new();
+    for server in account.servers(&token).await.map_err(text)? {
+        let reached = server.reachable().await;
+        choices.push(PlexChoice {
+            name: reached
+                .as_ref()
+                .map(|(_, name)| name.clone())
+                .filter(|name| !name.is_empty())
+                .unwrap_or(server.name),
+            url: reached.map(|(url, _)| url),
+            token: server.token,
+        });
+    }
+    Ok(Some(choices))
 }
 
 /// Send a sample notification to a webhook address.
@@ -782,13 +868,12 @@ async fn organise_apply(app: State<'_, App>) -> CommandResult<ApplyReport> {
     // A journal is only written when something moved.
     if report.journal.is_some() {
         let settings = app.engine.settings();
-        if let Some(server) = Jellyfin::from_settings(
-            settings.jellyfin_url.as_deref(),
-            settings.jellyfin_api_key.as_deref(),
-        ) {
+        if outbound::has_media_server(&settings) {
             tauri::async_runtime::spawn(async move {
-                if let Err(error) = server.refresh_libraries().await {
-                    eprintln!("rox: Jellyfin: {error}");
+                for (server, result) in outbound::refresh_media_servers(&settings).await {
+                    if let Err(error) = result {
+                        eprintln!("rox: {server}: {error}");
+                    }
                 }
             });
         }
@@ -936,6 +1021,9 @@ pub fn run() {
             run_preflight,
             test_tmdb,
             test_jellyfin,
+            test_plex,
+            plex_sign_in,
+            plex_sign_in_result,
             test_webhook,
             use_movies_folder,
             use_shows_folder,

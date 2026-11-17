@@ -13,6 +13,8 @@ import type {
   MovieChoice,
   MovieSummary,
   OrganisePlan,
+  PlexChoice,
+  PlexSignIn,
   Preflight,
   RefileReport,
   SeriesSummary,
@@ -48,6 +50,12 @@ export interface Backend {
   testTmdb(credential: string): Promise<void>;
   /** Check a Jellyfin address and API key; resolves to the server's name. */
   testJellyfin(url: string, apiKey: string): Promise<string>;
+  /** Check a Plex server's address and token; resolves to the server's name. */
+  testPlex(url: string, token: string): Promise<string>;
+  /** Start signing in with Plex; the page it gives is then opened in the browser. */
+  plexSignIn(): Promise<PlexSignIn>;
+  /** Null until the user has approved the sign-in; then the account's servers. */
+  plexSignInResult(pinId: number): Promise<PlexChoice[] | null>;
   /** Send a sample notification to a webhook address. */
   testWebhook(url: string): Promise<void>;
   /** Mark a folder as the films library, creating it first if asked. */
@@ -143,6 +151,9 @@ async function tauriBackend(): Promise<Backend> {
     preflight: () => invoke("preflight"),
     testTmdb: (credential) => invoke("test_tmdb", { credential }),
     testJellyfin: (url, apiKey) => invoke("test_jellyfin", { url, apiKey }),
+    testPlex: (url, token) => invoke("test_plex", { url, token }),
+    plexSignIn: () => invoke("plex_sign_in"),
+    plexSignInResult: (pinId) => invoke("plex_sign_in_result", { pinId }),
     testWebhook: (url) => invoke("test_webhook", { url }),
     useMoviesFolder: (path, create) => invoke("use_movies_folder", { path, create }),
     useShowsFolder: (path, create) => invoke("use_shows_folder", { path, create }),

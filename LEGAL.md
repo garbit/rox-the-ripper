@@ -12,7 +12,7 @@ not install or use it.
 The Software organises a personal media library. It helps you make personal
 copies of discs that you own, where the law where you live allows it, and it
 names and files video files you already have so that media-server software
-such as Jellyfin can display them.
+such as Jellyfin or Plex can display them.
 
 It is not intended for, and must not be used for, copying discs you do not
 own, sharing or distributing copies, or any other infringement of copyright.
@@ -36,8 +36,10 @@ own, sharing or distributing copies, or any other infringement of copyright.
   running times) to The Movie Database (TMDB), using an API key you supply.
   Only if you turn them on in Settings, it also sends a fingerprint of each
   disc (made from the sizes of the disc's files) to TheDiscDB to look the disc
-  up, asks a Jellyfin server you name to look for new files, and sends a short
-  message about each finished disc to a web address you name.
+  up, asks a Jellyfin or Plex server you choose to look for new files, and
+  sends a short message about each finished disc to a web address you name.
+  Choosing a Plex server means signing in on plex.tv, Plex's own website,
+  which learns that this Software asked on your behalf.
 
 
 3. Your responsibility
@@ -88,7 +90,7 @@ or limited by law.
 
 The Software is an independent project. It is not affiliated with, endorsed
 by or sponsored by GuinpinSoft (MakeMKV), the HandBrake project, the Jellyfin
-project, TMDB, TheDiscDB, the DVD Format/Logo Licensing Corporation, Apple,
+project, Plex, TMDB, TheDiscDB, the DVD Format/Logo Licensing Corporation, Apple,
 Microsoft or
 any film studio or rights holder. All names and trademarks belong to their
 owners and are used only to describe what the Software works with.

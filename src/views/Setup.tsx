@@ -5,7 +5,7 @@ import { TmdbGuide, TmdbKeyForm } from "../components/TmdbKeyForm";
 import { Banner, Page, PathText, useAction } from "../components/ui";
 import { blockerCopy } from "../lib/copy";
 import { useApp } from "../lib/store";
-import type { Check, CheckId } from "../lib/types";
+import type { Check, CheckId, MediaServer } from "../lib/types";
 
 type Mark = "ok" | "todo" | "warn";
 
@@ -180,10 +180,25 @@ export function Setup() {
                 ? "Finished films are filed here, one folder per film."
                 : movies.code === "unmarked"
                   ? "This folder exists, but hasn't been chosen in RoxTheRipper yet. RoxTheRipper only files into a folder you've confirmed, so nothing lands on the wrong disk."
-                  : "Point this at your Jellyfin films library, or anywhere you like. An external drive or network share is fine."}
+                  : "Point this at your Jellyfin or Plex films library, or anywhere you like. An external drive or network share is fine."}
               <br />
               <PathText path={movies.path ?? settings.movies_dir} />
             </p>
+            <label className="serverpick">
+              <span>Name files for</span>
+              <select
+                className="select"
+                value={settings.media_server}
+                disabled={action.busy}
+                onChange={(e) => {
+                  const media_server = e.target.value as MediaServer;
+                  void action.run(() => saveSettings({ media_server }));
+                }}
+              >
+                <option value="jellyfin">Jellyfin</option>
+                <option value="plex">Plex</option>
+              </select>
+            </label>
           </Step>
         )}
 

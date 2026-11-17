@@ -216,7 +216,7 @@ export function TmdbGuide() {
               <CopyField label="Application URL" value="http://localhost" />
               <CopyField
                 label="Application summary"
-                value="Names my own DVD rips so they show up properly in my home Jellyfin library. Personal, non-commercial use."
+                value="Names my own DVD rips so they show up properly in my home media library. Personal, non-commercial use."
               />
             </div>
             <div className="guide__actions">

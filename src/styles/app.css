@@ -2288,6 +2288,22 @@
   }
 }
 
+/* Setup: which media server files are named for. */
+.serverpick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  color: var(--text-2);
+}
+
+/* Settings: the Plex servers an account has, to choose one from. */
+.servers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 /* Settings: an address (and key) with a test button. */
 .connect {
   display: grid;

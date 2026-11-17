@@ -46,7 +46,7 @@ const GROUPS: Group[] = [
   {
     status: "organised",
     title: "Already organised",
-    about: "Already laid out the way Jellyfin expects. Left alone.",
+    about: "Already laid out the way your media server expects. Left alone.",
     tone: "muted",
     collapsed: true,
   },

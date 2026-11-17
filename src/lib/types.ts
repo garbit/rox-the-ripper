@@ -238,11 +238,30 @@ export type AppEvent =
 export type AudioPolicy = "preferred_plus_original" | "preferred_only" | "all";
 export type SubtitlePolicy = "preferred_only" | "same_as_audio" | "all" | "none";
 
+export type MediaServer = "jellyfin" | "plex";
+
+/** A sign-in with Plex that has been started. */
+export interface PlexSignIn {
+  pin_id: number;
+  /** The page on plex.tv where the user approves it. */
+  url: string;
+}
+
+/** One of the signed-in account's own Plex servers. */
+export interface PlexChoice {
+  name: string;
+  /** The address it answered on, or null when it can't be reached from here. */
+  url: string | null;
+  token: string;
+}
+
 /**
  * The settings file. The whole object is sent back on save, so fields this
  * screen does not know about pass through untouched.
  */
 export interface Settings {
+  /** The media server the library is for; it decides how files are named. */
+  media_server: MediaServer;
   movies_dir: string;
   shows_dir: string;
   staging_dir: string;
@@ -260,6 +279,9 @@ export interface Settings {
   /** Jellyfin server to ask to look for new files, like http://192.168.1.10:8096. */
   jellyfin_url: string | null;
   jellyfin_api_key: string | null;
+  /** Plex server to ask to look for new files, set by signing in with Plex. */
+  plex_url: string | null;
+  plex_token: string | null;
   /** Address sent a JSON message for each notification. */
   webhook_url: string | null;
   setup_done: boolean;

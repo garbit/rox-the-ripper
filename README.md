@@ -1,14 +1,21 @@
 # RoxTheRipper
 
-Feed it DVDs; get a tidy [Jellyfin](https://jellyfin.org) library.
+Feed it DVDs; get a tidy [Jellyfin](https://jellyfin.org) or
+[Plex](https://www.plex.tv) library.
 
 RoxTheRipper opens the drive tray, waits for a disc, rips it with
 [MakeMKV](https://www.makemkv.com), works out what the disc is using
-[TMDB](https://www.themoviedb.org), and files the result under the name Jellyfin
-expects, for example:
+[TMDB](https://www.themoviedb.org), and files the result under the name your
+media server expects. For Jellyfin:
 
 ```
 Movies/Bridget Jones's Diary (2001) [tmdbid-634]/Bridget Jones's Diary (2001) [tmdbid-634].mkv
+```
+
+and for Plex:
+
+```
+Movies/Bridget Jones's Diary (2001) {tmdb-634}/Bridget Jones's Diary (2001) {tmdb-634}.mkv
 ```
 
 Then the tray opens again for the next disc. Discs it cannot identify with
@@ -20,7 +27,8 @@ never stalls on one awkward label.
 > and filing films. TV discs are filed as episodes when the series, season and
 > episode numbers are certain, and kept for review otherwise; that path has
 > only been tested against simulated discs. So have two drives at once,
-> TheDiscDB fingerprints and Jellyfin refresh. Windows and Linux build but are
+> TheDiscDB fingerprints, Jellyfin refresh and everything to do with Plex (no
+> Plex server was available to test against). Windows and Linux build but are
 > untested. Expect rough edges.
 
 ## Install
@@ -67,7 +75,8 @@ The app walks you through everything else:
      account at [themoviedb.org](https://www.themoviedb.org/signup), then
      Settings → API → request an API key, and paste it in. About five minutes.
    - **Your library folders**: where films and series are filed (point these
-     at your Jellyfin libraries; an external drive or network share is fine),
+     at your Jellyfin or Plex libraries; an external drive or network share
+     is fine), whether to name files for Jellyfin or for Plex,
      and a staging folder on a disk inside the computer where rips land first
      (allow 5 to 8 GB per disc).
 
@@ -129,8 +138,8 @@ A disc whose film or episodes are already in the library is not ripped again:
 the tray just opens.
 
 With extras turned on, a film's bonus features are filed beside it in the
-folders Jellyfin uses for each kind (`featurettes`, `deleted scenes`,
-`trailers` and so on) when TheDiscDB says what they are, and in `extras`
+folders your media server uses for each kind (`featurettes`, `deleted scenes`,
+`trailers` and so on; `Featurettes`, `Deleted Scenes`, `Trailers` for Plex) when TheDiscDB says what they are, and in `extras`
 otherwise. Trailers for other films and "play all" titles are left out.
 
 ### Discs it is not sure about
@@ -180,7 +189,36 @@ MakeMKV.
 If another program (MakeMKV's own window, or a second copy of RoxTheRipper)
 is holding the drive, the app says so rather than failing to open the disc.
 
-### Jellyfin and notifications
+### Jellyfin or Plex
+
+Settings → **Media server** (or `"media_server": "plex"` in the settings
+file, or `rox-cli library init --server plex`) chooses whose naming is used:
+
+| | Jellyfin | Plex |
+|---|---|---|
+| Film or series folder | `Heat (1995) [tmdbid-949]` | `Heat (1995) {tmdb-949}` |
+| A second cut of a film | `… [tmdbid-949] - Extended Cut.mkv` | `… {tmdb-949} {edition-Extended Cut}.mkv` |
+| Bonus features | `featurettes`, `extras`, … | `Featurettes`, `Other`, … |
+
+Episodes are named the same for both (`Season 02/Friends (1994) S02E03.mkv`).
+
+Changing the setting affects what is filed from then on. Nothing already in
+the library is renamed, and a film or series that already has a folder, under
+either kind of tag, keeps using it, so nothing is filed twice.
+
+For Plex:
+
+- Set the Plex library to use the **Plex Movie** / **Plex TV Series** agent,
+  which reads the `{tmdb-…}` tag. For a series, choose **The Movie Database**
+  for episode ordering in the show's settings if its episodes come out in a
+  different order from the discs.
+- Plex shows each cut of a film as a separate edition only with Plex Pass.
+  Without it the cuts are still kept together under the one film.
+- A folder with no id tag in its name (`Heat (1995)`) is not recognised as
+  the same film, so a library named by hand may gain a second, tagged folder
+  for a film it already has.
+
+### Telling your server, and notifications
 
 Settings → **Telling other apps** has two optional addresses, also usable by
 `rox-cli` through the settings file:
@@ -191,6 +229,13 @@ Settings → **Telling other apps** has two optional addresses, also usable by
   The whole library is scanned rather than the new folders, because the
   server often sees them under other names (a share that is `/Volumes/Media`
   here may be `/media` there); Jellyfin's scan only reads what changed.
+- **Plex server**: click **Sign in with Plex**. Your browser opens plex.tv,
+  you approve RoxTheRipper there, and it finds your server; with several, you
+  choose one. Your Plex password never passes through RoxTheRipper, and only
+  the chosen server's own token is kept (`plex_url`, `plex_token`). From a
+  terminal, `rox-cli plex` does the same and `rox-cli plex --sign-out`
+  forgets the server. After filing, every library on the server is scanned,
+  for the same reason as with Jellyfin.
 - **Webhook** (`webhook_url`): every notification (a disc filed, needing
   review, failed or waiting for its library) is also sent as JSON:
 
@@ -217,6 +262,7 @@ disc ripped again.
 - Optional compression after ripping (the setting exists but does nothing
   yet).
 - Updating itself, and signed, notarised downloads.
+- Renaming a whole library from one media server's style to the other's.
 - Testing on Windows and Linux.
 
 ## Command-line tool
@@ -244,10 +290,11 @@ rox-cli install-makemkv             # macOS: download, check and install MakeMKV
 export ROX_TMDB_KEY=<your TMDB key> # or "tmdb_credential" in the settings file
 rox-cli library init                # create and mark the library folders
 rox-cli library show                # check which folders are in use
+rox-cli plex                        # optional: sign in with Plex, so it scans after each disc
 ```
 
 `library init` takes `--movies`, `--shows` and `--staging` to choose the
-folders. The settings file is `settings.json` in
+folders, and `--server plex` to name files for Plex instead of Jellyfin. The settings file is `settings.json` in
 `~/Library/Application Support/rox-the-ripper/` on macOS,
 `~/.config/rox-the-ripper/` on Linux and `%APPDATA%\rox-the-ripper\` on
 Windows; `--settings <file>` uses another.
@@ -386,7 +433,8 @@ video files you already have.
   it downloads MakeMKV's official installer from makemkv.com for you.
 - It does not share, upload or distribute video, and collects no data about
   you. It sends search terms to TMDB, and only if you turn them on, a disc
-  fingerprint to TheDiscDB and messages to your Jellyfin server or webhook.
+  fingerprint to TheDiscDB and messages to your Jellyfin or Plex server or
+  webhook. Signing in with Plex happens on plex.tv.
 - Copying discs, even ones you own, is unlawful in some countries (the United
   Kingdom, for example, has no private-copying exception). Checking that your
   use is lawful is your responsibility; nothing here is legal advice.
@@ -397,7 +445,7 @@ Read the full [legal notice](LEGAL.md) before using it. By installing or
 using RoxTheRipper you accept it.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
-RoxTheRipper is not affiliated with MakeMKV, Jellyfin, TMDB, TheDiscDB or any
+RoxTheRipper is not affiliated with MakeMKV, Jellyfin, Plex, TMDB, TheDiscDB or any
 rights holder.
 
 ## Licence

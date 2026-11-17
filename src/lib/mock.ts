@@ -6,6 +6,8 @@
 //   waiting (default), ripping, scanning, identifying, finished, paused,
 //   nodrive, expired, trouble, setup, empty, legal (the notice not yet accepted),
 //   drives (three drives, one ripping)
+// Add `&server=plex` to start with files named for Plex and a Plex server
+// connected; signing in with Plex in the mock always finds two servers.
 
 import type { Backend } from "./backend";
 import type {
@@ -259,7 +261,10 @@ export function mockBackend(): Backend {
   const later = <T>(value: T, ms = 120) =>
     new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
 
+  const plex = new URLSearchParams(window.location.search).get("server") === "plex";
+  let plexPolls = 0;
   let settings: Settings = {
+    media_server: plex ? "plex" : "jellyfin",
     movies_dir: MOVIES,
     shows_dir: `${HOME}/Movies/RoxTheRipper/Shows`,
     staging_dir: STAGING,
@@ -274,6 +279,8 @@ export function mockBackend(): Backend {
     discdb: false,
     jellyfin_url: null,
     jellyfin_api_key: null,
+    plex_url: plex ? "http://192.168.1.10:32400" : null,
+    plex_token: plex ? "mock-token" : null,
     webhook_url: null,
     setup_done: true,
   };
@@ -632,8 +639,26 @@ export function mockBackend(): Backend {
       return !/^https?:\/\//.test(url.trim())
         ? Promise.reject("the address must start with http:// or https://")
         : apiKey.includes("bad")
-          ? new Promise((_, reject) => setTimeout(() => reject("the server refused the API key"), 500))
+          ? new Promise((_, reject) => setTimeout(() => reject("the server refused the key"), 500))
           : later("Living Room", 500);
+    },
+    testPlex: () => later("Attic", 500),
+    plexSignIn() {
+      plexPolls = 0;
+      return later({ pin_id: 1, url: "https://app.plex.tv/auth#?clientID=mock&code=mock" }, 300);
+    },
+    // Approved on the third ask, as if the user took a few seconds.
+    plexSignInResult() {
+      plexPolls += 1;
+      return later(
+        plexPolls < 3
+          ? null
+          : [
+              { name: "Attic", url: "http://192.168.1.10:32400", token: "mock-token" },
+              { name: "Holiday cottage", url: null, token: "mock-token-2" },
+            ],
+        300,
+      );
     },
     testWebhook(url) {
       return /^https?:\/\//.test(url.trim())

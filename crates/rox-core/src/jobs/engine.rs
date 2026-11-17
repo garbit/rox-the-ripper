@@ -39,7 +39,7 @@ use crate::library::{
     last_filed_episode, mark_library_root, move_into_library,
 };
 use crate::makemkv::{self, Drive, DriveState, MakeMkv, ProgressEvent, codes, config_file};
-use crate::outbound::{self, Jellyfin};
+use crate::outbound;
 use crate::platform::{self, EjectError};
 use crate::settings::{Settings, SettingsError};
 
@@ -974,7 +974,7 @@ impl Engine {
         for job in changed {
             self.emit(Event::Job(Box::new(job)));
         }
-        self.refresh_jellyfin();
+        self.refresh_media_servers();
     }
 
     /// Throw away a rip that is waiting in staging.
@@ -1124,17 +1124,19 @@ impl Engine {
         self.emit(Event::Notice(notice));
     }
 
-    /// Ask the Jellyfin server, if one is set, to look for the new files.
-    fn refresh_jellyfin(&self) {
+    /// Ask the media servers set up in the settings, if any, to look for
+    /// the new files.
+    fn refresh_media_servers(&self) {
         let settings = self.settings();
-        let server = Jellyfin::from_settings(
-            settings.jellyfin_url.as_deref(),
-            settings.jellyfin_api_key.as_deref(),
-        );
-        if let (Some(server), Ok(runtime)) = (server, tokio::runtime::Handle::try_current()) {
+        if !outbound::has_media_server(&settings) {
+            return;
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                if let Err(error) = server.refresh_libraries().await {
-                    eprintln!("rox: Jellyfin: {error}");
+                for (server, result) in outbound::refresh_media_servers(&settings).await {
+                    if let Err(error) = result {
+                        eprintln!("rox: {server}: {error}");
+                    }
                 }
             });
         }
@@ -1946,7 +1948,7 @@ impl Engine {
             }
             // Once per batch, so a run of discs does not start a scan each.
             if filed {
-                self.refresh_jellyfin();
+                self.refresh_media_servers();
             }
             tokio::select! {
                 () = shutdown.cancelled() => return,

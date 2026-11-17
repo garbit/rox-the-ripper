@@ -18,7 +18,7 @@ use rox_core::jobs::pipeline::{
 };
 use rox_core::jobs::{DiscDbFinding, DiscDbSkip};
 use rox_core::legal;
-use rox_core::library::{JournalEntry, SeriesName, UndoOutcome};
+use rox_core::library::{JournalEntry, MediaServer, SeriesName, UndoOutcome};
 use rox_core::library::{MovieName, check_library_root, mark_library_root};
 use rox_core::makemkv::{
     DiscScan, Drive, DriveState, MakeMkv, ProgressEvent, Source, TitleSelection,
@@ -27,7 +27,7 @@ use rox_core::organise::{
     Applied, ApplyReport, Libraries, OrganisePlan, Proposal, ProposalStatus, apply_plan,
     plan_folder, undo_last,
 };
-use rox_core::outbound::Jellyfin;
+use rox_core::outbound::{self, PlexAccount};
 use rox_core::platform;
 use rox_core::settings::Settings;
 use rox_core::source::{scan_folder, title_facts};
@@ -166,6 +166,16 @@ enum Cmd {
         #[arg(long)]
         to: Option<PathBuf>,
     },
+    /// Sign in with Plex and choose the Plex server to tell about new
+    /// files. Opens nothing by itself: it prints a page to open in a browser.
+    Plex {
+        /// Name of the server to use, when the account has more than one.
+        #[arg(long)]
+        server: Option<String>,
+        /// Forget the Plex server instead.
+        #[arg(long, conflicts_with = "server")]
+        sign_out: bool,
+    },
     /// Open the drive tray.
     Eject {
         /// Operating-system device of the drive, if there is more than one.
@@ -178,12 +188,16 @@ enum Cmd {
 enum LibraryCmd {
     /// Create the library and staging folders, mark them, and remember them.
     Init {
-        /// Jellyfin movies folder.
+        /// The media server's movies folder.
         #[arg(long)]
         movies: Option<PathBuf>,
-        /// Jellyfin shows folder.
+        /// The media server's shows folder.
         #[arg(long)]
         shows: Option<PathBuf>,
+        /// The media server the library is for, which decides how files are
+        /// named: jellyfin or plex. Keeps the current choice when omitted.
+        #[arg(long, value_parser = parse_media_server)]
+        server: Option<MediaServer>,
         /// Local folder rips are written to before they are filed.
         #[arg(long)]
         staging: Option<PathBuf>,
@@ -319,7 +333,7 @@ async fn run() -> Result<()> {
                 print_report(&report);
             }
             if matches!(report.outcome, Outcome::Filed { .. }) {
-                refresh_jellyfin(&settings).await;
+                refresh_media_servers(&settings).await;
             }
         }
         Cmd::Run { disc, watch: true } => {
@@ -394,7 +408,7 @@ async fn run() -> Result<()> {
                     print_applied(&report);
                 }
                 if report.journal.is_some() {
-                    refresh_jellyfin(&settings).await;
+                    refresh_media_servers(&settings).await;
                 }
                 if report
                     .files
@@ -484,7 +498,7 @@ async fn run() -> Result<()> {
             })
             .await??;
             if report.journal.is_some() {
-                refresh_jellyfin(&settings).await;
+                refresh_media_servers(&settings).await;
             }
             if cli.json {
                 print_json(&report)?;
@@ -533,6 +547,7 @@ async fn run() -> Result<()> {
             let _ = std::fs::remove_dir_all(&work);
             println!("Installed: {}", result?.display());
         }
+        Cmd::Plex { server, sign_out } => plex(&cli, server.as_deref(), *sign_out).await?,
         Cmd::Eject { device } => {
             platform::eject(device.as_deref()).await?;
             println!("Tray opened.");
@@ -725,7 +740,7 @@ async fn watch(
                     print_report(&report);
                 }
                 if matches!(report.outcome, Outcome::Filed { .. }) {
-                    refresh_jellyfin(ripper.settings).await;
+                    refresh_media_servers(ripper.settings).await;
                 }
             }
             Err(_) if cancel.is_cancelled() => break,
@@ -737,18 +752,16 @@ async fn watch(
     Ok(())
 }
 
-/// Ask the Jellyfin server in the settings, if there is one, to look for
+/// Ask the media servers in the settings, if there are any, to look for
 /// new files. Says what happened on stderr, so `--json` output stays clean.
-async fn refresh_jellyfin(settings: &Settings) {
-    let Some(server) = Jellyfin::from_settings(
-        settings.jellyfin_url.as_deref(),
-        settings.jellyfin_api_key.as_deref(),
-    ) else {
-        return;
-    };
-    match server.refresh_libraries().await {
-        Ok(()) => eprintln!("Asked Jellyfin to look for the new files."),
-        Err(error) => eprintln!("Could not ask Jellyfin to look for the new files: {error}"),
+async fn refresh_media_servers(settings: &Settings) {
+    for (server, result) in outbound::refresh_media_servers(settings).await {
+        match result {
+            Ok(()) => eprintln!("Asked {server} to look for the new files."),
+            Err(error) => {
+                eprintln!("Could not ask {server} to look for the new files: {error}");
+            }
+        }
     }
 }
 
@@ -868,8 +881,12 @@ fn library(cli: &Cli, mut settings: Settings, action: &LibraryCmd) -> Result<()>
         LibraryCmd::Init {
             movies,
             shows,
+            server,
             staging,
         } => {
+            if let Some(server) = server {
+                settings.media_server = *server;
+            }
             if let Some(dir) = movies {
                 settings.movies_dir.clone_from(dir);
             }
@@ -906,7 +923,104 @@ fn library(cli: &Cli, mut settings: Settings, action: &LibraryCmd) -> Result<()>
     Ok(())
 }
 
+fn parse_media_server(value: &str) -> Result<MediaServer, String> {
+    match value.trim().to_lowercase().as_str() {
+        "jellyfin" => Ok(MediaServer::Jellyfin),
+        "plex" => Ok(MediaServer::Plex),
+        other => Err(format!("\"{other}\" is not jellyfin or plex")),
+    }
+}
+
+/// How long `plex` waits for the sign-in to be approved in the browser.
+const PLEX_SIGN_IN_WAIT: Duration = Duration::from_secs(300);
+
+/// Sign in with Plex, choose a server and remember it, or forget it.
+async fn plex(cli: &Cli, wanted: Option<&str>, sign_out: bool) -> Result<()> {
+    let path = cli
+        .settings
+        .clone()
+        .or_else(Settings::default_path)
+        .ok_or_else(|| anyhow!("no settings location is available on this system"))?;
+    // Straight from the file: keys given for this run only must not be saved.
+    let mut settings = Settings::load(&path)?;
+    if sign_out {
+        settings.plex_url = None;
+        settings.plex_token = None;
+        settings.save(&path)?;
+        println!("Plex server forgotten.");
+        return Ok(());
+    }
+    let client_id = match settings
+        .plex_client_id
+        .clone()
+        .filter(|id| !id.trim().is_empty())
+    {
+        Some(id) => id,
+        None => {
+            let id = outbound::new_plex_client_id();
+            settings.plex_client_id = Some(id.clone());
+            settings.save(&path)?;
+            id
+        }
+    };
+    let account = PlexAccount::new(&client_id)?;
+    let pin = account.start().await?;
+    println!("Open this page in a browser and sign in to Plex:\n");
+    println!("  {}\n", account.sign_in_url(&pin));
+    eprintln!("Waiting for you to finish there…");
+    let started = std::time::Instant::now();
+    let token = loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        if let Some(token) = account.poll(pin.id).await? {
+            break token;
+        }
+        if started.elapsed() > PLEX_SIGN_IN_WAIT {
+            bail!("the sign-in was not finished in time; run this again");
+        }
+    };
+    let servers = account.servers(&token).await?;
+    let names = || {
+        servers
+            .iter()
+            .map(|s| format!("\"{}\"", s.name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let server = match (wanted, servers.as_slice()) {
+        (_, []) => bail!("this Plex account has no Plex Media Server of its own"),
+        (Some(name), _) => servers
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(name.trim()))
+            .ok_or_else(|| anyhow!("no server called \"{name}\"; the account has {}", names()))?,
+        (None, [only]) => only,
+        (None, _) => bail!(
+            "the account has several servers ({}); choose one with --server",
+            names()
+        ),
+    };
+    let (url, name) = server.reachable().await.ok_or_else(|| {
+        anyhow!(
+            "\"{}\" did not answer from this computer; check it is running",
+            server.name
+        )
+    })?;
+    settings.plex_url = Some(url.clone());
+    settings.plex_token = Some(server.token.clone());
+    settings.save(&path)?;
+    println!("Connected to {name} at {url}.");
+    println!("It will be asked to look for new files after each disc is filed.");
+    if settings.media_server != MediaServer::Plex {
+        println!(
+            "Files are still named for {}. To name them for Plex, run \
+             `rox-cli library init --server plex`.",
+            settings.media_server.label()
+        );
+    }
+    Ok(())
+}
+
 fn print_library(settings: &Settings) {
+    println!("  Named for: {}", settings.media_server.label());
     let state = |dir: &Path| {
         if check_library_root(dir).is_ok() {
             "ready"

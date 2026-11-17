@@ -551,7 +551,7 @@ function ShowDetail({ item, show, onChanged }: { item: Item; show: ShowEntry; on
       {item.details?.overview && <p className="libdetail__overview">{item.details.overview}</p>}
       {show.folders.length > 1 && (
         <Banner tone="warn">
-          This show is in {show.folders.length} folders, and Jellyfin lists each one as a separate show. Move the
+          This show is in {show.folders.length} folders, and your media server may list each one as a separate show. Move the
           episodes into one folder to keep them together.
         </Banner>
       )}

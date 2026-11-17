@@ -3,7 +3,7 @@ import { TmdbKeyForm } from "../components/TmdbKeyForm";
 import { Banner, Page, PathText, Switch, useAction } from "../components/ui";
 import { languageOptions } from "../lib/languages";
 import { useApp } from "../lib/store";
-import type { AudioPolicy, SubtitlePolicy } from "../lib/types";
+import type { AudioPolicy, MediaServer, PlexChoice, SubtitlePolicy } from "../lib/types";
 
 function Row({
   label,
@@ -53,6 +53,10 @@ const SUBTITLES: { value: SubtitlePolicy; label: string }[] = [
   { value: "none", label: "No subtitles" },
 ];
 
+
+function serverName(server: MediaServer): string {
+  return server === "plex" ? "Plex" : "Jellyfin";
+}
 
 export function Settings() {
   const { state, backend, saveSettings, useMoviesFolder, useShowsFolder } = useApp();
@@ -108,6 +112,20 @@ export function Settings() {
       {action.error && <Banner tone="err">{action.error}</Banner>}
 
       <Group title="Folders">
+        <Row
+          label="Media server"
+          help={`Files and folders are named the way ${serverName(settings.media_server)} reads them. Changing this affects what is filed from now on; what's already in the library stays as it is, and is still found.`}
+        >
+          <select
+            className="select"
+            value={settings.media_server}
+            aria-label="Media server"
+            onChange={(e) => save({ media_server: e.target.value as MediaServer })}
+          >
+            <option value="jellyfin">Jellyfin</option>
+            <option value="plex">Plex</option>
+          </select>
+        </Row>
         <Row label="Films" help="Finished films are filed here, one folder per film." path={settings.movies_dir}>
           <button type="button" className="btn btn--sm" onClick={chooseMovies}>
             Change…
@@ -244,6 +262,7 @@ export function Settings() {
 
       <Group title="Telling other apps">
         <Jellyfin />
+        <Plex />
         <Webhook />
       </Group>
 
@@ -353,6 +372,180 @@ function Jellyfin() {
           <TestResult tested={tested} />
           {saving.error && <span className="test test--err">Not saved: {saving.error}</span>}
         </div>
+      </div>
+    </Row>
+  );
+}
+
+/** How long to wait for the sign-in to be approved in the browser. */
+const PLEX_SIGN_IN_WAIT_MS = 5 * 60 * 1000;
+
+/** Where a sign-in with Plex has got to. */
+type PlexStep =
+  | { at: "idle" }
+  | { at: "waiting"; pinId: number; url: string }
+  | { at: "choosing"; servers: PlexChoice[] };
+
+function Plex() {
+  const { state, backend, saveSettings } = useApp();
+  const { settings } = state;
+  const [step, setStep] = useState<PlexStep>({ at: "idle" });
+  const [problem, setProblem] = useState<string | null>(null);
+  const [tested, setTested] = useState<Tested>(null);
+  const starting = useAction();
+  const testing = useAction();
+  const saving = useAction();
+  const connected = Boolean(settings.plex_url && settings.plex_token);
+
+  const use = (server: PlexChoice) =>
+    void saving.run(async () => {
+      await saveSettings({ plex_url: server.url, plex_token: server.token });
+      setStep({ at: "idle" });
+      setTested({ ok: true, message: `Connected to ${server.name}.` });
+    });
+
+  // While waiting, ask every two seconds whether the sign-in was approved.
+  const pinId = step.at === "waiting" ? step.pinId : null;
+  useEffect(() => {
+    if (pinId === null) return;
+    let stopped = false;
+    const started = Date.now();
+    const ask = async () => {
+      if (stopped) return;
+      try {
+        const servers = await backend.plexSignInResult(pinId);
+        if (stopped) return;
+        if (servers) {
+          const only = servers.length === 1 ? servers.find((s) => s.url) : undefined;
+          if (servers.length === 0) {
+            setProblem("This Plex account has no Plex Media Server of its own.");
+            setStep({ at: "idle" });
+          } else if (only) {
+            use(only);
+          } else {
+            setStep({ at: "choosing", servers });
+          }
+          return;
+        }
+        if (Date.now() - started > PLEX_SIGN_IN_WAIT_MS) {
+          setProblem("The sign-in wasn't finished in time. Try again.");
+          setStep({ at: "idle" });
+          return;
+        }
+        setTimeout(() => void ask(), 2000);
+      } catch (e) {
+        if (stopped) return;
+        setProblem(`Couldn't sign in: ${String(e)}.`);
+        setStep({ at: "idle" });
+      }
+    };
+    void ask();
+    return () => {
+      stopped = true;
+    };
+  }, [pinId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const signIn = () =>
+    void starting.run(async () => {
+      setProblem(null);
+      setTested(null);
+      try {
+        const started = await backend.plexSignIn();
+        setStep({ at: "waiting", pinId: started.pin_id, url: started.url });
+        await backend.openUrl(started.url);
+      } catch (e) {
+        setProblem(`Couldn't start signing in: ${String(e)}.`);
+      }
+    });
+  const test = () =>
+    void testing.run(async () => {
+      setTested(null);
+      try {
+        const name = await backend.testPlex(settings.plex_url ?? "", settings.plex_token ?? "");
+        setTested({ ok: true, message: name ? `Connected to ${name}.` : "Connected." });
+      } catch (e) {
+        setTested({ ok: false, message: `Couldn't connect: ${String(e)}.` });
+      }
+    });
+  const disconnect = () => {
+    setTested(null);
+    void saving.run(() => saveSettings({ plex_url: null, plex_token: null }));
+  };
+
+  return (
+    <Row
+      label="Plex server"
+      help={
+        connected && step.at === "idle"
+          ? "RoxTheRipper asks Plex to look for new files as soon as a disc is filed."
+          : "RoxTheRipper asks Plex to look for new files as soon as a disc is filed. You sign in on plex.tv in your browser, so RoxTheRipper never sees your password."
+      }
+      path={connected && step.at === "idle" ? settings.plex_url : null}
+      stacked
+    >
+      <div className="connect">
+        {step.at === "waiting" && (
+          <div className="connect__test">
+            <span className="muted">Waiting for you to sign in, in your browser…</span>
+            <button type="button" className="btn btn--sm" onClick={() => void backend.openUrl(step.url)}>
+              Open the page again
+            </button>
+            <button type="button" className="btn btn--sm btn--quiet" onClick={() => setStep({ at: "idle" })}>
+              Cancel
+            </button>
+          </div>
+        )}
+        {step.at === "choosing" && (
+          <>
+            <span className="muted">
+              {step.servers.some((s) => s.url)
+                ? "Which server holds this library?"
+                : "None of your servers answered from this computer. Check the server is running, then try again."}
+            </span>
+            <div className="servers">
+              {step.servers.map((server) => (
+                <button
+                  key={server.token}
+                  type="button"
+                  className="btn btn--sm"
+                  disabled={!server.url || saving.busy}
+                  onClick={() => use(server)}
+                >
+                  {server.url ? server.name : `${server.name} (not reachable)`}
+                </button>
+              ))}
+              <button type="button" className="btn btn--sm btn--quiet" onClick={() => setStep({ at: "idle" })}>
+                Cancel
+              </button>
+            </div>
+          </>
+        )}
+        {step.at === "idle" && (
+          <div className="connect__test">
+            {connected ? (
+              <>
+                <button type="button" className="btn btn--sm" disabled={testing.busy} onClick={test}>
+                  {testing.busy ? "Testing…" : "Test"}
+                </button>
+                <button type="button" className="btn btn--sm btn--quiet" disabled={saving.busy} onClick={disconnect}>
+                  Disconnect
+                </button>
+              </>
+            ) : (
+              <button type="button" className="btn btn--sm" disabled={starting.busy} onClick={signIn}>
+                {starting.busy ? "Starting…" : "Sign in with Plex"}
+              </button>
+            )}
+            <TestResult tested={tested} />
+          </div>
+        )}
+        {problem && step.at === "idle" && <span className="test test--err">{problem}</span>}
+        {saving.error && <span className="test test--err">Not saved: {saving.error}</span>}
+        {connected && step.at === "idle" && settings.media_server !== "plex" && (
+          <span className="muted">
+            Files are still named for Jellyfin. To name them for Plex, change Media server at the top of this page.
+          </span>
+        )}
       </div>
     </Row>
   );
