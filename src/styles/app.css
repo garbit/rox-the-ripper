@@ -1819,3 +1819,19 @@
     transform: translateX(16px);
   }
 }
+
+/* Library cards: fixed lines, so every card is the same height. */
+.libcard .filmcard__title {
+  display: -webkit-box;
+  min-height: calc(2 * 1.3em);
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.libcard .filmcard__facts,
+.libcard .filmcard__fit {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

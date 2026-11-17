@@ -286,7 +286,6 @@ export function Library() {
                     <Card
                       item={item}
                       on={item.key === selected}
-                      showKind={tab === "all"}
                       onClick={() => setSelected(item.key === selected ? null : item.key)}
                     />
                   </li>
@@ -306,12 +305,10 @@ export function Library() {
 function Card({
   item,
   on,
-  showKind,
   onClick,
 }: {
   item: Item;
   on: boolean;
-  showKind: boolean;
   onClick: () => void;
 }) {
   const facts =
@@ -324,12 +321,19 @@ function Card({
       ? `${plural(gapCount(item.show), "gap")}`
       : null;
   return (
-    <button type="button" className={`filmcard${on ? " filmcard--on" : ""}`} aria-pressed={on} onClick={onClick}>
+    // Every line is always there, empty or not, so all cards are the same height.
+    <button
+      type="button"
+      className={`filmcard libcard${on ? " filmcard--on" : ""}`}
+      aria-pressed={on}
+      title={item.title}
+      onClick={onClick}
+    >
       <Poster path={item.details?.poster_path ?? null} title={item.title} size="md" />
-      {showKind && <span className="filmcard__kind">{item.kind === "film" ? "Film" : "Show"}</span>}
+      <span className="filmcard__kind">{item.kind === "film" ? "Film" : "Show"}</span>
       <span className="filmcard__title">{item.title}</span>
-      <span className="filmcard__facts">{facts.filter(Boolean).join(" · ")}</span>
-      {flag && <span className="filmcard__fit filmcard__fit--warn">{flag}</span>}
+      <span className="filmcard__facts">{facts.filter(Boolean).join(" · ") || "Year unknown"}</span>
+      <span className="filmcard__fit filmcard__fit--warn">{flag ?? "\u00a0"}</span>
     </button>
   );
 }
