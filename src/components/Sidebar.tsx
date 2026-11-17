@@ -88,7 +88,7 @@ export function Sidebar() {
           </span>
         )}
         {item.view === "setup" && setupNeeded && (
-          <span className="nav__dot" aria-label="needs attention" />
+          <span className="nav__dot" role="img" aria-label="needs attention" />
         )}
       </button>
     </li>

@@ -129,7 +129,7 @@ export function Rip() {
                 <Icon name="eject" size={14} />
                 Open tray
               </button>
-              <button type="button" className="btn" disabled={action.busy} onClick={run(() => backend.ripAgain())}>
+              <button type="button" className="btn" disabled={action.busy} onClick={run(() => backend.ripAgain(status.drive?.index))}>
                 Rip it again
               </button>
             </>
@@ -163,7 +163,7 @@ export function Rip() {
             icon="stop"
             outlined
             confirmLabel="Stop and delete this rip"
-            onConfirm={run(() => backend.cancelRip(current?.id))}
+            onConfirm={run(() => backend.cancelRip(activity.job_id))}
           />
         ));
     }

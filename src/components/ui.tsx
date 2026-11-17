@@ -187,13 +187,14 @@ export function ConfirmButton({
   }
   return (
     <span className="confirm">
-      <button type="button" className="btn" onClick={() => setArmed(false)}>
+      {/* The safe choice has focus, so a held or repeated Enter cannot
+          confirm something destructive. */}
+      <button type="button" className="btn" autoFocus onClick={() => setArmed(false)}>
         {cancelLabel}
       </button>
       <button
         type="button"
         className={`btn ${danger ? "btn--danger" : "btn--primary"}`}
-        autoFocus
         onClick={() => {
           setArmed(false);
           onConfirm();

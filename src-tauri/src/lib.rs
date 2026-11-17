@@ -87,6 +87,28 @@ struct App {
     asking_to_quit: AtomicBool,
     /// Where the acceptance of the legal notice is recorded.
     legal_path: PathBuf,
+    /// The library as last read for the window, so filling in posters does
+    /// not read (and probe) every video again for each batch.
+    catalogue: Mutex<Option<Catalogue>>,
+    /// Library ids TMDB has nothing under, not asked about again this session.
+    unfindable: Mutex<std::collections::BTreeSet<String>>,
+    /// One poster fill at a time: each reads, adds to and saves the cache.
+    filling: tokio::sync::Mutex<()>,
+}
+
+impl App {
+    /// Details still to look up, leaving out ids TMDB does not know.
+    fn missing(&self, catalogue: &Catalogue, cache: &DetailsCache) -> Vec<String> {
+        let unfindable = self
+            .unfindable
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        missing_details(catalogue, cache)
+            .into_iter()
+            .filter(|key| !unfindable.contains(key))
+            .collect()
+    }
 }
 
 impl App {
@@ -265,8 +287,21 @@ fn get_settings(app: State<'_, App>) -> Settings {
     app.engine.settings()
 }
 
+/// Change some settings: `patch` holds only the fields to change, merged
+/// into the settings as they are now. The window never sends back a whole
+/// copy, which could be stale: the app may have changed a setting itself
+/// (MakeMKV's location after installing it), or two quick edits could each
+/// undo the other. Not `async`, so changes are applied one at a time.
 #[tauri::command]
-fn save_settings(app: State<'_, App>, settings: Settings) -> CommandResult<Settings> {
+fn patch_settings(
+    app: State<'_, App>,
+    patch: serde_json::Map<String, serde_json::Value>,
+) -> CommandResult<Settings> {
+    let mut merged = serde_json::to_value(app.engine.settings()).map_err(text)?;
+    if let Some(fields) = merged.as_object_mut() {
+        fields.extend(patch);
+    }
+    let settings: Settings = serde_json::from_value(merged).map_err(text)?;
     app.engine.save_settings(settings).map_err(text)
 }
 
@@ -342,9 +377,10 @@ async fn open_tray(app: State<'_, App>, drive: Option<u32>) -> CommandResult<()>
     app.engine.open_tray(&app.host, drive).await.map_err(text)
 }
 
+/// Rip the disc in drive number `drive` again, or in every drive.
 #[tauri::command]
-fn rip_again(app: State<'_, App>) {
-    app.engine.rip_again();
+fn rip_again(app: State<'_, App>, drive: Option<u32>) {
+    app.engine.rip_again(drive);
 }
 
 #[tauri::command]
@@ -639,18 +675,23 @@ fn catalogue_cache(paths: &AppPaths) -> PathBuf {
 async fn library_catalogue(app: State<'_, App>) -> CommandResult<CatalogueView> {
     let settings = app.engine.settings();
     let cache_path = catalogue_cache(app.engine.paths());
-    tauri::async_runtime::spawn_blocking(move || {
-        let catalogue = scan_catalogue(&settings.movies_dir, &settings.shows_dir);
-        let cache = catalogue::load_cache(&cache_path);
-        let missing = missing_details(&catalogue, &cache).len();
-        CatalogueView {
-            catalogue,
-            details: cache,
-            missing,
-        }
+    let (catalogue, cache) = tauri::async_runtime::spawn_blocking(move || {
+        (
+            scan_catalogue(&settings.movies_dir, &settings.shows_dir),
+            catalogue::load_cache(&cache_path),
+        )
     })
     .await
-    .map_err(text)
+    .map_err(text)?;
+    let missing = app.missing(&catalogue, &cache).len();
+    if let Ok(mut last) = app.catalogue.lock() {
+        *last = Some(catalogue.clone());
+    }
+    Ok(CatalogueView {
+        catalogue,
+        details: cache,
+        missing,
+    })
 }
 
 /// Look up details for up to `FILL_BATCH` items that have none, save them,
@@ -658,8 +699,10 @@ async fn library_catalogue(app: State<'_, App>) -> CommandResult<CatalogueView> 
 #[tauri::command]
 async fn library_fill_details(app: State<'_, App>) -> CommandResult<(DetailsCache, usize)> {
     const FILL_BATCH: usize = 25;
+    let _one_at_a_time = app.filling.lock().await;
     let settings = app.engine.settings();
     let cache_path = catalogue_cache(app.engine.paths());
+    let known = app.catalogue.lock().ok().and_then(|c| c.clone());
     let (catalogue, mut cache) = {
         let (movies, shows, path) = (
             settings.movies_dir.clone(),
@@ -668,20 +711,23 @@ async fn library_fill_details(app: State<'_, App>) -> CommandResult<(DetailsCach
         );
         tauri::async_runtime::spawn_blocking(move || {
             (
-                scan_catalogue(&movies, &shows),
+                known.unwrap_or_else(|| scan_catalogue(&movies, &shows)),
                 catalogue::load_cache(&path),
             )
         })
         .await
         .map_err(text)?
     };
-    let missing = missing_details(&catalogue, &cache);
+    let missing = app.missing(&catalogue, &cache);
     let batch: Vec<String> = missing.iter().take(FILL_BATCH).cloned().collect();
     let tmdb = SystemHost.metadata(&settings).map_err(text)?;
     let result = fetch_details(&tmdb, &batch, &mut cache).await;
     catalogue::save_cache(&cache_path, &cache).map_err(text)?;
-    result.map_err(text)?;
-    let left = missing.len().saturating_sub(batch.len());
+    let (_, not_found) = result.map_err(text)?;
+    if let Ok(mut unfindable) = app.unfindable.lock() {
+        unfindable.extend(not_found);
+    }
+    let left = app.missing(&catalogue, &cache).len();
     Ok((cache, left))
 }
 
@@ -840,6 +886,9 @@ pub fn run() {
             running: Mutex::new(None),
             asking_to_quit: AtomicBool::new(false),
             legal_path,
+            catalogue: Mutex::new(None),
+            unfindable: Mutex::default(),
+            filling: tokio::sync::Mutex::new(()),
         })
         .menu(menu)
         .on_menu_event(|app, event| {
@@ -870,7 +919,7 @@ pub fn run() {
             subscribe,
             report_window_error,
             get_settings,
-            save_settings,
+            patch_settings,
             run_preflight,
             test_tmdb,
             test_jellyfin,

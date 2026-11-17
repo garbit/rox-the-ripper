@@ -525,12 +525,18 @@ pub fn missing_details(catalogue: &Catalogue, cache: &DetailsCache) -> Vec<Strin
 
 /// Look up `keys` on TMDB and add what is found to `cache`. Stops at the
 /// first failure, keeping what it had, so a dropped connection costs nothing.
+///
+/// Returns how many were added, and the keys TMDB has nothing under (a folder
+/// tagged with a wrong id), which the caller should stop asking about. Any
+/// other failure (no network, a refused key) ends the batch.
 pub async fn fetch_details(
     meta: &(impl crate::identify::Metadata + crate::identify::TvMetadata),
     keys: &[String],
     cache: &mut DetailsCache,
-) -> Result<usize, crate::identify::MetadataError> {
+) -> Result<(usize, Vec<String>), crate::identify::MetadataError> {
+    use crate::identify::MetadataError;
     let mut added = 0;
+    let mut not_found = Vec::new();
     for key in keys {
         let Some((kind, id)) = key.split_once(':') else {
             continue;
@@ -540,7 +546,13 @@ pub async fn fetch_details(
         };
         let details = match kind {
             "movie" => {
-                let film = meta.movie(id).await?;
+                let film = match meta.movie(id).await {
+                    Err(MetadataError::Http(404)) => {
+                        not_found.push(key.clone());
+                        continue;
+                    }
+                    other => other?,
+                };
                 Details {
                     title: film.title,
                     year: film.year,
@@ -551,7 +563,13 @@ pub async fn fetch_details(
                 }
             }
             "tv" => {
-                let series = meta.series(id).await?;
+                let series = match meta.series(id).await {
+                    Err(MetadataError::Http(404)) => {
+                        not_found.push(key.clone());
+                        continue;
+                    }
+                    other => other?,
+                };
                 Details {
                     title: series.name,
                     year: series.year,
@@ -570,7 +588,7 @@ pub async fn fetch_details(
         cache.insert(key.clone(), details);
         added += 1;
     }
-    Ok(added)
+    Ok((added, not_found))
 }
 
 #[cfg(test)]
@@ -801,7 +819,10 @@ mod tests {
         let mut cache = DetailsCache::new();
         let missing = missing_details(&catalogue, &cache);
         assert_eq!(missing, ["movie:949", "tv:100"]);
-        assert_eq!(fetch_details(&meta, &missing, &mut cache).await.unwrap(), 2);
+        assert_eq!(
+            fetch_details(&meta, &missing, &mut cache).await.unwrap(),
+            (2, Vec::new())
+        );
         assert_eq!(cache["movie:949"].runtime_mins, Some(170));
         assert_eq!(cache["tv:100"].season_sizes, [(1, 24)]);
         assert!(missing_details(&catalogue, &cache).is_empty());

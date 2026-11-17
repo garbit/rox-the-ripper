@@ -185,14 +185,15 @@ function Ready({
     dispatch({ type: "preflight", preflight: await backend.preflight() });
   }, [backend]);
 
-  const settings = state.settings;
+  // Only the changed fields go to the app, which merges them into its own
+  // current settings: a copy held here may be out of date.
   const saveSettings = useCallback(
     async (patch: Partial<Settings>) => {
-      const saved = await backend.saveSettings({ ...settings, ...patch } as Settings);
+      const saved = await backend.saveSettings(patch);
       dispatch({ type: "settings", settings: saved });
       await refreshPreflight();
     },
-    [backend, settings, refreshPreflight],
+    [backend, refreshPreflight],
   );
 
   const useMoviesFolder = useCallback(

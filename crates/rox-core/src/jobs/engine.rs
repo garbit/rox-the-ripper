@@ -476,9 +476,17 @@ impl Engine {
         }
     }
 
-    /// Rip the discs in the drives even though they have been dealt with.
-    pub fn rip_again(&self) {
-        self.lock().handled.clear();
+    /// Rip the disc in drive number `drive` again even though it has been
+    /// dealt with, or the discs in every drive.
+    pub fn rip_again(&self, drive: Option<u32>) {
+        let mut shared = self.lock();
+        match drive {
+            Some(index) => {
+                shared.handled.remove(&index);
+            }
+            None => shared.handled.clear(),
+        }
+        drop(shared);
         self.inner.wake.notify_one();
     }
 

@@ -39,6 +39,8 @@ interface Common {
 // run brings a fresh read without anyone pressing Read again.
 let remembered: CatalogueView | null = null;
 let readAt = "";
+/** Counts reads, so only the newest one updates the page. */
+let readGeneration = 0;
 
 const TMDB = "https://www.themoviedb.org";
 
@@ -110,14 +112,20 @@ export function Library() {
   const load = () =>
     void loading.run(async () => {
       readAt = version;
+      // A newer read (something landed in the library meanwhile) takes
+      // over: this one stops showing results and filling in posters.
+      const mine = ++readGeneration;
+      const current = () => mine === readGeneration;
       let next = await backend.libraryCatalogue();
+      if (!current()) return;
       remembered = next;
       setView(next);
       // Posters and overviews arrive in batches after the list is shown.
       setFilling(next.missing > 0);
       try {
-        while (next.missing > 0) {
+        while (next.missing > 0 && current()) {
           const [details, missing] = await backend.libraryFillDetails();
+          if (!current()) return;
           next = { ...next, details, missing };
           remembered = next;
           setView(next);
@@ -125,9 +133,18 @@ export function Library() {
       } catch {
         // Offline or no key: the list still works without posters.
       } finally {
-        setFilling(false);
+        if (current()) setFilling(false);
       }
     });
+
+  // A refile's outcome, kept here because the item it was about is gone
+  // from the list once its folder has a new name.
+  const [notice, setNotice] = useState<string | null>(null);
+  const changed = (message: string) => {
+    setNotice(message);
+    setSelected(null);
+    load();
+  };
 
   // Read on first visit, and again whenever something lands in (or leaves)
   // the library folders: on opening the page, or while it is open.
@@ -222,9 +239,9 @@ export function Library() {
               <Icon name="x" size={14} />
             </button>
             {current.kind === "film" ? (
-              <FilmDetail key={current.key} item={current} film={current.film} onChanged={load} />
+              <FilmDetail key={current.key} item={current} film={current.film} onChanged={changed} />
             ) : (
-              <ShowDetail key={current.key} item={current} show={current.show} onChanged={load} />
+              <ShowDetail key={current.key} item={current} show={current.show} onChanged={changed} />
             )}
           </>
         ) : (
@@ -318,6 +335,7 @@ export function Library() {
         </div>
       )}
       {loading.error && <Banner tone="err">{loading.error}</Banner>}
+      {notice && <Banner tone="info">{notice}</Banner>}
       {!state.settings.tmdb_credential && <Banner tone="info">Add a TMDB key in Setup to see posters.</Banner>}
     </Page>
   );
@@ -458,7 +476,7 @@ function DetailHead({ item, tmdbUrl }: { item: Item; tmdbUrl: string | null }) {
   );
 }
 
-function FilmDetail({ item, film, onChanged }: { item: Item; film: FilmEntry; onChanged: () => void }) {
+function FilmDetail({ item, film, onChanged }: { item: Item; film: FilmEntry; onChanged: (message: string) => void }) {
   const main = film.files[0];
   const listed = item.details?.runtime_mins;
   return (
@@ -519,7 +537,7 @@ function absentSeasons(show: ShowEntry, sizes: Map<number, number>): number[] {
   return Array.from({ length: last - first + 1 }, (_, i) => first + i).filter((n) => !held.has(n));
 }
 
-function ShowDetail({ item, show, onChanged }: { item: Item; show: ShowEntry; onChanged: () => void }) {
+function ShowDetail({ item, show, onChanged }: { item: Item; show: ShowEntry; onChanged: (message: string) => void }) {
   const sizes = new Map(item.details?.season_sizes ?? []);
   const absent = absentSeasons(show, sizes);
   const listed = [
@@ -628,12 +646,11 @@ function refiled(report: RefileReport): string {
  * Put a film filed under the wrong name right: pick the film it really is,
  * and its folder and every file in it take that film's name.
  */
-function ChangeFilm({ film, onChanged }: { film: FilmEntry; onChanged: () => void }) {
+function ChangeFilm({ film, onChanged }: { film: FilmEntry; onChanged: (message: string) => void }) {
   const { backend } = useApp();
   const action = useAction();
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<MovieChoice | null>(null);
-  const [done, setDone] = useState<string | null>(null);
   if (!open) {
     return (
       <button type="button" className="btn btn--sm btn--quiet libdetail__change" onClick={() => setOpen(true)}>
@@ -645,8 +662,7 @@ function ChangeFilm({ film, onChanged }: { film: FilmEntry; onChanged: () => voi
     void action.run(async () => {
       if (!picked) return;
       const report = await backend.refileFilm(film.folder, picked);
-      setDone(refiled(report));
-      onChanged();
+      onChanged(refiled(report));
     });
   return (
     <section className="libdetail__changer">
@@ -667,7 +683,6 @@ function ChangeFilm({ film, onChanged }: { film: FilmEntry; onChanged: () => voi
           Cancel
         </button>
       </div>
-      {done && <p className="muted">{done}</p>}
       {action.error && <p className="review__error">{action.error}</p>}
     </section>
   );
@@ -677,7 +692,7 @@ function ChangeFilm({ film, onChanged }: { film: FilmEntry; onChanged: () => voi
  * Put a show filed under the wrong series right, or give its episode files
  * their names. Episodes keep their numbers either way.
  */
-function ChangeSeries({ show, onChanged }: { show: ShowEntry; onChanged: () => void }) {
+function ChangeSeries({ show, onChanged }: { show: ShowEntry; onChanged: (message: string) => void }) {
   const { backend } = useApp();
   const action = useAction();
   const searching = useAction();
@@ -685,13 +700,11 @@ function ChangeSeries({ show, onChanged }: { show: ShowEntry; onChanged: () => v
   const [query, setQuery] = useState(show.title);
   const [results, setResults] = useState<SeriesSummary[] | null>(null);
   const [picked, setPicked] = useState<SeriesSummary | null>(null);
-  const [done, setDone] = useState<string | null>(null);
 
   const refile = (seriesId: number) =>
     void action.run(async () => {
       const report = await backend.refileShow(show.folders, seriesId);
-      setDone(refiled(report));
-      onChanged();
+      onChanged(refiled(report));
     });
   const search = (e: FormEvent) => {
     e.preventDefault();
@@ -774,7 +787,6 @@ function ChangeSeries({ show, onChanged }: { show: ShowEntry; onChanged: () => v
           </div>
         </>
       )}
-      {done && <p className="muted">{done}</p>}
       {action.error && <p className="review__error">{action.error}</p>}
     </section>
   );

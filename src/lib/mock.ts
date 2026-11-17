@@ -616,7 +616,8 @@ export function mockBackend(): Backend {
       return later({ status, jobs });
     },
     getSettings: () => later(settings),
-    saveSettings(next) {
+    saveSettings(patch) {
+      const next = { ...settings, ...patch } as Settings;
       settings = { ...next, tmdb_credential: next.tmdb_credential?.trim() || null };
       afterSettings();
       return later(settings);

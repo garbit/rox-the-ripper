@@ -77,7 +77,8 @@ export function Settings() {
   useEffect(() => setMinLength(String(minutes)), [minutes]);
   const commitMinLength = () => {
     const value = Number(minLength);
-    if (!Number.isFinite(value) || value < 0 || value > 60) {
+    // An emptied box means nothing was meant, not "keep every title".
+    if (minLength.trim() === "" || !Number.isFinite(value) || value < 0 || value > 60) {
       setMinLength(String(minutes));
       return;
     }
@@ -296,11 +297,12 @@ function Jellyfin() {
   const [key, setKey, keyValue] = useDraft(settings.jellyfin_api_key);
   const [tested, setTested] = useState<Tested>(null);
   const testing = useAction();
+  const saving = useAction();
 
   const commit = () => {
     setTested(null);
     if (urlValue !== settings.jellyfin_url || keyValue !== settings.jellyfin_api_key) {
-      void saveSettings({ jellyfin_url: urlValue, jellyfin_api_key: keyValue });
+      void saving.run(() => saveSettings({ jellyfin_url: urlValue, jellyfin_api_key: keyValue }));
     }
   };
   const test = () =>
@@ -348,6 +350,7 @@ function Jellyfin() {
             {testing.busy ? "Testing…" : "Test"}
           </button>
           <TestResult tested={tested} />
+          {saving.error && <span className="test test--err">Not saved: {saving.error}</span>}
         </div>
       </div>
     </Row>
@@ -360,10 +363,11 @@ function Webhook() {
   const [url, setUrl, urlValue] = useDraft(settings.webhook_url);
   const [tested, setTested] = useState<Tested>(null);
   const testing = useAction();
+  const saving = useAction();
 
   const commit = () => {
     setTested(null);
-    if (urlValue !== settings.webhook_url) void saveSettings({ webhook_url: urlValue });
+    if (urlValue !== settings.webhook_url) void saving.run(() => saveSettings({ webhook_url: urlValue }));
   };
   const test = () =>
     void testing.run(async () => {
@@ -398,6 +402,7 @@ function Webhook() {
             {testing.busy ? "Sending…" : "Send a test"}
           </button>
           <TestResult tested={tested} />
+          {saving.error && <span className="test test--err">Not saved: {saving.error}</span>}
         </div>
       </div>
     </Row>

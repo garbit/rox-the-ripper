@@ -79,10 +79,13 @@ export function JobRow({ job, showDay = true }: { job: Job; showDay?: boolean })
   const action = useAction();
   const status = jobStatus(job, state.progress[job.id]);
   const text = action.error ?? detail(job, state.settings.movies_dir);
+  // As the app decides: a film named and still on disk, or a rip whose every
+  // remaining file already knows where it goes (episodes).
+  const ripped = job.titles.filter((t) => t.file != null);
   const canRetry =
     (job.state === "failed" || job.state === "waiting_for_library") &&
-    job.choice != null &&
-    job.titles.some((t) => t.file != null);
+    ((job.choice != null && job.titles.some((t) => t.title_id === job.main_title && t.file != null)) ||
+      (ripped.length > 0 && ripped.every((t) => t.target != null)));
 
   return (
     <li className="jobrow">

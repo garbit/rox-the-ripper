@@ -41,7 +41,8 @@ export interface Backend {
   subscribe(onEvent: (event: AppEvent) => void): Promise<Snapshot>;
 
   getSettings(): Promise<Settings>;
-  saveSettings(settings: Settings): Promise<Settings>;
+  /** Change only the fields in `patch`; the rest stay as the app has them. */
+  saveSettings(patch: Partial<Settings>): Promise<Settings>;
   preflight(): Promise<Preflight>;
   /** Rejects with a readable message if TMDB refuses the key. */
   testTmdb(credential: string): Promise<void>;
@@ -63,7 +64,8 @@ export interface Backend {
   cancelRip(jobId?: string): Promise<void>;
   /** Open a drive's tray, by MakeMKV's number; by default the one the status is about. */
   openTray(drive?: number): Promise<void>;
-  ripAgain(): Promise<void>;
+  /** Rip a drive's disc again (by MakeMKV's number), or every drive's. */
+  ripAgain(drive?: number): Promise<void>;
   checkAgain(): Promise<void>;
 
   /** File one ripped title as a film. The job's other ripped titles are deleted. */
@@ -135,7 +137,7 @@ async function tauriBackend(): Promise<Backend> {
       return invoke<Snapshot>("subscribe", { channel });
     },
     getSettings: () => invoke("get_settings"),
-    saveSettings: (settings) => invoke("save_settings", { settings }),
+    saveSettings: (patch) => invoke("patch_settings", { patch }),
     preflight: () => invoke("preflight"),
     testTmdb: (credential) => invoke("test_tmdb", { credential }),
     testJellyfin: (url, apiKey) => invoke("test_jellyfin", { url, apiKey }),
@@ -151,7 +153,7 @@ async function tauriBackend(): Promise<Backend> {
     setPaused: (paused) => invoke("set_paused", { paused }),
     cancelRip: (jobId) => invoke("cancel_rip", { jobId: jobId ?? null }),
     openTray: (drive) => invoke("open_tray", { drive: drive ?? null }),
-    ripAgain: () => invoke("rip_again"),
+    ripAgain: (drive) => invoke("rip_again", { drive: drive ?? null }),
     checkAgain: () => invoke("check_again"),
     identifyAgain: (jobId) => invoke("identify_again", { jobId }),
     resolveReview: (jobId, titleId, choice) =>
