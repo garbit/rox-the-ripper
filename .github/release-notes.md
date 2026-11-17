@@ -11,8 +11,9 @@
 `rox-cli_…` files are the command-line tool on its own. `SHA256SUMS` lists
 each file's checksum.
 
-You also need [MakeMKV](https://www.makemkv.com), installed separately, and a
-free TMDB API key. The app walks you through both the first time it opens.
+You also need [MakeMKV](https://www.makemkv.com) and a free TMDB API key. The
+app walks you through both the first time it opens; on a Mac it can download
+and install MakeMKV for you.
 
 ### First launch
 

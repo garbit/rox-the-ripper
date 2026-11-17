@@ -15,85 +15,101 @@ Then the tray opens again for the next disc. Discs it cannot identify with
 confidence are still ripped and wait in a review queue, so a stack of discs
 never stalls on one awkward label.
 
-> **Status: early development.** On macOS the command-line tool works end to
-> end for films and has been proven on real discs: it identifies a disc, rips
-> it with the audio and subtitle languages you want, files it for Jellyfin and
-> opens the tray, and `--watch` keeps going disc after disc. A TV disc is filed
-> as episodes when the series, season and episode numbers are certain, and
-> kept for review otherwise; that path has only been tested against simulated
-> discs. The desktop app builds and uses the same per-disc steps, but has not
-> yet been run against a real drive. Windows and Linux are untested. Expect
-> rough edges.
+> **Status: early development, macOS first.** The desktop app and the
+> command-line tool are in daily use on a Mac with a USB DVD drive, ripping
+> and filing films. TV discs are filed as episodes when the series, season and
+> episode numbers are certain, and kept for review otherwise; that path has
+> only been tested against simulated discs. So have two drives at once,
+> TheDiscDB fingerprints and Jellyfin refresh. Windows and Linux build but are
+> untested. Expect rough edges.
 
-## Planned
+## Install (macOS)
 
-- Desktop app for macOS, Windows and Linux (macOS first).
-- Movies and TV series.
-- Organise a folder of files you ripped earlier, with a preview before anything moves.
-- Optional compression after ripping.
+There is no download yet, so you build the app from this folder. It takes one
+command once the tools are in place.
 
-## What you need
+1. **Get the build tools** (once). In Terminal:
 
-- **MakeMKV**, installed separately. RoxTheRipper does not include it and
-  cannot rip without it.
-- A free **TMDB API key** (themoviedb.org → Settings → API).
-- A DVD drive.
+   ```sh
+   xcode-select --install                  # Apple's command-line tools
+   curl https://sh.rustup.rs -sSf | sh     # Rust; then open a new Terminal window
+   ```
 
-## Command-line tool
+   Install **Node.js 24 or later** from [nodejs.org](https://nodejs.org), then
+   turn on pnpm, which comes with it:
 
-The first time it runs, and after each update, `rox-cli` shows the
-[legal notice](LEGAL.md) and asks you to type `I accept`. In scripts, accept it
-beforehand with `rox-cli legal --accept`.
+   ```sh
+   corepack enable
+   ```
 
-Set it up once:
+2. **Build and install RoxTheRipper.** From this folder:
 
-```sh
-export ROX_TMDB_KEY=<your TMDB key>      # or put it in the settings file
-cargo run -p rox-cli -- library init     # creates and marks the library folders
-```
+   ```sh
+   scripts/install-macos.sh
+   ```
 
-Then, with a disc in the drive:
+   It checks the tools above, builds the app (a few minutes the first time),
+   copies it into Applications and opens it. If something is missing, it says
+   what and how to get it.
 
-```sh
-cargo run -p rox-cli -- run              # identify, rip, file, open the tray
-cargo run -p rox-cli -- run --watch      # the same, disc after disc; Ctrl-C stops
-```
+The build is signed for your Mac only. If you copy it to another Mac, macOS
+asks you to approve it once in System Settings → Privacy & Security.
 
-A disc whose film or episodes are already in the library is not ripped again:
-the tray just opens.
+### First run
 
-The steps are also available one at a time:
+The app walks you through everything else:
 
-```sh
-cargo run -p rox-cli -- drives                 # list drives and loaded discs
-cargo run -p rox-cli -- scan                   # show a disc's titles
-cargo run -p rox-cli -- identify               # what is this disc, and where would it go?
-cargo run -p rox-cli -- rip --title 0 --out ./out
-cargo run -p rox-cli -- eject                  # open the tray
-```
+1. **Legal notice.** Read it to the end and tick the box to accept it, or
+   quit. It appears again after any update that changes it.
+2. **Setup**, three things to do once:
+   - **MakeMKV**, the free program that reads discs. On a Mac, **Install
+     MakeMKV for me** downloads it from makemkv.com, checks it against the
+     checksum MakeMKV publishes and puts it in Applications. Installing it
+     means accepting MakeMKV's own licence. MakeMKV is free while in beta,
+     using the key MakeMKV posts on its forum (the app links to it), or you
+     can buy a licence.
+   - **A TMDB key**, which RoxTheRipper uses to name discs. Make a free
+     account at [themoviedb.org](https://www.themoviedb.org/signup), then
+     Settings → API → request an API key, and paste it in. About five minutes.
+   - **Your library folders**: where films and series are filed (point these
+     at your Jellyfin libraries; an external drive or network share is fine),
+     and a staging folder on a disk inside the computer where rips land first
+     (allow 5 to 8 GB per disc).
 
-To file a folder of rips you already have:
+   Setup also offers to stop DVD Player opening by itself when a disc goes
+   in, so nothing competes for the drive.
+3. Click **Start ripping** and put a disc in. Nothing touches the drive before
+   this.
 
-```sh
-cargo run -p rox-cli -- organise ~/old-rips            # preview; changes nothing
-cargo run -p rox-cli -- organise ~/old-rips --apply    # file the rows marked ready
-cargo run -p rox-cli -- organise --undo                # put them back
-```
+Only one program can use the drive at a time, so close MakeMKV's own window
+while RoxTheRipper is running.
 
-When the app cannot decide what a file is, name it yourself:
+### Update
 
-```sh
-cargo run -p rox-cli -- file ~/old-rips/BABE/A1_t00.mkv --movie 9598
-cargo run -p rox-cli -- file ep.mkv --series 1668 --season 2 --episode 3
-```
+1. Wait until no disc is being ripped. Quitting mid-rip stops the rip (the app
+   asks first), and that disc has to be ripped again from the start.
+2. Quit the app (⌘Q).
+3. Get the new code (`git pull`) and run `scripts/install-macos.sh` again.
 
-The numbers are TMDB ids, shown in the address of a film's or series' page on
-themoviedb.org.
+Settings, the job history and your library are kept outside the app, in
+`~/Library/Application Support/rox-the-ripper/` and your library folders, so
+they carry over.
 
-Add `--json` for machine-readable output. `rox-cli` exits with 0 when
-everything was done, 1 when it failed, and 2 when only part was done (some
-files could not be filed or put back). Close the MakeMKV window first: only
-one program can use the drive at a time.
+The script refuses to run while the app is open, so it cannot cut a rip
+short. Always open the copy in Applications. A copy started from anywhere
+else, such as `target/release/bundle/macos/`, is not updated by the script
+and quietly stays on the old version.
+
+### Other systems
+
+Windows and Linux are untested. To try them, install Rust, Node.js 24 and
+pnpm as above (on Linux, also the
+[Tauri system packages](https://tauri.app/start/prerequisites/)), then run
+`pnpm install` and `pnpm tauri build` from this folder. The installers are
+written to `target/release/bundle/`. On these systems the app links to
+MakeMKV's download page instead of installing MakeMKV for you.
+
+## Using it
 
 ### What gets kept
 
@@ -101,18 +117,33 @@ By default a rip keeps audio in your language plus the film's original
 language, and subtitles in your language only. If the film cannot be
 identified, all audio is kept. Extras are not ripped. These are settings.
 
+A disc whose film or episodes are already in the library is not ripped again:
+the tray just opens.
+
 With extras turned on, a film's bonus features are filed beside it in the
 folders Jellyfin uses for each kind (`featurettes`, `deleted scenes`,
 `trailers` and so on) when TheDiscDB says what they are, and in `extras`
 otherwise. Trailers for other films and "play all" titles are left out.
 
+### Discs it is not sure about
+
+A disc RoxTheRipper cannot name with confidence is still ripped and waits
+under **Needs review**, where you pick the right film or episodes and it is
+filed. A rip whose files you delete yourself drops out of the list.
+
+### Files you ripped earlier
+
+**Organise** files a folder of existing rips. It shows a preview first and
+changes nothing until you approve it, and the move can be undone.
+
 ### TheDiscDB
 
 [TheDiscDB](https://thediscdb.com) is a community record of what each title on
 a disc is. With **Look discs up on TheDiscDB** turned on in Settings (or
-`"discdb": true` in the settings file, for `rox-cli`), RoxTheRipper reads a fingerprint
-of the disc's files, made from their sizes, and asks TheDiscDB about it. It is
-off by default, because the fingerprint tells TheDiscDB which disc you have.
+`"discdb": true` in the settings file, for `rox-cli`), RoxTheRipper reads a
+fingerprint of the disc's files, made from their sizes, and asks TheDiscDB
+about it. It is off by default, because the fingerprint tells TheDiscDB which
+disc you have.
 
 A record is only used when TMDB agrees with it: the film must run about as
 long as the disc's main title, and episodes must exist with matching names.
@@ -125,29 +156,33 @@ The fingerprint is read and kept with every disc even while the lookup is
 off (nothing is sent), so when a disc goes to review the Review screen can
 offer **Turn on TheDiscDB and look it up** for that very rip.
 
-When a disc goes to review, RoxTheRipper keeps MakeMKV's description of it. Once you
-know what it is, the Review screen offers to add it to TheDiscDB, which needs
-a free account there.
+When a disc goes to review, RoxTheRipper keeps MakeMKV's description of it.
+Once you know what it is, the Review screen offers to add it to TheDiscDB,
+which needs a free account there.
 
 ### Several drives
 
 With more than one drive, the app rips a disc in each at the same time, and
 the Rip screen lists every drive with its own progress, Stop and Open tray.
 Each drive's tray opens when its disc is done. With a single drive nothing
-changes: RoxTheRipper leaves MakeMKV alone with the drive while it reads a disc.
-Several drives have so far been tested only against a simulated MakeMKV.
+changes: RoxTheRipper leaves MakeMKV alone with the drive while it reads a
+disc. Several drives have so far been tested only against a simulated
+MakeMKV.
+
+If another program (MakeMKV's own window, or a second copy of RoxTheRipper)
+is holding the drive, the app says so rather than failing to open the disc.
 
 ### Jellyfin and notifications
 
 Settings → **Telling other apps** has two optional addresses, also usable by
 `rox-cli` through the settings file:
 
-- **Jellyfin server** (`jellyfin_url`, `jellyfin_api_key`): after filing, RoxTheRipper
-  asks the server to scan its libraries, so a disc shows up within a minute
-  or so. Make the key in Jellyfin under Dashboard → API Keys. The whole
-  library is scanned rather than the new folders, because the server often
-  sees them under other names (a share that is `/Volumes/Media` here may be
-  `/media` there); Jellyfin's scan only reads what changed.
+- **Jellyfin server** (`jellyfin_url`, `jellyfin_api_key`): after filing,
+  RoxTheRipper asks the server to scan its libraries, so a disc shows up
+  within a minute or so. Make the key in Jellyfin under Dashboard → API Keys.
+  The whole library is scanned rather than the new folders, because the
+  server often sees them under other names (a share that is `/Volumes/Media`
+  here may be `/media` there); Jellyfin's scan only reads what changed.
 - **Webhook** (`webhook_url`): every notification (a disc filed, needing
   review, failed or waiting for its library) is also sent as JSON:
 
@@ -160,67 +195,121 @@ Settings → **Telling other apps** has two optional addresses, also usable by
   `content` and `text` carry the message in the fields Discord and Slack read,
   so their webhook addresses work as they are.
 
-## Desktop app
+### If the app closes in the middle of a rip
 
-### Build it and open it (macOS)
+If the app is closed unexpectedly (a crash, or something stopping it) while
+MakeMKV is copying a disc, MakeMKV may carry on by itself. When the app opens
+again it waits for that copy to finish, showing its progress, then checks the
+file's running time against the disc, as it does after every rip. A complete
+file is filed as normal and the disc ejected; a partial one is deleted and the
+disc ripped again.
 
-There is no downloadable release yet, so the app is built from this folder.
-You need Rust, Node 24 and [pnpm](https://pnpm.io). From the project folder:
+### Still to come
+
+- Optional compression after ripping (the setting exists but does nothing
+  yet).
+- Downloadable releases, and testing on Windows and Linux.
+
+## Command-line tool
+
+`rox-cli` does what the app does, from a terminal. It shares the app's
+settings file, so if you have set up the app it is ready to go. Install it
+with Rust (see [Install](#install-macos)):
 
 ```sh
-pnpm install                      # once
-pnpm tauri build --bundles app    # a few minutes the first time, seconds after
-open "target/release/bundle/macos/RoxTheRipper.app"
+cargo install --path crates/rox-cli
 ```
 
-The first launch, and the first after each update, shows the
-[legal notice](LEGAL.md): read it to the end and tick the box to accept it, or
-quit. Nothing else starts until you do. Then Setup walks you through MakeMKV, a
-TMDB key and your library folders. Nothing touches the drive until you click Start ripping.
+The first time it runs, and after each update, it shows the
+[legal notice](LEGAL.md) and asks you to type `I accept`. In scripts, accept it
+beforehand with `rox-cli legal --accept`.
 
-To open it again later, run the `open` line above, or double-click
-**RoxTheRipper** in `target/release/bundle/macos/` in Finder. To keep it in
-the Dock while it is open: right-click its Dock icon, then Options → Keep in
-Dock.
+Without the app, set it up once:
 
-### Update it after the code changes
+```sh
+rox-cli install-makemkv             # macOS: download, check and install MakeMKV
+export ROX_TMDB_KEY=<your TMDB key> # or "tmdb_credential" in the settings file
+rox-cli library init                # create and mark the library folders
+rox-cli library show                # check which folders are in use
+```
 
-The app only shows changes once it has been rebuilt:
+`library init` takes `--movies`, `--shows` and `--staging` to choose the
+folders. The settings file is `settings.json` in
+`~/Library/Application Support/rox-the-ripper/` on macOS,
+`~/.config/rox-the-ripper/` on Linux and `%APPDATA%\rox-the-ripper\` on
+Windows; `--settings <file>` uses another.
 
-1. Wait until no disc is being ripped. Quitting mid-rip stops the rip (the
-   app asks first), and that disc has to be ripped again from the start.
-2. Quit the app (⌘Q).
-3. From the project folder:
+Then, with a disc in the drive:
 
-   ```sh
-   pnpm tauri build --bundles app && open "target/release/bundle/macos/RoxTheRipper.app"
-   ```
+```sh
+rox-cli run              # identify, rip, file, open the tray
+rox-cli run --watch      # the same, disc after disc; Ctrl-C stops
+```
 
-Settings, the job history and your library are kept outside the app, in
-`~/Library/Application Support/rox-the-ripper/` and your library folders, so
-they carry over to each new build.
+The steps are also available one at a time:
 
-Leave the app where the build puts it rather than dragging it into
-Applications: a copy there is not updated by a rebuild, so it quietly stays on
-the old version. The build is signed for this Mac only; on another Mac macOS
-will ask you to approve it in System Settings → Privacy & Security.
+```sh
+rox-cli drives                 # list drives and loaded discs
+rox-cli scan                   # show a disc's titles
+rox-cli identify               # what is this disc, and where would it go?
+rox-cli rip --title 0 --out ./out
+rox-cli eject                  # open the tray
+```
 
-### Working on the app
+To file a folder of rips you already have:
 
-The app is in `src-tauri` (a thin [Tauri](https://tauri.app) shell) and `src`
-(the window, in React).
+```sh
+rox-cli organise ~/old-rips            # preview; changes nothing
+rox-cli organise ~/old-rips --apply    # file the rows marked ready
+rox-cli organise --undo                # put them back
+```
+
+When it cannot decide what a file is, name it yourself:
+
+```sh
+rox-cli file ~/old-rips/BABE/A1_t00.mkv --movie 9598
+rox-cli file ep.mkv --series 1668 --season 2 --episode 3
+```
+
+The numbers are TMDB ids, shown in the address of a film's or series' page on
+themoviedb.org.
+
+Add `--json` for machine-readable output; `rox-cli help` lists every command
+and option. `rox-cli` exits with 0 when everything was done, 1 when it
+failed, and 2 when only part was done (some files could not be filed or put
+back). Close the MakeMKV window, and quit the app, before using the drive from
+`rox-cli`: only one program can use the drive at a time.
+
+## Development
+
+All logic lives in `crates/rox-core`, which has no user-interface code, so the
+desktop app and `rox-cli` share one implementation. The app is in `src-tauri`
+(a thin [Tauri](https://tauri.app) shell) and `src` (the window, in React).
 
 ```sh
 pnpm install
 pnpm tauri dev       # run the app, reloading as you edit
 pnpm tauri build     # build the app and installers for this system
 pnpm dev             # just the window, in a browser, against scripted data
+cargo run -p rox-cli -- <command>   # rox-cli from source
+```
+
+Before committing:
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
+pnpm build           # type-checks and builds the window
 ```
 
 `pnpm dev` needs no drive: open `http://localhost:1420/?scene=ripping` (or
-`scanning`, `unsure`, `waiting`, `setup`, `nomakemkv`, `finished`, `paused`,
-`nodrive`, `expired`, `empty`) to see
-a screen in that state, and add `&theme=light` to see it in light mode.
+`scanning`, `identifying`, `unsure`, `drives`, `waiting`, `setup`,
+`nomakemkv`, `finished`, `paused`, `nodrive`, `closed`, `loading`, `expired`,
+`trouble`, `legal`, `empty`) to see a screen in that state, and add
+`&theme=light` to see it in light mode.
+
+### Testing alongside your own copy
 
 To try the real app while your own copy is open, build the **test copy**:
 
@@ -238,38 +327,20 @@ To go further, start either copy with `ROX_CONFIG_DIR=<an empty folder>`
 (settings and the job list go there), `ROX_NO_TRAY=1` (never opens the tray)
 and `ROX_MAKEMKV_SETTINGS_FILE=none` (leaves MakeMKV's own settings alone).
 
-### If the app closes in the middle of a rip
-
-If the app is closed unexpectedly (a crash, or something stopping it) while
-MakeMKV is copying a disc, MakeMKV may carry on by itself. When the app opens
-again it waits for that copy to finish, showing its progress, then checks the
-file's running time against the disc, as it does after every rip. A complete
-file is filed as normal and the disc ejected; a partial one is deleted and the
-disc ripped again.
-
-## Development
-
-```sh
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --all --check
-pnpm build           # type-checks and builds the window
-```
-
-All logic lives in `crates/rox-core`, which has no user-interface code, so the
-desktop app and `rox-cli` share one implementation.
-
 ### Making a release
+
+The Release workflow runs on GitHub, so the repository needs to be pushed
+there first.
 
 1. Set the new version in `Cargo.toml` (`[workspace.package]`) and
    `package.json`, and commit.
 2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0` (a tag such as
    `v0.2.0-rc.1` makes a pre-release).
 
-The Release workflow then builds the downloads on GitHub's macOS, Windows and
-Linux machines: a universal DMG, a Windows installer, Linux AppImage, `.deb`
-and `.rpm` for x86-64 and ARM, and `rox-cli` for each. Each one is installed
-and started on a clean machine before anything is published, and the release
+The workflow then builds the downloads on GitHub's macOS, Windows and Linux
+machines: a universal DMG, a Windows installer, Linux AppImage, `.deb` and
+`.rpm` for x86-64 and ARM, and `rox-cli` for each. Each one is installed and
+started on a clean machine before anything is published, and the release
 appears only when every platform has passed. A tag that does not match the
 version in both files is refused.
 
@@ -297,8 +368,9 @@ copies of discs you own, where the law where you live allows it, and filing
 video files you already have.
 
 - It contains no code that decrypts discs or circumvents copy protection, and
-  no decryption keys. Copying needs MakeMKV, separate software you obtain and
-  licence yourself; RoxTheRipper does not include, download or install it.
+  no decryption keys. Copying needs MakeMKV, separate software you licence
+  yourself from its publisher; RoxTheRipper does not include it. On request,
+  it downloads MakeMKV's official installer from makemkv.com for you.
 - It does not share, upload or distribute video, and collects no data about
   you. It sends search terms to TMDB, and only if you turn them on, a disc
   fingerprint to TheDiscDB and messages to your Jellyfin server or webhook.
@@ -311,8 +383,8 @@ video files you already have.
 Read the full [legal notice](LEGAL.md) before using it. By installing or
 using RoxTheRipper you accept it.
 
-This product uses the TMDB API but is not endorsed or certified by TMDB. RoxTheRipper
-the Ripper is not affiliated with MakeMKV, Jellyfin, TMDB, TheDiscDB or any
+This product uses the TMDB API but is not endorsed or certified by TMDB.
+RoxTheRipper is not affiliated with MakeMKV, Jellyfin, TMDB, TheDiscDB or any
 rights holder.
 
 ## Licence
