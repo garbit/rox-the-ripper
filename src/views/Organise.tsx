@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Icon } from "../components/Icon";
 import { Banner, Chip, ConfirmButton, Page, PathText, Poster, useAction, type Tone } from "../components/ui";
 import { plural, relativeTo, runtime, size } from "../lib/format";
+import { libraryMoved } from "../lib/libraryVersion";
 import { useApp } from "../lib/store";
 import type { ApplyReport, OrganisePlan, Proposal, ProposalStatus, UndoReport } from "../lib/types";
 
@@ -88,12 +89,15 @@ export function Organise() {
     const ok = await action.run(async () => {
       setStage({ at: "moved", report: await backend.organiseApply(), root: plan.root });
     });
+    libraryMoved();
     // The preview is spent either way: some files may have moved before the failure.
     if (!ok) setStage({ at: "start" });
   };
 
   const undo = () =>
-    void action.run(async () => setStage({ at: "undone", report: await backend.organiseUndo() }));
+    void action
+      .run(async () => setStage({ at: "undone", report: await backend.organiseUndo() }))
+      .finally(libraryMoved);
 
   const hasKey = Boolean(state.settings.tmdb_credential);
   const busy = stage.at === "reading" || stage.at === "moving" || action.busy;

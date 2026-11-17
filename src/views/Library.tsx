@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Icon } from "../components/Icon";
 import { Banner, Chip, Empty, Page, PathText, Poster, RevealButton, useAction } from "../components/ui";
 import { dayLabel, plural, runtime, size } from "../lib/format";
+import { libraryVersion } from "../lib/libraryVersion";
 import { useApp } from "../lib/store";
 import type { CatalogueView, Details, FilmEntry, ShowEntry, VideoFile } from "../lib/types";
 
@@ -23,8 +24,11 @@ interface Common {
   identified: boolean;
 }
 
-// Kept between visits: reading a big library takes a moment.
+// Kept between visits: reading a big library takes a moment. `readAt` is the
+// library's fingerprint when it was read, so a finished rip or an organise
+// run brings a fresh read without anyone pressing Read again.
 let remembered: CatalogueView | null = null;
+let readAt = "";
 
 const TMDB = "https://www.themoviedb.org";
 
@@ -89,8 +93,11 @@ export function Library() {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
 
+  const version = libraryVersion(state);
+
   const load = () =>
     void loading.run(async () => {
+      readAt = version;
       let next = await backend.libraryCatalogue();
       remembered = next;
       setView(next);
@@ -110,9 +117,11 @@ export function Library() {
       }
     });
 
+  // Read on first visit, and again whenever something lands in (or leaves)
+  // the library folders: on opening the page, or while it is open.
   useEffect(() => {
-    if (!remembered) load();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!remembered || readAt !== version) load();
+  }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const all = useMemo(() => (view ? itemsOf(view) : []), [view]);
   const needle = query.trim().toLowerCase();
