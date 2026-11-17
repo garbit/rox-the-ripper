@@ -655,6 +655,7 @@ impl Engine {
                             title: &series.name,
                             year: series.year,
                             tmdb_id: series.id,
+                            server: settings.media_server,
                         };
                         let targets: Vec<(u32, PathBuf)> = found
                             .assignments
@@ -2043,6 +2044,7 @@ impl Engine {
                 title: &choice.title,
                 year: choice.year,
                 tmdb_id: choice.tmdb_id,
+                server: self.settings().media_server,
             }
             .file_path(&root, None, extension);
             moves.push((title.title_id, source.clone(), target));

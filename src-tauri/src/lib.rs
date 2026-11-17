@@ -500,6 +500,7 @@ async fn refile_film(
         return Err("That folder is not in the films library.".into());
     }
     let root = settings.movies_dir.clone();
+    let server = settings.media_server;
     let film = choice.clone();
     let old = folder.clone();
     let report = tauri::async_runtime::spawn_blocking(move || {
@@ -507,6 +508,7 @@ async fn refile_film(
             title: &film.title,
             year: film.year,
             tmdb_id: film.tmdb_id,
+            server,
         };
         refile::apply(&refile::plan_film(&root, &old, &name))
     })
@@ -550,12 +552,14 @@ async fn refile_show(
         }
     }
     let root = settings.shows_dir.clone();
+    let server = settings.media_server;
     let (old, show) = (folders.clone(), series.clone());
     let report = tauri::async_runtime::spawn_blocking(move || {
         let name = SeriesName {
             title: &show.name,
             year: show.year,
             tmdb_id: show.id,
+            server,
         };
         let lookup = |season: u32, episode: u32| {
             names
@@ -580,12 +584,14 @@ async fn refile_show(
 /// library code would really use, not its own guess at the naming rules.
 #[tauri::command]
 fn movie_target(app: State<'_, App>, choice: MovieChoice) -> PathBuf {
+    let settings = app.engine.settings();
     MovieName {
         title: &choice.title,
         year: choice.year,
         tmdb_id: choice.tmdb_id,
+        server: settings.media_server,
     }
-    .file_path(&app.engine.settings().movies_dir, None, "mkv")
+    .file_path(&settings.movies_dir, None, "mkv")
 }
 
 /// A folder preview, with the library folders its targets are under.
@@ -639,6 +645,7 @@ async fn organise_preview(app: State<'_, App>, dir: PathBuf) -> CommandResult<Pl
         Libraries {
             movies: &settings.movies_dir,
             shows: &settings.shows_dir,
+            server: settings.media_server,
         },
     )
     .await
@@ -763,6 +770,7 @@ async fn organise_apply(app: State<'_, App>) -> CommandResult<ApplyReport> {
             Libraries {
                 movies: &settings.movies_dir,
                 shows: &settings.shows_dir,
+                server: settings.media_server,
             },
             &journals,
             &mut |_, _, _| {},

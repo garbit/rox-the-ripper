@@ -1,7 +1,7 @@
 //! What the library already holds, read from its folders.
 //!
-//! Folder and file names follow Jellyfin's layout, which is what this app
-//! writes: `Title (Year) [tmdbid-N]/…` for films and
+//! Folder and file names follow Jellyfin's or Plex's layout, which is what
+//! this app writes: `Title (Year) [tmdbid-N]/…` (or `{tmdb-N}`) for films and
 //! `Series (Year) [tmdbid-N]/Season 02/… S02E03.mkv` for episodes. Anything
 //! else is still listed, without an id, so it can be organised.
 
@@ -15,7 +15,8 @@ use super::mover::LIBRARY_MARKER;
 use super::shows::find_episode_code;
 use crate::media::{is_video_file, probe};
 
-/// Folder names Jellyfin treats as extras rather than the film itself.
+/// Folder names Jellyfin or Plex treats as extras rather than the film
+/// itself, in lower case.
 const EXTRAS: &[&str] = &[
     "extras",
     "featurettes",
@@ -65,10 +66,21 @@ pub fn parse_name(name: &str) -> NameParts {
         tmdb_id = tmdb_id.or_else(|| digits.parse().ok());
         rest.replace_range(at.0..end, "");
     }
-    // Other provider tags carry no TMDB id; drop them from the title.
-    for tag in ["[imdbid-", "[tvdbid-"] {
+    // Other provider tags, and Plex's edition tag, carry no TMDB id; drop
+    // them from the title.
+    for tag in [
+        "[imdbid-",
+        "[tvdbid-",
+        "{imdb-",
+        "{tvdb-",
+        "{imdbid-",
+        "{tvdbid-",
+        "{edition-",
+    ] {
         while let Some(at) = rest.to_ascii_lowercase().find(tag) {
-            let end = rest[at..].find(']').map_or(rest.len(), |e| at + e + 1);
+            let end = rest[at..]
+                .find([']', '}'])
+                .map_or(rest.len(), |e| at + e + 1);
             rest.replace_range(at..end, "");
         }
     }
@@ -616,6 +628,16 @@ mod tests {
         assert_eq!(
             (n.title.as_str(), n.year, n.tmdb_id),
             ("Friends", Some(1994), Some(1668))
+        );
+        let n = parse_name("Blade Runner (1982) {tmdb-78} {edition-Final Cut}");
+        assert_eq!(
+            (n.title.as_str(), n.year, n.tmdb_id),
+            ("Blade Runner", Some(1982), Some(78))
+        );
+        let n = parse_name("The Office (2005) {imdb-tt0386676} {tvdb-73244}");
+        assert_eq!(
+            (n.title.as_str(), n.year, n.tmdb_id),
+            ("The Office", Some(2005), None)
         );
         let n = parse_name("Blade Runner 2049");
         assert_eq!((n.title.as_str(), n.year), ("Blade Runner 2049", None));

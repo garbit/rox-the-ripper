@@ -630,6 +630,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                                     title: &film.movie.title,
                                     year: film.movie.year,
                                     tmdb_id: film.movie.id,
+                                    server: self.settings.media_server,
                                 };
                                 let target = name.file_path(&self.settings.movies_dir, None, "mkv");
                                 let extras = if self.settings.extras {
@@ -702,6 +703,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                                     title: &series.name,
                                     year: series.year,
                                     tmdb_id: series.id,
+                                    server: self.settings.media_server,
                                 };
                                 let main = found
                                     .assignments

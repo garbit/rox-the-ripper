@@ -1,4 +1,4 @@
-//! Filing finished files into a Jellyfin library.
+//! Filing finished files into a Jellyfin or Plex library.
 
 pub mod catalogue;
 pub mod journal;
@@ -12,5 +12,5 @@ pub use mover::{
     LIBRARY_MARKER, MoveError, MoveOutcome, check_library_root, mark_library_root,
     move_into_library, move_without_replacing, same_file,
 };
-pub use naming::{ExtraKind, MovieName, SeriesName, sanitize_component};
+pub use naming::{ExtraKind, MediaServer, MovieName, SeriesName, sanitize_component};
 pub use shows::{EpisodeCode, already_filed, find_episode_code, last_filed_episode, series_folder};

@@ -359,6 +359,7 @@ async fn run() -> Result<()> {
             let libraries = Libraries {
                 movies: &settings.movies_dir,
                 shows: &settings.shows_dir,
+                server: settings.media_server,
             };
             let plan = plan_folder(&scan, &tmdb, libraries).await?;
             if cli.json && !apply {
@@ -382,6 +383,7 @@ async fn run() -> Result<()> {
                     let libraries = Libraries {
                         movies: &movies,
                         shows: &shows,
+                        server: settings.media_server,
                     };
                     apply_plan(&plan, libraries, &journals, &mut |_, _, _| {})
                 })
@@ -425,6 +427,7 @@ async fn run() -> Result<()> {
                     title: &film.title,
                     year: film.year,
                     tmdb_id: film.id,
+                    server: settings.media_server,
                 }
                 .file_path(&settings.movies_dir, None, &extension)
             } else {
@@ -444,6 +447,7 @@ async fn run() -> Result<()> {
                     title: &show.name,
                     year: show.year,
                     tmdb_id: show.id,
+                    server: settings.media_server,
                 }
                 .episode_path(
                     &settings.shows_dir,
@@ -474,6 +478,7 @@ async fn run() -> Result<()> {
                 let libraries = Libraries {
                     movies: &movies,
                     shows: &shows,
+                    server: settings.media_server,
                 };
                 apply_plan(&plan, libraries, &journals, &mut |_, _, _| {})
             })
@@ -1187,6 +1192,7 @@ async fn identify(scan: &DiscScan, tmdb: &Tmdb, settings: &Settings, json: bool)
                 title: &best.movie.title,
                 year: best.movie.year,
                 tmdb_id: best.movie.id,
+                server: settings.media_server,
             }
             .file_path(&settings.movies_dir, None, "mkv")
         });

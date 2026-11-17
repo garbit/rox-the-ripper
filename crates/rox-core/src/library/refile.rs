@@ -284,6 +284,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::library::MediaServer;
 
     fn write(path: &Path, contents: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -307,6 +308,7 @@ mod tests {
             title: "Alien",
             year: Some(1979),
             tmdb_id: 348,
+            server: MediaServer::Jellyfin,
         };
         let plan = plan_film(root, &old, &alien);
         let report = apply(&plan);
@@ -342,6 +344,7 @@ mod tests {
             title: "Alien",
             year: Some(1979),
             tmdb_id: 348,
+            server: MediaServer::Jellyfin,
         };
         let report = apply(&plan_film(root, &old, &alien));
         assert!(report.moved.is_empty());
@@ -375,6 +378,7 @@ mod tests {
             title: "Blackadder",
             year: Some(1983),
             tmdb_id: 7246,
+            server: MediaServer::Jellyfin,
         };
         let names = |season: u32, episode: u32| match (season, episode) {
             (2, 1) => Some("Bells".to_owned()),
@@ -429,6 +433,7 @@ mod tests {
             title: "Blackadder",
             year: Some(1983),
             tmdb_id: 7246,
+            server: MediaServer::Jellyfin,
         };
         let names = |_: u32, _: u32| Some("The Foretelling".to_owned());
         let report = apply(&plan_show(
@@ -468,6 +473,7 @@ mod tests {
             title: "Alien",
             year: Some(1979),
             tmdb_id: 348,
+            server: MediaServer::Jellyfin,
         };
         let report = apply(&plan_film(root, &old, &alien));
         assert!(report.left.is_empty(), "{:?}", report.left);
@@ -509,6 +515,7 @@ mod tests {
             title: "Alien",
             year: Some(1979),
             tmdb_id: 348,
+            server: MediaServer::Jellyfin,
         };
         let report = apply(&plan_film(root, &folder, &alien));
         assert!(report.moved.is_empty() && report.left.is_empty());

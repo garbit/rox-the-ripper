@@ -84,10 +84,16 @@ fn number_at(bytes: &[u8], start: usize, max_digits: usize) -> Option<(u32, usiz
 
 /// The folder of the series with this TMDB id, if the library has one. Found
 /// by its id tag in any of the forms the library reads (`[tmdbid-N]`,
-/// `{tmdbid-N}`, `(tmdbid-N)`, `[tmdb-N]`), so a renamed or differently
+/// `{tmdbid-N}`, `(tmdbid-N)`, `[tmdb-N]`, `{tmdb-N}`), so a renamed or differently
 /// titled folder still matches. With several, the first by name.
 pub fn series_folder(shows_root: &Path, tmdb_id: u64) -> Option<PathBuf> {
-    let mut found: Vec<PathBuf> = std::fs::read_dir(shows_root)
+    folder_with_id(shows_root, tmdb_id)
+}
+
+/// The folder directly inside `root` whose name carries this TMDB id, for a
+/// film or a series, whichever server's form of tag it uses.
+pub fn folder_with_id(root: &Path, tmdb_id: u64) -> Option<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(root)
         .ok()?
         .flatten()
         .map(|entry| entry.path())

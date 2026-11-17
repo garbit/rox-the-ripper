@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil::{Access, write_atomic};
+use crate::library::MediaServer;
 use crate::makemkv::{DEFAULT_MIN_LENGTH_SECS, TrackPolicy};
 
 const APP_DIR: &str = "rox-the-ripper";
@@ -31,9 +32,12 @@ const FALLBACK_LANGUAGE: &str = "en-US";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Jellyfin movies library.
+    /// The media server the library is for: it decides how folders and
+    /// files are named.
+    pub media_server: MediaServer,
+    /// The server's movies library.
     pub movies_dir: PathBuf,
-    /// Jellyfin shows library.
+    /// The server's shows library.
     pub shows_dir: PathBuf,
     /// Where rips are written before they are identified and filed. Should be
     /// on a local disk.
@@ -60,6 +64,14 @@ pub struct Settings {
     pub jellyfin_url: Option<String>,
     /// API key made in Jellyfin's dashboard (Administration → API Keys).
     pub jellyfin_api_key: Option<String>,
+    /// Plex server to ask to look for new files after filing, such as
+    /// `http://192.168.1.10:32400`. Set by signing in with Plex.
+    pub plex_url: Option<String>,
+    /// The Plex server's access token, from signing in with Plex.
+    pub plex_token: Option<String>,
+    /// How this copy of the app names itself to Plex. Made once, at the
+    /// first sign-in, and kept so Plex sees one device rather than many.
+    pub plex_client_id: Option<String>,
     /// Address that receives a JSON message whenever a desktop notification
     /// is shown: a disc filed, needing review, or failing.
     pub webhook_url: Option<String>,
@@ -75,6 +87,7 @@ impl Default for Settings {
             .unwrap_or_else(|| PathBuf::from("."));
         let base = default_base(&videos);
         Self {
+            media_server: MediaServer::default(),
             movies_dir: base.join("Movies"),
             shows_dir: base.join("Shows"),
             staging_dir: base.join("Staging"),
@@ -90,6 +103,9 @@ impl Default for Settings {
             discdb: false,
             jellyfin_url: None,
             jellyfin_api_key: None,
+            plex_url: None,
+            plex_token: None,
+            plex_client_id: None,
             webhook_url: None,
             setup_done: false,
         }

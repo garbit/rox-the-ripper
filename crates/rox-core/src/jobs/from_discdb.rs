@@ -268,6 +268,7 @@ async fn plan_movie(
         title: &film.title,
         year: film.year,
         tmdb_id: film.id,
+        server: settings.media_server,
     };
     let main: Vec<(u32, PathBuf)> = order
         .iter()
@@ -401,6 +402,7 @@ async fn plan_series(
         title: &series.name,
         year: series.year,
         tmdb_id: series.id,
+        server: settings.media_server,
     };
     let main: Vec<(u32, PathBuf)> = assignments
         .iter()

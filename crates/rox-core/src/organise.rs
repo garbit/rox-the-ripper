@@ -17,7 +17,7 @@ use crate::identify::{
     identify_episode_file, identify_movie, identify_tv, parse_label,
 };
 use crate::library::{
-    Journal, JournalEntry, MoveError, MoveOutcome, MovieName, SeriesName, UndoOutcome,
+    Journal, JournalEntry, MediaServer, MoveError, MoveOutcome, MovieName, SeriesName, UndoOutcome,
     already_filed, find_episode_code, last_filed_episode, move_into_library,
 };
 use crate::source::{FolderItem, FolderScan, MediaFile};
@@ -98,6 +98,8 @@ impl OrganisePlan {
 pub struct Libraries<'a> {
     pub movies: &'a Path,
     pub shows: &'a Path,
+    /// The media server whose naming the targets follow.
+    pub server: MediaServer,
 }
 
 /// Shared state while planning one folder.
@@ -326,6 +328,7 @@ impl<M: Metadata + TvMetadata> Planner<'_, M> {
                         title: &series.name,
                         year: series.year,
                         tmdb_id: series.id,
+                        server: self.libraries.server,
                     }
                     .episode_path(
                         self.libraries.shows,
@@ -404,6 +407,7 @@ impl<M: Metadata + TvMetadata> Planner<'_, M> {
             title: &best.movie.title,
             year: best.movie.year,
             tmdb_id: best.movie.id,
+            server: self.libraries.server,
         }
         .file_path(self.libraries.movies, None, extension_of(&file.path));
 
@@ -662,6 +666,7 @@ mod tests {
         Libraries {
             movies: Path::new(MOVIES),
             shows: Path::new(SHOWS),
+            server: MediaServer::Jellyfin,
         }
     }
 
@@ -920,6 +925,7 @@ mod tests {
             Libraries {
                 movies: Path::new(MOVIES),
                 shows: library.path(),
+                server: MediaServer::Jellyfin,
             },
         )
         .await
@@ -1049,6 +1055,7 @@ mod tests {
             Libraries {
                 movies: library.path(),
                 shows: Path::new(SHOWS),
+                server: MediaServer::Jellyfin,
             },
         )
         .await
@@ -1133,6 +1140,7 @@ mod tests {
             Libraries {
                 movies: &self.movies,
                 shows: &self.shows,
+                server: MediaServer::Jellyfin,
             }
         }
 

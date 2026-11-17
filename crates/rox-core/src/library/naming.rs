@@ -1,9 +1,16 @@
-//! Build Jellyfin library paths.
+//! Build library paths, in the layout the user's media server reads.
+//!
+//! For Jellyfin:
 //!
 //! ```text
 //! Movies/Bridget Jones's Diary (2001) [tmdbid-634]/Bridget Jones's Diary (2001) [tmdbid-634].mkv
 //! Shows/Friends (1994) [tmdbid-1668]/Season 02/Friends (1994) S02E03.mkv
 //! ```
+//!
+//! For Plex the id tag is `{tmdb-634}`, a second cut of a film is an
+//! edition (`… {tmdb-634} {edition-Extended Cut}.mkv`), and the folders for
+//! bonus features have Plex's names (`Featurettes`, `Other`). Episode files
+//! are named the same for both.
 //!
 //! Names are made safe for Windows on every system, because that is also what
 //! network shares and external drives formatted elsewhere require.
@@ -19,12 +26,44 @@ const RESERVED: &[&str] = &[
     "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
+/// Plex shows at most this much of an edition's name.
+const MAX_EDITION_CHARS: usize = 32;
+
+/// The media server the library is laid out for. Each reads its own form of
+/// id tag, film versions and bonus-feature folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaServer {
+    #[default]
+    Jellyfin,
+    Plex,
+}
+
+impl MediaServer {
+    /// The name people know it by.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Jellyfin => "Jellyfin",
+            Self::Plex => "Plex",
+        }
+    }
+
+    /// `[tmdbid-634]` for Jellyfin, `{tmdb-634}` for Plex.
+    fn id_tag(self, tmdb_id: u64) -> String {
+        match self {
+            Self::Jellyfin => format!("[tmdbid-{tmdb_id}]"),
+            Self::Plex => format!("{{tmdb-{tmdb_id}}}"),
+        }
+    }
+}
+
 /// A film as it should appear in the library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MovieName<'a> {
     pub title: &'a str,
     pub year: Option<u32>,
     pub tmdb_id: u64,
+    pub server: MediaServer,
 }
 
 /// A series as it should appear in the library.
@@ -33,6 +72,7 @@ pub struct SeriesName<'a> {
     pub title: &'a str,
     pub year: Option<u32>,
     pub tmdb_id: u64,
+    pub server: MediaServer,
 }
 
 /// Make one path component safe on Windows, macOS and Linux.
@@ -63,7 +103,7 @@ pub fn sanitize_component(name: &str) -> String {
         cleaned.pop();
     }
     // A leading dot hides a file or folder (".hack//SIGN", ".45"), and
-    // Jellyfin skips hidden ones.
+    // media servers skip hidden ones.
     let cleaned = cleaned
         .trim_start()
         .trim_start_matches('.')
@@ -102,31 +142,56 @@ fn clean_extension(extension: &str) -> String {
     }
 }
 
+/// The folder to file into, by name. Normally `name`, the one this app
+/// would make. When the library has no such folder but already has one for
+/// the same TMDB id under another name (made for the other media server,
+/// or by other software), that one is used, so a film or series is never
+/// split over two folders and what is already filed is found.
+fn folder_in(library_root: &Path, name: String, tmdb_id: u64) -> String {
+    if library_root.join(&name).is_dir() {
+        return name;
+    }
+    super::shows::folder_with_id(library_root, tmdb_id)
+        .and_then(|folder| Some(folder.file_name()?.to_str()?.to_owned()))
+        .unwrap_or(name)
+}
+
 impl MovieName<'_> {
-    /// `Title (Year) [tmdbid-N]`
+    /// `Title (Year) [tmdbid-N]`, or `Title (Year) {tmdb-N}` for Plex.
     pub fn folder_name(&self) -> String {
         format!(
-            "{} [tmdbid-{}]",
+            "{} {}",
             base_name(self.title, self.year),
-            self.tmdb_id
+            self.server.id_tag(self.tmdb_id)
         )
     }
 
-    /// Path of the film's file below the movies library root.
+    /// Path of the film's file below the movies library root. A folder the
+    /// library already has for this film is used as it is named.
     ///
     /// `version` distinguishes several files for one film (`Widescreen`,
-    /// `Extended`); Jellyfin groups them when each starts with the folder name.
+    /// `Extended`). Jellyfin groups them when each starts with the folder
+    /// name and ` - `; Plex lists each as an edition from its
+    /// `{edition-…}` tag (with Plex Pass; without, it still keeps them
+    /// together as versions of the one film).
     pub fn file_path(
         &self,
         library_root: &Path,
         version: Option<&str>,
         extension: &str,
     ) -> PathBuf {
-        let folder = self.folder_name();
+        let folder = folder_in(library_root, self.folder_name(), self.tmdb_id);
         let ext = clean_extension(extension);
-        let file = match version.map(sanitize_component).filter(|v| v != "Untitled") {
-            Some(version) => format!("{folder} - {version}.{ext}"),
-            None => format!("{folder}.{ext}"),
+        let version = version
+            .map(|v| sanitize_component(&v.replace(['{', '}'], "")))
+            .filter(|v| v != "Untitled");
+        let file = match (version, self.server) {
+            (Some(version), MediaServer::Jellyfin) => format!("{folder} - {version}.{ext}"),
+            (Some(version), MediaServer::Plex) => {
+                let edition: String = version.chars().take(MAX_EDITION_CHARS).collect();
+                format!("{folder} {{edition-{}}}.{ext}", edition.trim_end())
+            }
+            (None, _) => format!("{folder}.{ext}"),
         };
         library_root.join(&folder).join(file)
     }
@@ -140,29 +205,30 @@ impl MovieName<'_> {
         extension: &str,
     ) -> PathBuf {
         library_root
-            .join(self.folder_name())
-            .join(kind.folder())
+            .join(folder_in(library_root, self.folder_name(), self.tmdb_id))
+            .join(kind.folder(self.server))
             .join(extra_file(name, extension))
     }
 }
 
 impl SeriesName<'_> {
-    /// `Series (Year) [tmdbid-N]`
+    /// `Series (Year) [tmdbid-N]`, or `Series (Year) {tmdb-N}` for Plex.
     pub fn folder_name(&self) -> String {
         format!(
-            "{} [tmdbid-{}]",
+            "{} {}",
             base_name(self.title, self.year),
-            self.tmdb_id
+            self.server.id_tag(self.tmdb_id)
         )
     }
 
-    /// Path of an episode file below the shows library root.
+    /// Path of an episode file below the shows library root. A folder the
+    /// library already has for this series is used as it is named.
     ///
     /// `last_episode` is set for a file holding several consecutive episodes,
-    /// giving `S01E01-E02`. Season 0 is Jellyfin's home for specials.
+    /// giving `S01E01-E02`. Season 0 is where both servers look for specials.
     ///
     /// `episode_name`, when TMDB gives a real one, follows the code:
-    /// `Friends (1994) S02E03 - The One with the Thumb.mkv`. Jellyfin reads
+    /// `Friends (1994) S02E03 - The One with the Thumb.mkv`. The server reads
     /// the code, and the name is there for people.
     pub fn episode_path(
         &self,
@@ -183,7 +249,7 @@ impl SeriesName<'_> {
             None => format!("{code}.{}", clean_extension(extension)),
         };
         library_root
-            .join(self.folder_name())
+            .join(folder_in(library_root, self.folder_name(), self.tmdb_id))
             .join(format!("Season {season:02}"))
             .join(file)
     }
@@ -199,15 +265,15 @@ impl SeriesName<'_> {
         extension: &str,
     ) -> PathBuf {
         library_root
-            .join(self.folder_name())
+            .join(folder_in(library_root, self.folder_name(), self.tmdb_id))
             .join(format!("Season {season:02}"))
-            .join(kind.folder())
+            .join(kind.folder(self.server))
             .join(extra_file(name, extension))
     }
 }
 
-/// The kinds of bonus feature Jellyfin tells apart, each by its own folder
-/// beside the film or inside the season.
+/// The kinds of bonus feature Jellyfin and Plex tell apart, each by its own
+/// folder beside the film or inside the season.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExtraKind {
@@ -223,17 +289,26 @@ pub enum ExtraKind {
 }
 
 impl ExtraKind {
-    /// Jellyfin's name for the folder.
-    pub fn folder(self) -> &'static str {
-        match self {
-            Self::Extras => "extras",
-            Self::BehindTheScenes => "behind the scenes",
-            Self::DeletedScenes => "deleted scenes",
-            Self::Featurettes => "featurettes",
-            Self::Interviews => "interviews",
-            Self::Scenes => "scenes",
-            Self::Shorts => "shorts",
-            Self::Trailers => "trailers",
+    /// The server's name for the folder.
+    pub fn folder(self, server: MediaServer) -> &'static str {
+        match (server, self) {
+            (MediaServer::Jellyfin, Self::Extras) => "extras",
+            (MediaServer::Jellyfin, Self::BehindTheScenes) => "behind the scenes",
+            (MediaServer::Jellyfin, Self::DeletedScenes) => "deleted scenes",
+            (MediaServer::Jellyfin, Self::Featurettes) => "featurettes",
+            (MediaServer::Jellyfin, Self::Interviews) => "interviews",
+            (MediaServer::Jellyfin, Self::Scenes) => "scenes",
+            (MediaServer::Jellyfin, Self::Shorts) => "shorts",
+            (MediaServer::Jellyfin, Self::Trailers) => "trailers",
+            // Plex has no "extras" folder; "Other" is its catch-all.
+            (MediaServer::Plex, Self::Extras) => "Other",
+            (MediaServer::Plex, Self::BehindTheScenes) => "Behind The Scenes",
+            (MediaServer::Plex, Self::DeletedScenes) => "Deleted Scenes",
+            (MediaServer::Plex, Self::Featurettes) => "Featurettes",
+            (MediaServer::Plex, Self::Interviews) => "Interviews",
+            (MediaServer::Plex, Self::Scenes) => "Scenes",
+            (MediaServer::Plex, Self::Shorts) => "Shorts",
+            (MediaServer::Plex, Self::Trailers) => "Trailers",
         }
     }
 }
@@ -336,6 +411,7 @@ mod tests {
             title: "Bridget Jones's Diary",
             year: Some(2001),
             tmdb_id: 634,
+            server: MediaServer::Jellyfin,
         };
         assert_eq!(
             movie.folder_name(),
@@ -365,11 +441,132 @@ mod tests {
     }
 
     #[test]
+    fn plex_paths() {
+        let movie = MovieName {
+            title: "Bridget Jones's Diary",
+            year: Some(2001),
+            tmdb_id: 634,
+            server: MediaServer::Plex,
+        };
+        let root = Path::new("/lib/Movies");
+        assert_eq!(
+            movie.file_path(root, None, "mkv"),
+            Path::new(
+                "/lib/Movies/Bridget Jones's Diary (2001) {tmdb-634}/Bridget Jones's Diary (2001) {tmdb-634}.mkv"
+            )
+        );
+        // A second cut is an edition, with braces of its own taken out and
+        // the name kept within what Plex shows.
+        assert_eq!(
+            movie.file_path(root, Some("Extended {Cut}"), "mkv"),
+            Path::new(
+                "/lib/Movies/Bridget Jones's Diary (2001) {tmdb-634}/Bridget Jones's Diary (2001) {tmdb-634} {edition-Extended Cut}.mkv"
+            )
+        );
+        let long = movie.file_path(root, Some(&"Very Long Edition Name ".repeat(4)), "mkv");
+        assert!(
+            long.ends_with(
+                "Bridget Jones's Diary (2001) {tmdb-634} {edition-Very Long Edition Name Very Long}.mkv"
+            ),
+            "{long:?}"
+        );
+        assert_eq!(
+            movie.extra_path(root, ExtraKind::Extras, "Extra 1", "mkv"),
+            Path::new("/lib/Movies/Bridget Jones's Diary (2001) {tmdb-634}/Other/Extra 1.mkv")
+        );
+        assert_eq!(
+            movie.extra_path(root, ExtraKind::BehindTheScenes, "Making Of", "mkv"),
+            Path::new(
+                "/lib/Movies/Bridget Jones's Diary (2001) {tmdb-634}/Behind The Scenes/Making Of.mkv"
+            )
+        );
+
+        let series = SeriesName {
+            title: "Friends",
+            year: Some(1994),
+            tmdb_id: 1668,
+            server: MediaServer::Plex,
+        };
+        let root = Path::new("/lib/Shows");
+        assert_eq!(
+            series.episode_path(root, 1, 1, Some(2), Some("Pilot"), "mkv"),
+            Path::new(
+                "/lib/Shows/Friends (1994) {tmdb-1668}/Season 01/Friends (1994) S01E01-E02 - Pilot.mkv"
+            )
+        );
+        assert_eq!(
+            series.season_extra_path(root, 2, ExtraKind::DeletedScenes, "Gag Reel", "mkv"),
+            Path::new(
+                "/lib/Shows/Friends (1994) {tmdb-1668}/Season 02/Deleted Scenes/Gag Reel.mkv"
+            )
+        );
+    }
+
+    #[test]
+    fn a_folder_the_library_already_has_is_used_as_it_is_named() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path();
+        // Filed for Jellyfin, then the setting changed to Plex.
+        std::fs::create_dir(root.join("Heat (1995) [tmdbid-949]")).unwrap();
+        std::fs::create_dir(root.join("Renamed By Hand {tmdb-1668}")).unwrap();
+        // Another film whose id merely starts the same way.
+        std::fs::create_dir(root.join("Other (2000) [tmdbid-9490]")).unwrap();
+
+        let heat = MovieName {
+            title: "Heat",
+            year: Some(1995),
+            tmdb_id: 949,
+            server: MediaServer::Plex,
+        };
+        assert_eq!(
+            heat.file_path(root, None, "mkv"),
+            root.join("Heat (1995) [tmdbid-949]/Heat (1995) [tmdbid-949].mkv")
+        );
+        assert_eq!(
+            heat.extra_path(root, ExtraKind::Trailers, "Trailer", "mkv"),
+            root.join("Heat (1995) [tmdbid-949]/Trailers/Trailer.mkv")
+        );
+        // The name this app would give is unchanged; only filing follows
+        // what is there.
+        assert_eq!(heat.folder_name(), "Heat (1995) {tmdb-949}");
+
+        let friends = SeriesName {
+            title: "Friends",
+            year: Some(1994),
+            tmdb_id: 1668,
+            server: MediaServer::Jellyfin,
+        };
+        assert_eq!(
+            friends.episode_path(root, 2, 3, None, None, "mkv"),
+            root.join("Renamed By Hand {tmdb-1668}/Season 02/Friends (1994) S02E03.mkv")
+        );
+
+        // With its own folder present, that one wins.
+        std::fs::create_dir(root.join("Heat (1995) {tmdb-949}")).unwrap();
+        assert_eq!(
+            heat.file_path(root, None, "mkv"),
+            root.join("Heat (1995) {tmdb-949}/Heat (1995) {tmdb-949}.mkv")
+        );
+        // A film the library does not have gets a new folder.
+        let alien = MovieName {
+            title: "Alien",
+            year: Some(1979),
+            tmdb_id: 348,
+            server: MediaServer::Plex,
+        };
+        assert_eq!(
+            alien.file_path(root, None, "mkv"),
+            root.join("Alien (1979) {tmdb-348}/Alien (1979) {tmdb-348}.mkv")
+        );
+    }
+
+    #[test]
     fn movie_without_year_and_with_awkward_title() {
         let movie = MovieName {
             title: "Mission: Impossible",
             year: None,
             tmdb_id: 954,
+            server: MediaServer::Jellyfin,
         };
         assert_eq!(
             movie.file_path(Path::new("Movies"), None, "mp4"),
@@ -385,6 +582,7 @@ mod tests {
             title: "Friends",
             year: Some(1994),
             tmdb_id: 1668,
+            server: MediaServer::Jellyfin,
         };
         let root = Path::new("/lib/Shows");
         assert_eq!(
