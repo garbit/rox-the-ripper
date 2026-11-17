@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { runtime } from "../lib/format";
+import { filmName, runtime } from "../lib/format";
 import { useApp } from "../lib/store";
 import type { MovieCandidate, MovieChoice, MovieSummary } from "../lib/types";
 import { Icon } from "./Icon";
@@ -25,7 +25,8 @@ function lengthNote(candidate: MovieCandidate): string | null {
 
 /**
  * Suggestions for a disc, plus a search of TMDB, as cards to pick from.
- * Picking the chosen card again un-picks it.
+ * Picking a card commits to it: the list folds away into one "selected" row
+ * with a way to change it.
  */
 export function FilmPicker({
   candidates,
@@ -47,6 +48,27 @@ export function FilmPicker({
   const searching = useAction();
   const [query, setQuery] = useState(initialQuery);
   const [results, setResults] = useState<MovieSummary[] | null>(null);
+  const [browsing, setBrowsing] = useState(false);
+
+  if (picked && !browsing) {
+    return (
+      <div className="picked">
+        <Poster path={picked.poster_path} title={picked.title} size="sm" />
+        <span className="picked__name">{filmName(picked)}</span>
+        <span className="picked__tick">
+          <Icon name="check" size={13} />
+          Selected
+        </span>
+        <button type="button" className="btn btn--sm" disabled={disabled} onClick={() => setBrowsing(true)}>
+          Change
+        </button>
+      </div>
+    );
+  }
+  const pick = (choice: MovieChoice | null) => {
+    setBrowsing(false);
+    onPick(choice);
+  };
 
   const search = (event: FormEvent) => {
     event.preventDefault();
@@ -97,7 +119,7 @@ export function FilmPicker({
                   className={`filmcard${on ? " filmcard--on" : ""}`}
                   aria-pressed={on}
                   disabled={disabled}
-                  onClick={() => onPick(on ? null : toChoice(movie))}
+                  onClick={() => pick(on ? null : toChoice(movie))}
                 >
                   <Poster path={movie.poster_path} title={movie.title} size="md" />
                   <span className="filmcard__title">{movie.title}</span>

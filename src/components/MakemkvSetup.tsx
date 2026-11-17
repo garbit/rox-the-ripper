@@ -79,15 +79,12 @@ export function MakemkvInstall({ update = false }: { update?: boolean }) {
           )}
           {!step && (
             <p className="mkinstall__small muted">
-              Rox downloads the official installer from makemkv.com, checks it against the checksum MakeMKV
-              publishes, and copies MakeMKV into Applications{update ? ", moving the old copy to the Trash" : ""}.
-              About 45 MB. Installing this way accepts MakeMKV's licence agreement, the same one you would
-              see opening the installer yourself.
+              From makemkv.com, checked against MakeMKV's published checksum. Installing accepts MakeMKV's licence.
             </p>
           )}
         </>
       )}
-      {done && step?.step === "done" && <Banner tone="ok">{stepText(step)} Rox found it and is ready to use it.</Banner>}
+      {done && step?.step === "done" && <Banner tone="ok">{stepText(step)}</Banner>}
       {action.error && <Banner tone="err">{action.error}</Banner>}
 
       {byHand && !done && (
@@ -147,8 +144,7 @@ export function MakemkvKeyForm() {
   return (
     <form className="keyform" onSubmit={submit}>
       <p className="keyform__help">
-        Or keep this version going with a key. MakeMKV is free for DVDs while it is in beta, and posts a free
-        key on its forum; copy the key that starts with <code>T-</code>.{" "}
+        Or enter a key.{" "}
         <button type="button" className="link" onClick={() => void backend.openUrl(MAKEMKV_BETA_KEY)}>
           Get the free beta key
           <Icon name="external" size={12} />

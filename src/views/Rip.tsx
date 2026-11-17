@@ -6,7 +6,7 @@ import { Icon } from "../components/Icon";
 import { JobRow } from "../components/JobRow";
 import { Banner, ConfirmButton, Page, Poster, ProgressBar, useAction } from "../components/ui";
 import { blockerCopy } from "../lib/copy";
-import { clockTime, filmName, jobName, percent, plural, runtime, size, speed, timeLeft } from "../lib/format";
+import { clockTime, jobName, percent, plural, size, speed, timeLeft } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
 import type { Job, MovieChoice, Progress } from "../lib/types";
 
@@ -252,16 +252,6 @@ export function Rip() {
   );
 }
 
-/** Seconds since the Unix epoch, ticking once a second. */
-function useNow(): number {
-  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
-  useEffect(() => {
-    const tick = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000);
-    return () => clearInterval(tick);
-  }, []);
-  return now;
-}
-
 /** A single-title film the app isn't sure about, still ripping: it can be named now. */
 function canNameNow(job: Job): boolean {
   return (
@@ -305,18 +295,12 @@ function working(job: Job | undefined, progress: Progress | undefined, stop: Rea
     return {
       ...base,
       fraction: null,
-      eyebrow: "Step 1 of 5 · Reading the disc",
+      eyebrow: "Reading the disc",
       headline: name,
       detail: (
         <>
           <span className="stage__facts">
-            {[preparing(progress), elapsed != null ? `${clockTime(elapsed)} so far` : null]
-              .filter(Boolean)
-              .join(" · ")}
-          </span>
-          <span className="stage__aside">
-            MakeMKV reads the whole layout of the disc before anything can be copied. This usually takes about
-            a minute; a scratched disc can take longer.
+            {[preparing(progress), elapsed != null ? clockTime(elapsed) : null].filter(Boolean).join(" · ")}
           </span>
         </>
       ),
@@ -327,9 +311,9 @@ function working(job: Job | undefined, progress: Progress | undefined, stop: Rea
     return {
       ...base,
       fraction: null,
-      eyebrow: "Step 2 of 5 · Working out what this is",
+      eyebrow: "Identifying",
       headline: name,
-      detail: "Looking it up on TMDB by name and running time. A few seconds.",
+      detail: "Looking it up on TMDB.",
       bar: null,
     };
   }
@@ -337,7 +321,6 @@ function working(job: Job | undefined, progress: Progress | undefined, stop: Rea
   // Ripping (or a moment either side of it).
   const fraction = progress?.stage === "rip" ? progress.fraction : null;
   const many = progress != null && progress.title_count > 1;
-  const main = job.titles.find((t) => t.title_id === job.main_title) ?? job.titles[0];
   const read = bytesRead(job, progress);
   const active = progress?.active_secs ?? null;
   const rate = read && active && active >= 10 ? read.done / active : null;
@@ -353,31 +336,19 @@ function working(job: Job | undefined, progress: Progress | undefined, stop: Rea
         ]
       : [
           preparing(progress),
-          elapsed != null ? `${clockTime(elapsed)} so far` : null,
+          elapsed != null ? clockTime(elapsed) : null,
           many ? `title ${progress.title_index} of ${progress.title_count}` : null,
         ];
 
-  const named = job.chosen_during_rip && job.choice;
   return {
     ...base,
     fraction,
-    eyebrow: "Step 3 of 5 · Copying it off the disc",
+    eyebrow: "Copying",
     headline: name,
     detail: (
       <>
         <span className="stage__facts">{facts.filter(Boolean).join(" · ")}</span>
-        {fraction == null && (
-          <span className="stage__aside">
-            MakeMKV opens the disc once more before it starts copying. About a minute, then the copy itself
-            runs at the drive's speed{main ? `; a ${runtime(main.duration_secs)} film usually takes 25 to 50 minutes` : ""}.
-          </span>
-        )}
-        {!job.choice && !canNameNow(job) && job.kind === "tv" && (
-          <span className="stage__aside">TV episodes it couldn't place will wait in Needs review.</span>
-        )}
-        {named && (
-          <span className="stage__aside">You named this film; it will be filed as soon as the copy is done.</span>
-        )}
+
       </>
     ),
     bar: fraction ?? phase,
@@ -385,42 +356,24 @@ function working(job: Job | undefined, progress: Progress | undefined, stop: Rea
   };
 }
 
-/** The five steps of a disc, with where it is now. */
-function RipSteps({ job, progress }: { job: Job; progress: Progress | undefined }) {
-  const now = useNow();
+/** The steps of a disc, with where it is now. */
+function RipSteps({ job }: { job: Job; progress: Progress | undefined }) {
   const at = job.state === "scanning" ? 0 : job.state === "identifying" ? 1 : job.state === "ripping" ? 2 : 3;
-  const identified = job.choice
-    ? filmName(job.choice)
-    : job.kind === "tv"
-      ? "TV episodes"
-      : job.kind === "unknown"
-        ? "Couldn't tell a film from episodes"
-        : "Not sure which film yet";
-  const steps: { label: string; detail?: string }[] = [
-    { label: "Read the disc", detail: at === 0 ? preparing(progress) : `${plural(job.titles.length, "title")} to copy` },
-    { label: "Work out what it is", detail: at > 1 ? identified : undefined },
-    { label: "Copy it off the disc" },
-    { label: "Check the copy is complete" },
-    { label: job.kind === "tv" ? "File the episodes in your library" : "File it in your library" },
-  ];
+  const steps = ["Read", "Identify", "Copy", "Check", "File"];
   return (
-    <section className="ripsteps" aria-label="Progress through this disc">
-      <ol>
-        {steps.map((step, index) => {
-          const state = index < at ? "done" : index === at ? "now" : "next";
-          return (
-            <li key={step.label} className={`ripstep ripstep--${state}`}>
-              <span className="ripstep__mark" aria-hidden="true">
-                {state === "done" ? <Icon name="check" size={12} /> : index + 1}
-              </span>
-              <span className="ripstep__label">{step.label}</span>
-              {step.detail && state !== "next" && <span className="ripstep__detail">{step.detail}</span>}
-            </li>
-          );
-        })}
-      </ol>
-      <p className="ripsteps__clock muted">This disc so far: {clockTime(now - job.created_at)}</p>
-    </section>
+    <ol className="ripsteps" aria-label="Progress through this disc">
+      {steps.map((label, index) => {
+        const state = index < at ? "done" : index === at ? "now" : "next";
+        return (
+          <li key={label} className={`ripstep ripstep--${state}`}>
+            <span className="ripstep__mark" aria-hidden="true">
+              {state === "done" ? <Icon name="check" size={11} /> : index + 1}
+            </span>
+            {label}
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -428,21 +381,24 @@ function RipSteps({ job, progress }: { job: Job; progress: Progress | undefined 
 function NameWhileRipping({ job }: { job: Job }) {
   const { backend } = useApp();
   const action = useAction();
-  const choose = (choice: MovieChoice | null) => void action.run(() => backend.chooseDuringRip(job.id, choice));
-  const picked = job.chosen_during_rip ? job.choice : null;
+  const saved = job.chosen_during_rip ? job.choice : null;
+  // Shown at once; the app catches up a moment later.
+  const [picked, setPicked] = useState<MovieChoice | null>(saved);
+  useEffect(() => setPicked(saved), [saved?.tmdb_id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const choose = (choice: MovieChoice | null) => {
+    const before = picked;
+    setPicked(choice);
+    void action.run(() => backend.chooseDuringRip(job.id, choice)).then((ok) => {
+      if (!ok) setPicked(before);
+    });
+  };
 
   return (
     <section className="namenow">
       <div className="namenow__head">
-        <Icon name="inbox" size={18} />
-        <div>
-          <h2>{picked ? `Will be filed as ${filmName(picked)}` : "Which film is this?"}</h2>
-          <p className="muted">
-            {picked
-              ? "As soon as the copy is done, no review needed. Pick another to change it, or click it again to undo."
-              : `Rox isn't sure, so ${job.candidates.length > 0 ? "these are its best guesses" : "search for it"}. Pick it now and it's filed the moment the copy finishes. Otherwise it waits in Needs review for you.`}
-          </p>
-        </div>
+        <h2>{picked ? "Filed as this when the copy finishes" : "Which film is this?"}</h2>
+        {!picked && <p className="muted">Pick it now and it's filed when the copy finishes.</p>}
       </div>
       {action.error && <Banner tone="err">{action.error}</Banner>}
       <FilmPicker

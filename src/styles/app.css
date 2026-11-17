@@ -1260,29 +1260,18 @@
 /* ---- Steps of the disc being ripped ---- */
 
 .ripsteps {
-  display: grid;
-  gap: 10px;
-  margin-top: 14px;
-  padding: 14px 18px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--panel);
-}
-
-.ripsteps ol {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-  gap: 10px 14px;
-  margin: 0;
-  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 12px 0 0;
+  padding: 0 4px;
   list-style: none;
 }
 
 .ripstep {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: start;
-  column-gap: 7px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   color: var(--text-3);
   font-size: 12.5px;
 }
@@ -1290,19 +1279,12 @@
 .ripstep__mark {
   display: grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
   border: 1.5px solid var(--line-strong);
   border-radius: 50%;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
-}
-
-.ripstep__detail {
-  grid-column: 2;
-  max-width: 220px;
-  color: var(--text-2);
-  font-size: 11.5px;
 }
 
 .ripstep--done {
@@ -1326,16 +1308,6 @@
   color: var(--accent);
 }
 
-.ripstep--now .ripstep__detail {
-  font-weight: 400;
-}
-
-.ripsteps__clock {
-  margin: 0;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
 /* ---- Naming a film while it rips ---- */
 
 .namenow {
@@ -1350,14 +1322,8 @@
 }
 
 .namenow__head {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-}
-
-.namenow__head > .icon {
-  margin-top: 2px;
-  color: var(--accent);
+  display: grid;
+  gap: 2px;
 }
 
 .namenow__head h2 {
@@ -1556,4 +1522,35 @@
   white-space: nowrap;
   -webkit-user-select: text;
   user-select: text;
+}
+
+/* ---- A chosen film ---- */
+
+.picked {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+
+.picked .poster--sm {
+  width: 36px;
+}
+
+.picked__name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.picked__tick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
 }

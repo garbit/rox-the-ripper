@@ -120,10 +120,7 @@ export function Setup() {
                 )}
               </p>
             ) : (
-              <p>
-                MakeMKV is the free program that reads discs. Rox drives it but can't include it, so it's
-                installed separately: one click below.
-              </p>
+              <p>The free program that reads discs.</p>
             )}
             {(makemkv.status !== "ok" || refusal) && <MakemkvInstall update={makemkv.status === "ok"} />}
             {refusal && <MakemkvKeyForm />}
@@ -143,10 +140,7 @@ export function Setup() {
               )
             }
           >
-            <p>
-              TMDB is the free film database Rox uses to work out what a disc is and to name it the way Jellyfin
-              expects. It needs a key of your own; getting one takes about five minutes.
-            </p>
+            <p>The free film database Rox uses to name discs. About five minutes.</p>
             {tmdb.status !== "ok" && <TmdbGuide />}
             {tmdb.status === "ok" && changingKey && <TmdbKeyForm onDone={() => setChangingKey(false)} />}
           </Step>

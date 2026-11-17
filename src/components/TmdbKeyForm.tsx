@@ -186,7 +186,7 @@ export function TmdbGuide() {
         </button>
         {shown === 0 && (
           <div className="guide__body">
-            <p>TMDB is a free film database. Sign up with any email address, then click the link TMDB emails you.</p>
+            <p>Sign up, then confirm the email TMDB sends you.</p>
             <div className="guide__actions">
               <button type="button" className="btn btn--primary btn--sm" onClick={open(TMDB_SIGNUP)}>
                 Open the sign-up page
@@ -208,9 +208,7 @@ export function TmdbGuide() {
         {shown === 1 && (
           <div className="guide__body">
             <p>
-              Open TMDB's API page (log in if asked) and click <strong>Create</strong>, or the “click here” link to
-              request an API key. Choose <strong>Developer</strong>, accept the terms, then fill in the form. It
-              asks about the app; these answers are fine:
+              On TMDB's API page, request a key as a <strong>Developer</strong> and fill in the form with these:
             </p>
             <div className="copyfields">
               <CopyField label="Type of use" value="Personal" />
@@ -221,7 +219,6 @@ export function TmdbGuide() {
                 value="Names my own DVD rips so they show up properly in my home Jellyfin library. Personal, non-commercial use."
               />
             </div>
-            <p className="muted">It also asks for your own name and address. The key appears straight away.</p>
             <div className="guide__actions">
               <button type="button" className="btn btn--primary btn--sm" onClick={open(TMDB_KEY_PAGE)}>
                 Open TMDB's API page
@@ -247,9 +244,7 @@ export function TmdbGuide() {
         {shown === 2 && (
           <div className="guide__body">
             <p>
-              On TMDB's API page, copy the long <strong>API Read Access Token</strong> (it starts with{" "}
-              <code>eyJ</code>). The shorter <strong>API Key</strong> works too. Paste it here; Rox checks it
-              with TMDB straight away.
+              Copy the <strong>API Read Access Token</strong> from TMDB's API page and paste it here.
             </p>
             <TmdbKeyForm />
             <button type="button" className="link" onClick={open(TMDB_KEY_PAGE)}>
