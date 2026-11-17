@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../components/Icon";
 import { Banner, Chip, Empty, Page, PathText, Poster, RevealButton, useAction } from "../components/ui";
 import { dayLabel, plural, runtime, size } from "../lib/format";
@@ -46,7 +46,8 @@ export function Library() {
   const [tab, setTab] = useState<Tab>("films");
   const [sort, setSort] = useState<Sort>("title");
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<string | null>(null);
+  /** Index into the list on screen of the title whose sheet is open. */
+  const [open, setOpen] = useState<number | null>(null);
 
   const load = () =>
     void loading.run(async () => {
@@ -108,9 +109,10 @@ export function Library() {
   }
 
   const empty = view.films.length === 0 && view.shows.length === 0;
-  const film = tab === "films" ? view.films.find((f) => f.folder + f.files[0]?.path === selected) : undefined;
-  const show = tab === "shows" ? view.shows.find((s) => s.folder === selected) : undefined;
   const list = tab === "films" ? films : shows;
+  const film = tab === "films" && open != null ? films[open] : undefined;
+  const show = tab === "shows" && open != null ? shows[open] : undefined;
+  const step = (by: number) => setOpen((i) => (i == null ? i : Math.min(list.length - 1, Math.max(0, i + by))));
 
   return (
     <Page title="Library" wide actions={refresh}>
@@ -142,10 +144,10 @@ export function Library() {
                   type="button"
                   role="tab"
                   aria-selected={tab === t}
-                  className={`segmented__item${tab === t ? " segmented__item--on" : ""}`}
+                  className={tab === t ? "segmented--on" : undefined}
                   onClick={() => {
                     setTab(t);
-                    setSelected(null);
+                    setOpen(null);
                   }}
                 >
                   {t === "films" ? "Films" : "Shows"} <span className="muted">{(t === "films" ? view.films : view.shows).length}</span>
@@ -176,20 +178,18 @@ export function Library() {
             {filling && ` · fetching posters (${view.missing} to go)`}
           </p>
 
-          <div className={`library${selected ? " library--detail" : ""}`}>
+          <div className="library">
             {list.length === 0 ? (
               <p className="muted">Nothing matches “{query}”.</p>
             ) : (
               <ul className="films library__grid">
                 {tab === "films"
-                  ? films.map((f) => {
-                      const key = f.folder + f.files[0]?.path;
+                  ? films.map((f, index) => {
                       const d = detailsOf(view, "movie", f.tmdb_id);
                       return (
-                        <li key={key}>
+                        <li key={f.folder + f.files[0]?.path}>
                           <Card
-                            on={selected === key}
-                            onClick={() => setSelected(selected === key ? null : key)}
+                            onClick={() => setOpen(index)}
                             poster={d?.poster_path ?? null}
                             title={d?.title ?? f.title}
                             facts={[f.year ?? d?.year, runtime(f.files[0]?.duration_secs)].filter(Boolean).join(" · ")}
@@ -198,14 +198,13 @@ export function Library() {
                         </li>
                       );
                     })
-                  : shows.map((s) => {
+                  : shows.map((s, index) => {
                       const d = detailsOf(view, "tv", s.tmdb_id);
                       const gaps = s.seasons.reduce((n, x) => n + x.gaps.length, 0);
                       return (
                         <li key={s.folder}>
                           <Card
-                            on={selected === s.folder}
-                            onClick={() => setSelected(selected === s.folder ? null : s.folder)}
+                            onClick={() => setOpen(index)}
                             poster={d?.poster_path ?? null}
                             title={d?.title ?? s.title}
                             facts={`${plural(s.seasons.length, "season")} · ${plural(episodeCount(s), "episode")}`}
@@ -216,8 +215,17 @@ export function Library() {
                     })}
               </ul>
             )}
-            {film && <FilmDetail film={film} details={detailsOf(view, "movie", film.tmdb_id)} onClose={() => setSelected(null)} />}
-            {show && <ShowDetail show={show} details={detailsOf(view, "tv", show.tmdb_id)} onClose={() => setSelected(null)} />}
+            {(film || show) && open != null && (
+              <Sheet
+                onClose={() => setOpen(null)}
+                onPrev={open > 0 ? () => step(-1) : null}
+                onNext={open < list.length - 1 ? () => step(1) : null}
+                position={`${open + 1} of ${list.length}`}
+              >
+                {film && <FilmDetail key={film.folder} film={film} details={detailsOf(view, "movie", film.tmdb_id)} />}
+                {show && <ShowDetail key={show.folder} show={show} details={detailsOf(view, "tv", show.tmdb_id)} />}
+              </Sheet>
+            )}
           </div>
         </>
       )}
@@ -235,14 +243,12 @@ function sortEntries<T extends FilmEntry | ShowEntry>(list: T[], sort: Sort): T[
 }
 
 function Card({
-  on,
   onClick,
   poster,
   title,
   facts,
   flag,
 }: {
-  on: boolean;
   onClick: () => void;
   poster: string | null;
   title: string;
@@ -250,7 +256,7 @@ function Card({
   flag: string | null;
 }) {
   return (
-    <button type="button" className={`filmcard${on ? " filmcard--on" : ""}`} aria-pressed={on} onClick={onClick}>
+    <button type="button" className="filmcard" onClick={onClick}>
       <Poster path={poster} title={title} size="md" />
       <span className="filmcard__title">{title}</span>
       <span className="filmcard__facts">{facts}</span>
@@ -259,53 +265,93 @@ function Card({
   );
 }
 
+/** A title's details over a dimmed library. Esc or a click outside closes it; arrow keys step through titles. */
+function Sheet({
+  children,
+  onClose,
+  onPrev,
+  onNext,
+  position,
+}: {
+  children: ReactNode;
+  onClose: () => void;
+  onPrev: (() => void) | null;
+  onNext: (() => void) | null;
+  position: string;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+      else if (event.key === "ArrowLeft" && onPrev) onPrev();
+      else if (event.key === "ArrowRight" && onNext) onNext();
+      else return;
+      event.preventDefault();
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [onClose, onPrev, onNext]);
+  useEffect(() => panel.current?.focus(), []);
+
+  return (
+    <div className="sheet-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="sheet" role="dialog" aria-modal="true" ref={panel} tabIndex={-1}>
+        <div className="sheet__bar">
+          <button type="button" className="btn btn--quiet btn--sm" disabled={!onPrev} onClick={onPrev ?? undefined} aria-label="Previous title">
+            <span className="flip"><Icon name="chevron" size={14} /></span>
+          </button>
+          <span className="muted sheet__pos">{position}</span>
+          <button type="button" className="btn btn--quiet btn--sm" disabled={!onNext} onClick={onNext ?? undefined} aria-label="Next title">
+            <Icon name="chevron" size={14} />
+          </button>
+          <button type="button" className="btn btn--quiet btn--sm sheet__close" aria-label="Close" onClick={onClose}>
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function DetailHead({
-  poster,
   title,
   year,
   tmdbUrl,
-  onClose,
 }: {
-  poster: string | null;
   title: string;
   year: number | null | undefined;
   tmdbUrl: string | null;
-  onClose: () => void;
 }) {
   const { backend } = useApp();
   return (
-    <header className="libdetail__head">
-      <Poster path={poster} title={title} size="lg" />
-      <div>
-        <h2>
-          {title}
-          {year ? <span className="muted"> ({year})</span> : null}
-        </h2>
-        {tmdbUrl && (
-          <button type="button" className="link" onClick={() => void backend.openUrl(tmdbUrl)}>
-            On TMDB
-            <Icon name="external" size={12} />
-          </button>
-        )}
-      </div>
-      <button type="button" className="btn btn--quiet libdetail__close" aria-label="Close" onClick={onClose}>
-        <Icon name="x" size={14} />
-      </button>
+    <header className="sheet__head">
+      <h2>
+        {title}
+        {year ? <span className="muted"> ({year})</span> : null}
+      </h2>
+      {tmdbUrl && (
+        <button type="button" className="link" onClick={() => void backend.openUrl(tmdbUrl)}>
+          On TMDB
+          <Icon name="external" size={12} />
+        </button>
+      )}
     </header>
   );
 }
 
-function FilmDetail({ film, details, onClose }: { film: FilmEntry; details?: Details; onClose: () => void }) {
+function FilmDetail({ film, details }: { film: FilmEntry; details?: Details }) {
   const main = film.files[0];
   const listed = details?.runtime_mins;
+  const title = details?.title ?? film.title;
   return (
-    <aside className="libdetail">
+    <div className="sheet__content">
+      <Poster path={details?.poster_path ?? null} title={title} size="lg" />
+      <div className="sheet__body">
       <DetailHead
-        poster={details?.poster_path ?? null}
-        title={details?.title ?? film.title}
+        title={title}
         year={film.year ?? details?.year}
         tmdbUrl={film.tmdb_id ? `${TMDB}/movie/${film.tmdb_id}` : null}
-        onClose={onClose}
       />
       {details?.overview && <p className="libdetail__overview">{details.overview}</p>}
       {film.tmdb_id == null && (
@@ -344,20 +390,22 @@ function FilmDetail({ film, details, onClose }: { film: FilmEntry; details?: Det
         </div>
       ))}
       <RevealButton path={main?.path ?? film.folder} />
-    </aside>
+      </div>
+    </div>
   );
 }
 
-function ShowDetail({ show, details, onClose }: { show: ShowEntry; details?: Details; onClose: () => void }) {
+function ShowDetail({ show, details }: { show: ShowEntry; details?: Details }) {
   const sizes = new Map(details?.season_sizes ?? []);
+  const title = details?.title ?? show.title;
   return (
-    <aside className="libdetail">
+    <div className="sheet__content">
+      <Poster path={details?.poster_path ?? null} title={title} size="lg" />
+      <div className="sheet__body">
       <DetailHead
-        poster={details?.poster_path ?? null}
-        title={details?.title ?? show.title}
+        title={title}
         year={show.year ?? details?.year}
         tmdbUrl={show.tmdb_id ? `${TMDB}/tv/${show.tmdb_id}` : null}
-        onClose={onClose}
       />
       {details?.overview && <p className="libdetail__overview">{details.overview}</p>}
       <ul className="seasons">
@@ -388,6 +436,7 @@ function ShowDetail({ show, details, onClose }: { show: ShowEntry; details?: Det
         })}
       </ul>
       <RevealButton path={show.folder} />
-    </aside>
+      </div>
+    </div>
   );
 }

@@ -1579,88 +1579,107 @@
   font-size: 12.5px;
 }
 
-.segmented {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 9px;
-  background: var(--well);
-}
-
-.segmented__item {
-  padding: 5px 12px;
-  border: 0;
-  border-radius: 7px;
-  background: none;
-  color: var(--text-2);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.segmented__item--on {
-  background: var(--accent);
-  color: var(--on-accent);
-}
-
-.segmented__item--on .muted {
-  color: inherit;
-  opacity: 0.8;
-}
-
 .library {
   display: grid;
   gap: 18px;
   align-items: start;
 }
 
-.library--detail {
-  grid-template-columns: minmax(0, 1fr) 340px;
-}
-
-.library__grid {
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-}
-
-/* The library uses the whole window: the more room, the more titles per row. */
-.page__body > .libbar,
-.page__body > .libsummary,
-.page__body > .library {
-  max-width: none;
-}
-
-.libdetail {
-  position: sticky;
-  top: 0;
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
   display: grid;
-  gap: 12px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
+  place-items: center;
+  padding: 32px;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(3px);
+  animation: sheet-fade 0.15s ease-out;
+}
+
+.sheet {
+  display: grid;
+  gap: 14px;
+  width: min(760px, 100%);
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
+  padding: 14px 24px 24px;
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
   background: var(--panel);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+  outline: none;
+  animation: sheet-rise 0.18s ease-out;
 }
 
-.libdetail__head {
+@keyframes sheet-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes sheet-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
+.sheet__bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 -12px;
+}
+
+.sheet__pos {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sheet__close {
+  margin-left: auto;
+}
+
+.flip {
+  display: inline-flex;
+  transform: scaleX(-1);
+}
+
+.sheet__content {
   display: grid;
-  grid-template-columns: 84px minmax(0, 1fr) auto;
-  gap: 12px;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 24px;
   align-items: start;
 }
 
-.libdetail__head .poster--lg {
-  width: 84px;
+.sheet__content > .poster--lg {
+  width: 180px;
 }
 
-.libdetail__head h2 {
-  margin: 2px 0 4px;
-  font-size: 16px;
-  line-height: 1.3;
+.sheet__body {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.sheet__head h2 {
+  margin: 0 0 4px;
+  font-size: 20px;
+  line-height: 1.25;
+}
+
+@media (max-width: 640px) {
+  .sheet__content {
+    grid-template-columns: 1fr;
+  }
 }
 
 .libdetail__overview {
   margin: 0;
   color: var(--text-2);
-  font-size: 12.5px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 .facts {
@@ -1712,4 +1731,19 @@
   background: var(--well);
   font-family: var(--mono);
   font-size: 11px;
+}
+
+/* The library uses the whole window: the more room, the more titles per row. */
+.library__grid {
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+}
+
+.page__body > .libbar,
+.page__body > .libsummary,
+.page__body > .library {
+  max-width: none;
+}
+
+.sheet__body > .btn {
+  justify-self: start;
 }
