@@ -201,7 +201,8 @@ export function Rip() {
       <section className={`stage stage--${scene.disc}`} aria-live="polite">
         <Disc mode={scene.disc} glyph={scene.glyph} fraction={scene.fraction} size={wide ? 232 : 176} />
         <div className="stage__text">
-          {scene.eyebrow && <div className="stage__eyebrow">{scene.eyebrow}</div>}
+          {/* Always there, even empty, so headlines line up from state to state. */}
+          <div className="stage__eyebrow">{scene.eyebrow ?? "\u00a0"}</div>
           <h2 className="stage__headline">{scene.headline}</h2>
           {scene.detail && <p className="stage__detail">{scene.detail}</p>}
           {scene.stats && (
@@ -221,7 +222,7 @@ export function Rip() {
         {scene.poster?.choice && (
           <Poster path={scene.poster.choice.poster_path} title={scene.poster.choice.title} size="lg" />
         )}
-        {current && <RipSteps job={current} progress={progress[current.id]} />}
+        <RipSteps job={current} />
       </section>
 
       {(status.drives?.length ?? 0) > 1 && <Drives />}
@@ -344,12 +345,27 @@ function working(job: Job | undefined, progress: Progress | undefined, stop: Rea
   };
 }
 
-/** The steps of a disc, with where it is now. */
-function RipSteps({ job }: { job: Job; progress: Progress | undefined }) {
-  const at = job.state === "scanning" ? 0 : job.state === "identifying" ? 1 : job.state === "ripping" ? 2 : 3;
+/**
+ * The steps of a disc, with where it is now. With no disc the row is still
+ * laid out, unseen, so the panel doesn't change size when one goes in.
+ */
+function RipSteps({ job }: { job: Job | undefined }) {
+  const at = !job
+    ? -1
+    : job.state === "scanning"
+      ? 0
+      : job.state === "identifying"
+        ? 1
+        : job.state === "ripping"
+          ? 2
+          : 3;
   const steps = ["Read", "Identify", "Copy", "Check", "File"];
   return (
-    <ol className="ripsteps" aria-label="Progress through this disc">
+    <ol
+      className={`ripsteps${job ? "" : " ripsteps--idle"}`}
+      aria-label={job ? "Progress through this disc" : undefined}
+      aria-hidden={job ? undefined : true}
+    >
       {steps.map((label, index) => {
         const state = index < at ? "done" : index === at ? "now" : "next";
         return (

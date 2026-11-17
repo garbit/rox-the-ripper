@@ -303,12 +303,21 @@
 
 /* ---- the stage: what the drive is doing ---- */
 
+/* The panel keeps one size and its parts keep their places whatever the
+   drive is doing, so nothing jumps as a disc goes in and is read: the text
+   hangs from the top, the steps along the foot always have their room, and
+   the minimum height holds the busiest state (copying, with figures). */
 .stage {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 30px;
-  min-height: 236px;
+  grid-template-rows: minmax(0, 1fr) auto;
+  align-items: start;
+  /* Between the text and the poster the space belongs to the poster, so a
+     panel without one doesn't keep an empty gap at its edge. */
+  --stage-gap: 30px;
+  column-gap: 0;
+  row-gap: var(--stage-gap);
+  min-height: 412px;
   padding: 28px 30px;
   border: 1px solid var(--line);
   border-radius: 16px;
@@ -1381,7 +1390,7 @@
 
 @media (max-width: 900px) {
   .stage {
-    gap: 22px;
+    --stage-gap: 22px;
     padding: 22px;
   }
 
@@ -1395,6 +1404,42 @@
 }
 
 /* ---- Steps of the disc being ripped: a track along the foot of the panel ---- */
+
+/* A panel too narrow for disc, figures and poster drops the poster, rather
+   than squeezing the figures into a tall column that outgrows the panel. */
+.stage {
+  container-type: inline-size;
+}
+
+/* The text beside the disc needs about 300px for its figures to sit two
+   to a row; below that they stack and outgrow the panel. Drop the poster
+   first, then use the smaller disc (its inline size, chosen by window width,
+   is overridden: the side pane can make a wide window's panel narrow). */
+@container (max-width: 760px) {
+  .stage .poster--lg {
+    display: none;
+  }
+}
+
+@container (max-width: 580px) {
+  .stage .disc {
+    width: 176px !important;
+    height: 176px !important;
+  }
+}
+
+.stage__text {
+  padding-left: var(--stage-gap);
+}
+
+.stage .poster--lg {
+  margin-left: var(--stage-gap);
+}
+
+/* Nothing is being ripped: the steps keep their room but aren't shown. */
+.ripsteps--idle {
+  visibility: hidden;
+}
 
 .ripsteps {
   display: grid;
@@ -2137,8 +2182,8 @@
   }
 
   .stage {
-    gap: 40px;
-    min-height: 300px;
+    --stage-gap: 40px;
+    min-height: 480px;
     padding: 36px 40px;
   }
 
@@ -2154,12 +2199,6 @@
     max-width: 640px;
   }
 
-  /* With nothing to do, the invitation fills more of the window. */
-  .rip--idle .stage {
-    grid-template-columns: auto auto;
-    justify-content: center;
-    min-height: min(56vh, 520px);
-  }
 }
 
 .recent {
