@@ -999,6 +999,75 @@ impl Engine {
         Ok(())
     }
 
+    /// Notice rips waiting for a person (for review, or for the library)
+    /// whose files were deleted outside the app: a title whose file has gone
+    /// is forgotten, and a rip with none left is marked discarded, so it
+    /// stops being offered for review.
+    ///
+    /// Nothing is concluded while the staging folder's own folder is missing:
+    /// that is an unplugged drive, not deleted files.
+    fn forget_deleted_rips(&self) {
+        let waiting =
+            |state: JobState| matches!(state, JobState::NeedsReview | JobState::WaitingForLibrary);
+        // Looked at without holding the lock: a slow disk mustn't stall the app.
+        let candidates: Vec<(String, JobState, PathBuf, Vec<PathBuf>)> = self
+            .lock()
+            .jobs
+            .iter()
+            .filter(|job| waiting(job.state))
+            .map(|job| {
+                let files = job.titles.iter().filter_map(|t| t.file.clone()).collect();
+                (job.id.clone(), job.state, job.staging_dir.clone(), files)
+            })
+            .collect();
+        let mut gone: Vec<(String, JobState, Vec<PathBuf>)> = Vec::new();
+        for (id, state, staging, files) in candidates {
+            let reachable = staging.parent().is_some_and(Path::is_dir);
+            let missing: Vec<PathBuf> = files.into_iter().filter(|f| !f.exists()).collect();
+            if reachable && !missing.is_empty() {
+                gone.push((id, state, missing));
+            }
+        }
+        if gone.is_empty() {
+            return;
+        }
+
+        let mut changed = Vec::new();
+        {
+            let mut shared = self.lock();
+            for (id, state, missing) in gone {
+                // Settled meanwhile (filed, discarded): leave it be.
+                let Some(job) = shared
+                    .jobs
+                    .iter_mut()
+                    .find(|j| j.id == id && j.state == state)
+                else {
+                    continue;
+                };
+                for title in &mut job.titles {
+                    if title.file.as_ref().is_some_and(|f| missing.contains(f)) {
+                        title.file = None;
+                    }
+                }
+                if job.titles.iter().all(|t| t.file.is_none()) {
+                    remove_job_files(job);
+                    job.state = JobState::Discarded;
+                    job.review = None;
+                    job.finished_at = Some(unix_now());
+                    job.note = Some("Its files were deleted outside RoxTheRipper.".to_owned());
+                }
+                changed.push(job.clone());
+            }
+        }
+        if changed.is_empty() {
+            return;
+        }
+        self.persist();
+        for job in changed {
+            self.emit(Event::Job(Box::new(job)));
+        }
+    }
+
     /// Try again to file a job whose move failed or is waiting for the library.
     pub fn retry_job(&self, job_id: &str) -> Result<(), CommandError> {
         let job = {
@@ -1223,6 +1292,7 @@ impl Engine {
             if shutdown.is_cancelled() {
                 break;
             }
+            self.forget_deleted_rips();
             let settings = self.settings();
             let makemkv = match self.gate(&settings) {
                 Ok(makemkv) => makemkv,
@@ -3517,6 +3587,40 @@ fi
                 bench.engine.discard_job(&job.id),
                 Err(CommandError::WrongState)
             ));
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_rip_whose_files_are_deleted_by_hand_leaves_the_review_queue() {
+            let bench = Bench::start(&[], true);
+            let job = bench.job_in(JobState::NeedsReview).await;
+            fs::remove_dir_all(&job.staging_dir).unwrap();
+
+            bench.engine.forget_deleted_rips();
+
+            let job = bench.job_in(JobState::Discarded).await;
+            assert_eq!(job.review, None);
+            assert!(job.titles.iter().all(|t| t.file.is_none()));
+            assert!(job.note.is_some());
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_rip_on_an_unplugged_drive_stays_in_the_review_queue() {
+            let bench = Bench::start(&[], true);
+            let job = bench.job_in(JobState::NeedsReview).await;
+            let file = job.main_file().unwrap().clone();
+            // As if the staging drive were unplugged: its folder is gone too.
+            let staging_root = job.staging_dir.parent().unwrap().to_owned();
+            let away = staging_root.with_extension("away");
+            fs::rename(&staging_root, &away).unwrap();
+
+            bench.engine.forget_deleted_rips();
+
+            let still = bench.engine.job(&job.id).unwrap();
+            assert_eq!(still.state, JobState::NeedsReview);
+            assert_eq!(still.main_file(), Some(&file));
+            fs::rename(&away, &staging_root).unwrap();
             bench.engine.shutdown();
         }
 
