@@ -1,6 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { TmdbKeyForm } from "../components/TmdbKeyForm";
 import { Banner, Page, PathText, Switch, useAction } from "../components/ui";
+import { languageOptions } from "../lib/languages";
 import { useApp } from "../lib/store";
 import type { AudioPolicy, SubtitlePolicy } from "../lib/types";
 
@@ -52,7 +53,6 @@ const SUBTITLES: { value: SubtitlePolicy; label: string }[] = [
   { value: "none", label: "No subtitles" },
 ];
 
-const LANGUAGE_TAG = /^[a-z]{2,3}(-[A-Z]{2})?$/;
 
 export function Settings() {
   const { state, backend, saveSettings, useMoviesFolder, useShowsFolder } = useApp();
@@ -62,15 +62,7 @@ export function Settings() {
 
   const save = (patch: Parameters<typeof saveSettings>[0]) => void action.run(() => saveSettings(patch));
 
-  // Text boxes save when you leave them, so half-typed values are never stored.
-  const [language, setLanguage] = useState(settings.language);
-  useEffect(() => setLanguage(settings.language), [settings.language]);
-  const languageOk = LANGUAGE_TAG.test(language.trim());
-  const commitLanguage = () => {
-    const tag = language.trim();
-    if (!languageOk) return;
-    if (tag !== settings.language) save({ language: tag });
-  };
+  const languages = useMemo(() => languageOptions(settings.language), [settings.language]);
 
   const minutes = Math.round(settings.min_length_secs / 60);
   const [minLength, setMinLength] = useState(String(minutes));
@@ -153,22 +145,20 @@ export function Settings() {
         </Row>
         <Row
           label="My language"
-          help={
-            languageOk
-              ? "Film titles are fetched in this language, and it decides which audio and subtitle tracks count as yours. Written like en-GB or fr-FR."
-              : "Write it as a language and country, like en-GB or fr-FR."
-          }
+          help="Film titles are fetched in this language and country's spelling, and it decides which audio and subtitle tracks count as yours."
         >
-          <input
-            className={`input input--short${languageOk ? "" : " input--bad"}`}
-            value={language}
-            onChange={(e) => setLanguage(e.target.value)}
-            onBlur={commitLanguage}
-            onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+          <select
+            className="select"
+            value={settings.language}
             aria-label="My language"
-            aria-invalid={!languageOk}
-            spellCheck={false}
-          />
+            onChange={(e) => save({ language: e.target.value })}
+          >
+            {languages.map((option) => (
+              <option key={option.tag} value={option.tag}>
+                {option.label}
+              </option>
+            ))}
+          </select>
         </Row>
         <Row
           label="Look discs up on TheDiscDB"
