@@ -121,9 +121,18 @@ export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-/** "3.7 of 6.6 GB": a size out of a total, naming the unit once when both share it. */
+/**
+ * "0.8 of 4.4 GB": a size out of a total, both in the total's unit so the
+ * figure stays short ("845 MB of 4.4 GB" would not fit a progress tile).
+ */
 export function sizeOf(done: number, total: number): string {
-  const [a, b] = [size(done), size(total)];
-  const unit = (text: string) => text.split(" ")[1];
-  return unit(a) === unit(b) ? `${a.split(" ")[0]} of ${b}` : `${a} of ${b}`;
+  const gb = (bytes: number) => bytes / 1024 ** 3;
+  if (gb(total) < 1) return `${Math.round(done / 1024 ** 2)} of ${size(total)}`;
+  const d = gb(done);
+  return `${d.toFixed(d >= 10 ? 0 : 1)} of ${size(total)}`;
+}
+
+/** Time left for a tile already labelled "Time left": "26 min", "1 h 5 min". */
+export function timeLeftShort(secs: number | null): string | null {
+  return timeLeft(secs)?.replace(/^about /, "").replace(/ left$/, "").replace("less than a minute", "under 1 min") ?? null;
 }

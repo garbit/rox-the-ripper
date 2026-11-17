@@ -1924,11 +1924,12 @@
 
 /* ---- Rip ---- */
 
-/* Equal, fixed-width tiles: their size depends on the space available,
-   never on the figures inside, so nothing shifts as the numbers change. */
+/* Equal tiles whose width depends only on the space available, never on
+   the figures inside, so nothing shifts as the numbers change. 134px holds
+   the longest figure any tile shows ("999 of 999 MB") without cutting it. */
 .stats {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(134px, 1fr));
   gap: 8px;
   max-width: 720px;
   margin: 14px 0 0;
@@ -1939,6 +1940,11 @@
   padding: 8px 12px;
   border-radius: 10px;
   background: var(--well);
+}
+
+/* "Now" holds words, not a figure. */
+.stats__tile--wide {
+  grid-column: span 2;
 }
 
 .stats__tile dt {

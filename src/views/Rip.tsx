@@ -6,7 +6,7 @@ import { Icon } from "../components/Icon";
 import { JobRow, jobStatus } from "../components/JobRow";
 import { Banner, Chip, ConfirmButton, Page, Poster, ProgressBar, useAction } from "../components/ui";
 import { blockerCopy } from "../lib/copy";
-import { clockTime, dayLabel, jobName, percent, plural, sizeOf, speed, timeLeft, timeOfDay } from "../lib/format";
+import { clockTime, dayLabel, jobName, percent, plural, sizeOf, speed, timeLeftShort, timeOfDay } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
 import type { Job, MovieChoice, Progress } from "../lib/types";
 
@@ -207,9 +207,9 @@ export function Rip() {
           {scene.stats && (
             <dl className="stats">
               {scene.stats.map(([label, value]) => (
-                <div className="stats__tile" key={label}>
+                <div className={`stats__tile${label === "Now" ? " stats__tile--wide" : ""}`} key={label}>
                   <dt>{label}</dt>
-                  <dd>{value}</dd>
+                  <dd title={value}>{value}</dd>
                 </div>
               ))}
             </dl>
@@ -322,7 +322,7 @@ function working(job: Job | undefined, progress: Progress | undefined, stop: Rea
           ["Copied", percent(fraction)],
           ...(read ? ([["Read", sizeOf(read.done, read.total)]] as [string, string][]) : []),
           ["Speed", rate ? speed(rate) : "…"],
-          ["Time left", timeLeft(progress?.eta_secs ?? null)?.replace(/ left$/, "") ?? "…"],
+          ["Time left", timeLeftShort(progress?.eta_secs ?? null) ?? "…"],
           ...titleOf,
         ]
       : [["Now", preparing(progress)], ["Time so far", elapsed != null ? clockTime(elapsed) : "0:00"], ...titleOf];
