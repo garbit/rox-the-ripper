@@ -120,8 +120,8 @@ Dock.
 
 The app only shows changes once it has been rebuilt:
 
-1. Wait until no disc is being ripped. Quitting mid-rip stops the rip, and that
-   disc has to be ripped again from the start.
+1. Wait until no disc is being ripped. Quitting mid-rip stops the rip (the
+   app asks first), and that disc has to be ripped again from the start.
 2. Quit the app (⌘Q).
 3. From the project folder:
 
@@ -155,10 +155,30 @@ pnpm dev             # just the window, in a browser, against scripted data
 `nodrive`, `expired`, `empty`) to see
 a screen in that state, and add `&theme=light` to see it in light mode.
 
-To try the real app without touching your settings or your drive, start it with
-`ROX_CONFIG_DIR=<an empty folder>` (settings and the job list go there),
-`ROX_NO_TRAY=1` (never opens the tray) and `ROX_MAKEMKV_SETTINGS_FILE=none`
-(leaves MakeMKV's own settings alone).
+To try the real app while your own copy is open, build the **test copy**:
+
+```sh
+pnpm app:test        # target/release/bundle/macos/Rox the Ripper Test.app
+```
+
+It has its own name, app ID and program name (`rox-the-ripper-test`), so it
+runs alongside the real app, and quitting or stopping it by name cannot reach
+the real one. It keeps its own settings and job list too (in a
+`rox-the-ripper-test` folder beside the real app's), so it never sees your
+rips. Stop a copy you started by its process ID, never by name.
+
+To go further, start either copy with `ROX_CONFIG_DIR=<an empty folder>`
+(settings and the job list go there), `ROX_NO_TRAY=1` (never opens the tray)
+and `ROX_MAKEMKV_SETTINGS_FILE=none` (leaves MakeMKV's own settings alone).
+
+### If the app closes in the middle of a rip
+
+If the app is closed unexpectedly (a crash, or something stopping it) while
+MakeMKV is copying a disc, MakeMKV may carry on by itself. When the app opens
+again it waits for that copy to finish, showing its progress, then checks the
+file's running time against the disc, as it does after every rip. A complete
+file is filed as normal and the disc ejected; a partial one is deleted and the
+disc ripped again.
 
 ## Development
 

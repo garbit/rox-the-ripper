@@ -1,4 +1,5 @@
-//! The only operating-system-specific code: finding MakeMKV and opening the tray.
+//! The only operating-system-specific code: finding MakeMKV, opening the tray
+//! and spotting a rip MakeMKV carried on with after the app closed.
 
 use std::path::{Path, PathBuf};
 
@@ -114,6 +115,46 @@ async fn eject_impl(_device: Option<&str>) -> Result<(), EjectError> {
     Err(EjectError::Unsupported)
 }
 
+/// True while a `makemkvcon` is writing into `dir`: one left running when the
+/// app closed in the middle of a rip. Found by the folder in its arguments.
+pub async fn makemkv_writing_into(dir: &Path) -> bool {
+    writing_into_impl(dir).await
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn writing_into_impl(dir: &Path) -> bool {
+    let Ok(output) = Command::new("ps")
+        .args(["-A", "-ww", "-o", "args="])
+        .output()
+        .await
+    else {
+        return false;
+    };
+    // Each title is ripped into its own folder inside the job's: `<dir>/t00`.
+    let inside = format!("{}/", dir.display());
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| runs_makemkvcon(line) && line.contains(&inside))
+}
+
+/// True when a process's command line starts MakeMKV's own program, rather
+/// than merely mentioning it (as `grep makemkvcon` would).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn runs_makemkvcon(command_line: &str) -> bool {
+    // The program's path may hold spaces; its options start with " -".
+    let program = command_line
+        .split_once(" -")
+        .map_or(command_line, |(program, _)| program)
+        .trim_end();
+    program.ends_with("/makemkvcon") || program == "makemkvcon"
+}
+
+// Not yet on Windows: the leftover rip is then judged as soon as the app opens.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+async fn writing_into_impl(_dir: &Path) -> bool {
+    false
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn run(tool: &'static str, args: &[&str]) -> Result<(), EjectError> {
     let output = Command::new(tool)
@@ -136,6 +177,22 @@ async fn run(tool: &'static str, args: &[&str]) -> Result<(), EjectError> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn only_makemkvcon_itself_counts_as_a_leftover_rip() {
+        use super::runs_makemkvcon;
+        assert!(runs_makemkvcon(
+            "/Applications/MakeMKV.app/Contents/MacOS/makemkvcon --robot --progress=-same \
+             mkv disc:0 0 /Users/me/Staging/1-film/t00"
+        ));
+        assert!(runs_makemkvcon(
+            "/opt/My Tools/makemkvcon -r mkv disc:0 0 /tmp/1-film/t00"
+        ));
+        assert!(!runs_makemkvcon("grep makemkvcon /tmp/1-film/"));
+        assert!(!runs_makemkvcon("zsh -c ps -A | grep makemkvcon"));
+        assert!(!runs_makemkvcon("/usr/bin/makemkvcon-helper --x"));
+    }
+
     use super::*;
 
     #[test]

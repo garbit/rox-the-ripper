@@ -20,6 +20,7 @@ use super::model::{
 };
 use super::pipeline::{
     self, FileProbe, FilingPlan, Library, Pipeline, PipelineError, PipelineEvent, Tray,
+    check_running_time,
 };
 use super::store;
 use crate::classify::DiscKind;
@@ -47,6 +48,12 @@ pub trait Host: Send + Sync + 'static {
 
     /// Open the drive tray.
     fn eject(&self, device: Option<&str>) -> impl Future<Output = Result<(), EjectError>> + Send;
+
+    /// True while a `makemkvcon` left over from before the app last closed is
+    /// still writing into `dir`.
+    fn rip_running_into(&self, dir: &Path) -> impl Future<Output = bool> + Send {
+        platform::makemkv_writing_into(dir)
+    }
 }
 
 /// The real thing: TMDB over the network and this computer's drive.
@@ -310,7 +317,7 @@ impl Engine {
             warnings.push(set_aside_note(&paths.jobs, &error.to_string()));
             Vec::new()
         });
-        let recovered = recover(&mut jobs, unix_now());
+        let recovered = interrupt_scans(&mut jobs, unix_now());
 
         let (events, _) = broadcast::channel(256);
         let engine = Self {
@@ -347,7 +354,13 @@ impl Engine {
 
     /// Run until [`Engine::shutdown`] is called.
     pub async fn run<H: Host>(&self, host: H) {
-        tokio::join!(self.drive_loop(&host), self.filing_loop());
+        tokio::join!(
+            async {
+                self.pick_up_rips(&host).await;
+                self.drive_loop(&host).await;
+            },
+            self.filing_loop()
+        );
     }
 
     /// Stop both loops and whatever `makemkvcon` is doing.
@@ -1100,6 +1113,136 @@ impl Engine {
         false
     }
 
+    // ---- rips left behind ------------------------------------------------
+
+    /// Deal with rips the app was in the middle of when it last closed, before
+    /// anything touches the drive. MakeMKV may have carried on without it:
+    /// wait for a copy that is still writing, then keep the files if they are
+    /// complete (the same check as after every rip) and send them on as if
+    /// the rip had ended normally. Anything short is deleted and the disc is
+    /// ripped again.
+    async fn pick_up_rips<H: Host>(&self, host: &H) {
+        let left: Vec<String> = self
+            .lock()
+            .jobs
+            .iter()
+            .filter(|job| job.state == JobState::Ripping)
+            .map(|job| job.id.clone())
+            .collect();
+        for id in left {
+            let Some(job) = self.job(&id) else {
+                continue;
+            };
+            if host.rip_running_into(&job.staging_dir).await {
+                self.set_status(|status| {
+                    status.activity = Activity::Working { job_id: id.clone() };
+                });
+                if !self.wait_for_leftover_rip(host, &job).await {
+                    // Closing again: the job is judged next time.
+                    return;
+                }
+            }
+            self.keep_or_redo(host, &id).await;
+        }
+    }
+
+    /// Wait for a leftover `makemkvcon` to finish, showing how far it has got
+    /// from the size of what it has written. False if the app closes first.
+    async fn wait_for_leftover_rip<H: Host>(&self, host: &H, job: &Job) -> bool {
+        let expected: u64 = job.titles.iter().filter_map(|t| t.size_bytes).sum();
+        let started = Instant::now();
+        let at_start = staged_bytes(&job.staging_dir);
+        while host.rip_running_into(&job.staging_dir).await {
+            let done = staged_bytes(&job.staging_dir);
+            let watched = started.elapsed();
+            // Time left from the rate seen since the app reopened.
+            let eta_secs = (watched >= Duration::from_secs(15) && done > at_start).then(|| {
+                let rate = (done - at_start) as f64 / watched.as_secs_f64();
+                (expected.saturating_sub(done) as f64 / rate).round() as u32
+            });
+            let fraction = (expected > 0).then(|| (done as f32 / expected as f32).min(0.99));
+            self.emit(Event::Progress(Progress {
+                job_id: job.id.clone(),
+                stage: Stage::Rip,
+                task: "Finishing the rip MakeMKV carried on with while the app was closed"
+                    .to_owned(),
+                fraction,
+                title_index: 1,
+                title_count: job.titles.len().max(1) as u32,
+                eta_secs,
+                elapsed_secs: watched.as_secs() as u32,
+                active_secs: None,
+                phase_fraction: fraction,
+                phase_number: 3,
+            }));
+            tokio::select! {
+                () = self.inner.shutdown.cancelled() => return false,
+                () = tokio::time::sleep(self.inner.options.poll_interval) => {}
+            }
+        }
+        true
+    }
+
+    /// Keep a left-behind rip whose every title is complete, or delete it.
+    async fn keep_or_redo<H: Host>(&self, host: &H, id: &str) {
+        let Some(job) = self.job(id) else {
+            return;
+        };
+        let complete: Option<Vec<(u32, PathBuf)>> = job
+            .titles
+            .iter()
+            .map(|title| {
+                let file = only_video_in(&job.staging_dir.join(format!("t{:02}", title.title_id)))?;
+                check_running_time(&FileProbe, title.duration_secs, &file).ok()?;
+                Some((title.title_id, file))
+            })
+            .collect();
+        let Some(files) = complete.filter(|files| !files.is_empty()) else {
+            // Short or missing: the disc is ripped again if it is still in.
+            self.end_without_files(id, JobState::Interrupted, None);
+            return;
+        };
+
+        let (state, review) = after_pick_up(&job);
+        self.update_job(id, |job| {
+            for (title_id, file) in files {
+                if let Some(title) = job.titles.iter_mut().find(|t| t.title_id == title_id) {
+                    title.size_bytes = fs::metadata(&file)
+                        .map(|m| m.len())
+                        .ok()
+                        .or(title.size_bytes);
+                    title.file = Some(file);
+                }
+            }
+            job.state = state;
+            job.review = review;
+            job.note = Some("MakeMKV finished this rip while the app was closed.".to_owned());
+        });
+        if state == JobState::Moving {
+            self.inner.filing.notify_one();
+        } else if let Some(job) = self.job(id) {
+            self.emit(Event::Notice(Notice {
+                kind: NoticeKind::NeedsReview,
+                title: format!("Needs review: {}", job.display_name()),
+                body: "It is ripped and waiting for you to say what it is.".to_owned(),
+                job_id: Some(id.to_owned()),
+            }));
+        }
+
+        // The disc is done with, as after any rip.
+        let ejected = self.settings().auto_eject && self.eject(host, None).await;
+        self.lock().handled = (!ejected).then(|| job.label.clone());
+        self.set_status(|status| {
+            status.activity = if ejected {
+                Activity::WaitingForDisc { tray_open: true }
+            } else {
+                Activity::DiscFinished {
+                    job_id: Some(id.to_owned()),
+                }
+            };
+        });
+    }
+
     // ---- filing queue ----------------------------------------------------
 
     async fn filing_loop(&self) {
@@ -1524,11 +1667,15 @@ fn find_job<'a>(jobs: &'a mut [Job], id: &str) -> Result<&'a mut Job, CommandErr
         .ok_or(CommandError::UnknownJob)
 }
 
-/// Jobs caught mid-disc by a crash or quit cannot be resumed: MakeMKV has no
-/// way to continue a file. Their partial files are removed.
-fn recover(jobs: &mut [Job], now: u64) -> bool {
+/// Jobs caught reading or identifying a disc by a crash or quit start again
+/// from scratch; any files are removed. Rips are left for
+/// [`Engine::pick_up_rips`], as MakeMKV may have finished them on its own.
+fn interrupt_scans(jobs: &mut [Job], now: u64) -> bool {
     let mut changed = false;
-    for job in jobs.iter_mut().filter(|job| job.state.uses_drive()) {
+    for job in jobs
+        .iter_mut()
+        .filter(|job| job.state.uses_drive() && job.state != JobState::Ripping)
+    {
         remove_job_files(job);
         for title in &mut job.titles {
             title.file = None;
@@ -1538,6 +1685,55 @@ fn recover(jobs: &mut [Job], now: u64) -> bool {
         changed = true;
     }
     changed
+}
+
+/// Where a rip picked up after a restart goes next: on to filing when it was
+/// identified (or named during the rip), otherwise to review. The reason for
+/// review is worked out again from what the job recorded.
+fn after_pick_up(job: &Job) -> (JobState, Option<ReviewReason>) {
+    let identified = !job.titles.is_empty() && job.titles.iter().all(|t| t.target.is_some());
+    let named = job.chosen_during_rip && job.choice.is_some() && can_choose_during_rip(job);
+    if identified || named {
+        return (JobState::Moving, None);
+    }
+    let reason = match job.kind {
+        Some(JobKind::Tv) => ReviewReason::Tv,
+        Some(JobKind::Movie) if job.titles.len() > 1 => ReviewReason::SeveralFeatures,
+        Some(JobKind::Movie) if job.candidates.is_empty() => ReviewReason::NoMatch,
+        Some(JobKind::Movie) => ReviewReason::NotConfident,
+        Some(JobKind::Unknown) | None => ReviewReason::UnknownKind,
+    };
+    (JobState::NeedsReview, Some(reason))
+}
+
+/// The one video file MakeMKV wrote into a title's folder, if there is
+/// exactly one.
+fn only_video_in(dir: &Path) -> Option<PathBuf> {
+    let mut videos = fs::read_dir(dir).ok()?.filter_map(|entry| {
+        let path = entry.ok()?.path();
+        let is_mkv = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("mkv"));
+        (is_mkv && path.is_file()).then_some(path)
+    });
+    let first = videos.next()?;
+    videos.next().is_none().then_some(first)
+}
+
+/// Bytes written so far into a job's title folders.
+fn staged_bytes(job_dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(job_dir) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| is_title_folder(&entry.path()))
+        .filter_map(|entry| fs::read_dir(entry.path()).ok())
+        .flatten()
+        .filter_map(|file| file.ok()?.metadata().ok())
+        .filter(fs::Metadata::is_file)
+        .map(|m| m.len())
+        .sum()
 }
 
 /// True for the folders each title is ripped into: `t00`, `t01`, and so on.
@@ -1702,20 +1898,27 @@ mod tests {
         let bystander = staging.join("keep.txt");
         fs::write(&bystander, b"not ours").unwrap();
 
-        let mut ripping = Job::new("5-disc".into(), "DISC".into(), job_dir.clone(), 5);
-        ripping.state = JobState::Ripping;
+        let mut scanning = Job::new("5-disc".into(), "DISC".into(), job_dir.clone(), 5);
+        scanning.state = JobState::Scanning;
         let mut waiting = Job::new("4-disc".into(), "DISC".into(), staging.join("4-disc"), 4);
         waiting.state = JobState::NeedsReview;
-        let mut jobs = vec![ripping, waiting];
+        let mut ripping = Job::new("3-disc".into(), "DISC".into(), staging.join("3-disc"), 3);
+        ripping.state = JobState::Ripping;
+        let mut jobs = vec![scanning, waiting, ripping];
 
-        assert!(recover(&mut jobs, 9));
+        assert!(interrupt_scans(&mut jobs, 9));
 
         assert_eq!(jobs[0].state, JobState::Interrupted);
         assert_eq!(jobs[0].finished_at, Some(9));
         assert!(!job_dir.exists());
         assert_eq!(jobs[1].state, JobState::NeedsReview, "left as it was");
+        assert_eq!(
+            jobs[2].state,
+            JobState::Ripping,
+            "left for the pick-up step"
+        );
         assert!(bystander.exists());
-        assert!(!recover(&mut jobs, 10), "nothing left to recover");
+        assert!(!interrupt_scans(&mut jobs, 10), "nothing left to interrupt");
     }
 
     #[test]
@@ -1823,7 +2026,7 @@ mod tests {
     #[cfg(unix)]
     mod with_a_fake_makemkv {
         use std::os::unix::fs::PermissionsExt;
-        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
         use super::*;
         use crate::identify::testing::{Fake, FakeBoth, FakeTv};
@@ -1872,6 +2075,8 @@ fi
             tools: PathBuf,
             films: Vec<(u64, &'static str, u32, Option<u32>)>,
             ejects: Arc<AtomicU32>,
+            /// Stands for a `makemkvcon` left running by an earlier session.
+            leftover: Arc<AtomicBool>,
         }
 
         impl Host for FakeHost {
@@ -1889,6 +2094,10 @@ fi
                 fs::write(self.tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap();
                 Ok(())
             }
+
+            async fn rip_running_into(&self, _dir: &Path) -> bool {
+                self.leftover.load(Ordering::SeqCst)
+            }
         }
 
         struct Bench {
@@ -1897,6 +2106,7 @@ fi
             movies: PathBuf,
             staging: PathBuf,
             ejects: Arc<AtomicU32>,
+            leftover: Arc<AtomicBool>,
             events: broadcast::Receiver<Event>,
         }
 
@@ -1904,15 +2114,18 @@ fi
             /// A disc is in the drive and the app is set up. `mark_library`
             /// decides whether the films folder is usable yet.
             fn start(films: &[(u64, &'static str, u32, Option<u32>)], mark_library: bool) -> Self {
-                Self::start_with(films, mark_library, |_| {})
+                Self::start_with(films, mark_library, false, |_, _| Vec::new())
             }
 
-            /// As `start`, with `before` run on the films folder before the
-            /// app starts watching the drive.
+            /// As `start`, with `before` run on the films and staging folders
+            /// before the app opens; the jobs it returns are what the app
+            /// finds from an earlier session. `leftover` says whether a
+            /// `makemkvcon` from that session is still running.
             fn start_with(
                 films: &[(u64, &'static str, u32, Option<u32>)],
                 mark_library: bool,
-                before: impl FnOnce(&Path),
+                leftover: bool,
+                before: impl FnOnce(&Path, &Path) -> Vec<Job>,
             ) -> Self {
                 let dir = TempDir::new().unwrap();
                 let tools = dir.path().join("tools");
@@ -1923,7 +2136,7 @@ fi
                 if mark_library {
                     mark_library_root(&movies).unwrap();
                 }
-                before(&movies);
+                let earlier = before(&movies, &staging);
 
                 let script = tools.join("makemkvcon");
                 fs::write(&script, SCRIPT).unwrap();
@@ -1935,6 +2148,10 @@ fi
                 fs::write(tools.join("film.mkv"), mkv_claiming(7909)).unwrap();
 
                 let paths = AppPaths::in_dir(&dir.path().join("config"));
+                if !earlier.is_empty() {
+                    fs::create_dir_all(paths.jobs.parent().unwrap()).unwrap();
+                    store::save(&paths.jobs, &earlier).unwrap();
+                }
                 Settings {
                     movies_dir: movies.clone(),
                     staging_dir: staging.clone(),
@@ -1960,12 +2177,14 @@ fi
                 );
                 let (_, events) = engine.subscribe();
                 let ejects = Arc::new(AtomicU32::new(0));
+                let leftover = Arc::new(AtomicBool::new(leftover));
                 tokio::spawn({
                     let engine = engine.clone();
                     let host = FakeHost {
                         tools,
                         films: films.to_vec(),
                         ejects: ejects.clone(),
+                        leftover: leftover.clone(),
                     };
                     async move { engine.run(host).await }
                 });
@@ -1975,6 +2194,7 @@ fi
                     movies,
                     staging,
                     ejects,
+                    leftover,
                     events,
                 }
             }
@@ -2052,10 +2272,11 @@ fi
 
         #[tokio::test]
         async fn a_film_already_in_the_library_is_not_ripped_again() {
-            let mut bench = Bench::start_with(&[FISHER_KING], true, |movies| {
+            let mut bench = Bench::start_with(&[FISHER_KING], true, false, |movies, _| {
                 let filed = movies.join(FILED_AS);
                 fs::create_dir_all(filed.parent().unwrap()).unwrap();
                 fs::write(filed, b"an earlier rip").unwrap();
+                Vec::new()
             });
 
             let job = bench.job_in(JobState::Done).await;
@@ -2186,6 +2407,119 @@ fi
             bench.engine.shutdown();
         }
 
+        /// A film the app was ripping when it last closed, with whatever is in
+        /// its title folder: `ripped`, or nothing at all.
+        fn left_ripping(movies: &Path, staging: &Path, ripped: Option<&[u8]>) -> Vec<Job> {
+            let id = "1700000000-dvd-video".to_owned();
+            let job_dir = staging.join(&id);
+            if let Some(bytes) = ripped {
+                fs::create_dir_all(job_dir.join("t00")).unwrap();
+                fs::write(job_dir.join("t00/B1_t00.mkv"), bytes).unwrap();
+            }
+            let mut job = Job::new(id, "DVD_VIDEO".into(), job_dir, 1_700_000_000);
+            job.state = JobState::Ripping;
+            job.kind = Some(JobKind::Movie);
+            job.main_title = Some(0);
+            job.choice = Some(MovieChoice {
+                tmdb_id: 177,
+                title: "The Fisher King".into(),
+                year: Some(1991),
+                poster_path: None,
+            });
+            job.titles = vec![RippedTitle {
+                title_id: 0,
+                duration_secs: Some(7909),
+                size_bytes: Some(7_051_618_304),
+                file: None,
+                target: Some(movies.join(FILED_AS)),
+            }];
+            vec![job]
+        }
+
+        #[tokio::test]
+        async fn a_rip_makemkv_finished_after_the_app_closed_is_filed_not_redone() {
+            let mut bench = Bench::start_with(&[FISHER_KING], true, false, |movies, staging| {
+                left_ripping(movies, staging, Some(&mkv_claiming(7909)))
+            });
+
+            let job = bench.job_in(JobState::Done).await;
+
+            assert_eq!(
+                job.id, "1700000000-dvd-video",
+                "the earlier job, not a new one"
+            );
+            assert_eq!(
+                fs::read(bench.movies.join(FILED_AS)).unwrap(),
+                mkv_claiming(7909)
+            );
+            assert!(!job.staging_dir.exists());
+            assert_eq!(
+                bench.ejects.load(Ordering::SeqCst),
+                1,
+                "the disc is ejected"
+            );
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert_eq!(bench.engine.snapshot().jobs.len(), 1, "not ripped again");
+            assert!(bench.notices().contains(&NoticeKind::Done));
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_rip_cut_short_by_the_app_closing_is_deleted_and_redone() {
+            let bench = Bench::start_with(&[FISHER_KING], true, false, |movies, staging| {
+                // What MakeMKV leaves when it is stopped part way: unreadable.
+                left_ripping(movies, staging, Some(b"half a film"))
+            });
+
+            // The disc is ripped afresh as a new job, and filed.
+            let fresh = bench.job_in(JobState::Done).await;
+            assert_ne!(fresh.id, "1700000000-dvd-video");
+            let jobs = bench.engine.snapshot().jobs;
+            let earlier = jobs
+                .iter()
+                .find(|j| j.id == "1700000000-dvd-video")
+                .unwrap();
+            assert_eq!(earlier.state, JobState::Interrupted);
+            assert!(!earlier.staging_dir.exists(), "the partial file is gone");
+            assert!(bench.movies.join(FILED_AS).is_file());
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn the_app_waits_for_a_leftover_makemkv_before_judging_its_rip() {
+            let mut bench = Bench::start_with(&[FISHER_KING], true, true, |movies, staging| {
+                left_ripping(movies, staging, Some(b"still being written"))
+            });
+
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let snapshot = bench.engine.snapshot();
+            assert_eq!(snapshot.jobs.len(), 1, "the drive is left alone");
+            assert_eq!(snapshot.jobs[0].state, JobState::Ripping);
+            assert_eq!(
+                snapshot.status.activity,
+                Activity::Working {
+                    job_id: "1700000000-dvd-video".into()
+                }
+            );
+            let mut progress = false;
+            while let Ok(event) = bench.events.try_recv() {
+                progress |=
+                    matches!(event, Event::Progress(p) if p.job_id == "1700000000-dvd-video");
+            }
+            assert!(progress, "how far it has got is shown");
+            assert_eq!(bench.ejects.load(Ordering::SeqCst), 0);
+
+            // MakeMKV finishes the file and exits.
+            let job_dir = bench.staging.join("1700000000-dvd-video");
+            fs::write(job_dir.join("t00/B1_t00.mkv"), mkv_claiming(7909)).unwrap();
+            bench.leftover.store(false, Ordering::SeqCst);
+
+            let job = bench.job_in(JobState::Done).await;
+            assert_eq!(job.id, "1700000000-dvd-video");
+            assert!(bench.movies.join(FILED_AS).is_file());
+            bench.engine.shutdown();
+        }
+
         #[tokio::test]
         async fn nothing_touches_the_drive_until_setup_is_finished() {
             let bench = Bench::start(&[FISHER_KING], true);
@@ -2212,6 +2546,7 @@ fi
                     tools: bench._dir.path().join("tools"),
                     films: Vec::new(),
                     ejects: ejects.clone(),
+                    leftover: Arc::new(AtomicBool::new(false)),
                 };
                 async move { engine.run(host).await }
             });

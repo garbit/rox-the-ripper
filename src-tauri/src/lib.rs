@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rox_core::identify::{Metadata, MetadataError, MovieSummary};
@@ -28,7 +29,9 @@ use rox_core::source::scan_folder;
 use serde::Serialize;
 use tauri::async_runtime::JoinHandle;
 use tauri::ipc::Channel;
-use tauri::{Manager, RunEvent, State};
+use tauri::menu::{Menu, MenuItem, MenuItemKind};
+use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio::sync::broadcast::error::RecvError;
 
 /// Development: keep settings and the job list in this folder, not the user's.
@@ -72,6 +75,77 @@ struct App {
     plan: Mutex<Option<OrganisePlan>>,
     /// The engine's loops, joined at exit.
     running: Mutex<Option<JoinHandle<()>>>,
+    /// The "a disc is being ripped" question is on screen.
+    asking_to_quit: AtomicBool,
+}
+
+/// Menu id of the app's own Quit item, which asks first during a rip.
+const QUIT: &str = "quit";
+
+/// Quit, unless a disc is being read: then ask first, as quitting stops the
+/// rip and the disc has to be ripped again from the start.
+fn quit_when_sure(app: &AppHandle) {
+    let state = app.state::<App>();
+    if !state.engine.is_busy() {
+        app.exit(0);
+        return;
+    }
+    if state.asking_to_quit.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message(
+            "Quitting stops the rip and deletes what has been copied so far. \
+             The disc is ripped again from the start next time.",
+        )
+        .title("A disc is being ripped")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Stop and quit".to_owned(),
+            "Keep ripping".to_owned(),
+        ))
+        .show(move |stop| {
+            handle
+                .state::<App>()
+                .asking_to_quit
+                .store(false, Ordering::SeqCst);
+            if stop {
+                handle.exit(0);
+            }
+        });
+}
+
+/// The standard menus, with Quit replaced by one that asks during a rip
+/// (macOS quits at once from the standard item, with no chance to ask).
+fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::default(app)?;
+    if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
+        let mut replaced = false;
+        for item in app_menu.items()? {
+            if let MenuItemKind::Predefined(predefined) = &item
+                && predefined.text()?.starts_with("Quit")
+            {
+                app_menu.remove(predefined)?;
+                replaced = true;
+            }
+        }
+        if replaced {
+            let name = &app.package_info().name;
+            app_menu.append(&MenuItem::with_id(
+                app,
+                QUIT,
+                format!("Quit {name}"),
+                true,
+                Some("CmdOrCtrl+Q"),
+            )?)?;
+        }
+    }
+    Ok(menu)
 }
 
 type CommandResult<T> = Result<T, String>;
@@ -492,10 +566,21 @@ async fn organise_undo(app: State<'_, App>) -> CommandResult<Option<UndoReport>>
     }))
 }
 
-fn app_paths() -> AppPaths {
-    match std::env::var_os(ENV_CONFIG_DIR) {
-        Some(dir) => AppPaths::in_dir(Path::new(&dir)),
-        None => AppPaths::standard().unwrap_or_else(|| AppPaths::in_dir(Path::new("."))),
+/// Where settings and jobs live. A test copy of the app (built with
+/// `tauri.test.conf.json`) keeps its own, beside the real app's, so it never
+/// sees or touches the real rips.
+fn app_paths(test_copy: bool) -> AppPaths {
+    if let Some(dir) = std::env::var_os(ENV_CONFIG_DIR) {
+        return AppPaths::in_dir(Path::new(&dir));
+    }
+    let standard = AppPaths::standard().unwrap_or_else(|| AppPaths::in_dir(Path::new(".")));
+    match standard.settings.parent() {
+        Some(dir) if test_copy => {
+            let mut name = dir.file_name().unwrap_or_default().to_owned();
+            name.push("-test");
+            AppPaths::in_dir(&dir.with_file_name(name))
+        }
+        _ => standard,
     }
 }
 
@@ -508,7 +593,9 @@ fn engine_options() -> Options {
 }
 
 pub fn run() {
-    let engine = Engine::open(app_paths(), engine_options());
+    let context = tauri::generate_context!();
+    let test_copy = context.config().identifier.ends_with(".test");
+    let engine = Engine::open(app_paths(test_copy), engine_options());
     for warning in engine.warnings() {
         eprintln!("rox: {warning}");
     }
@@ -532,6 +619,20 @@ pub fn run() {
             host,
             plan: Mutex::new(None),
             running: Mutex::new(None),
+            asking_to_quit: AtomicBool::new(false),
+        })
+        .menu(menu)
+        .on_menu_event(|app, event| {
+            if event.id() == QUIT {
+                quit_when_sure(app);
+            }
+        })
+        .on_window_event(|window, event| {
+            // Closing the window quits the app, so it asks the same question.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                quit_when_sure(window.app_handle());
+            }
         })
         .setup(move |app| {
             let running = tauri::async_runtime::spawn({
@@ -571,10 +672,19 @@ pub fn run() {
             library_catalogue,
             library_fill_details,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("the app could not start");
 
     app.run(|app, event| {
+        if let RunEvent::ExitRequested {
+            code: None, api, ..
+        } = &event
+            && app.state::<App>().engine.is_busy()
+        {
+            // Asked to quit by some other route mid-rip: ask first.
+            api.prevent_exit();
+            quit_when_sure(app);
+        }
         if let RunEvent::Exit = event {
             // Stop `makemkvcon` with the app: left running, it would keep the
             // drive busy with nothing listening to it.

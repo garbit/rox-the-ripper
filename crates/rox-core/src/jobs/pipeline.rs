@@ -667,25 +667,12 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe> Pipeline<'
     /// Check the ripped file is complete: it must report a running time that
     /// matches the scan.
     fn verify(&self, title: &Title, file: &Path) -> Result<(), PipelineError> {
-        let fail = |detail: String| PipelineError::Verify {
-            title: title.id,
-            detail,
-        };
-        let info = self.probe.probe(file).map_err(|e| fail(e.to_string()))?;
-        let Some(actual) = info.duration_secs else {
-            return Err(fail("the file records no running time".to_owned()));
-        };
-        if let Some(expected) = title.duration_secs {
-            let allowed = (f64::from(expected) * DURATION_TOLERANCE).max(2.0);
-            if f64::from(actual.abs_diff(expected)) > allowed {
-                return Err(fail(format!(
-                    "the file runs {} but the disc said {}",
-                    clock(actual),
-                    clock(expected)
-                )));
+        check_running_time(self.probe, title.duration_secs, file).map_err(|detail| {
+            PipelineError::Verify {
+                title: title.id,
+                detail,
             }
-        }
-        Ok(())
+        })
     }
 
     async fn move_one(
@@ -808,6 +795,32 @@ fn write_record(job_dir: &Path, report: &DiscReport, scan: &DiscScan) -> std::io
     let json = serde_json::to_string_pretty(&record).map_err(std::io::Error::other)?;
     std::fs::create_dir_all(job_dir)?;
     std::fs::write(job_dir.join("job.json"), json)
+}
+
+/// Check a ripped file is complete: it must report a running time that
+/// matches the one the disc scan gave (`expected`, when known). A file
+/// MakeMKV has not finished cannot even be read, as it writes the running
+/// time last. Says what is wrong if anything is.
+pub fn check_running_time(
+    probe: &impl MediaProbe,
+    expected: Option<u32>,
+    file: &Path,
+) -> Result<(), String> {
+    let info = probe.probe(file).map_err(|e| e.to_string())?;
+    let Some(actual) = info.duration_secs else {
+        return Err("the file records no running time".to_owned());
+    };
+    if let Some(expected) = expected {
+        let allowed = (f64::from(expected) * DURATION_TOLERANCE).max(2.0);
+        if f64::from(actual.abs_diff(expected)) > allowed {
+            return Err(format!(
+                "the file runs {} but the disc said {}",
+                clock(actual),
+                clock(expected)
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
