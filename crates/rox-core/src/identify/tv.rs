@@ -118,7 +118,25 @@ pub async fn identify_tv(
     meta: &impl TvMetadata,
     evidence: &TvEvidence<'_>,
 ) -> Result<TvIdentification, MetadataError> {
-    choose(meta, evidence.label, &Kind::Disc(evidence)).await
+    let plain = choose(meta, evidence.label, &Kind::Disc(evidence)).await?;
+    if plain.confident() {
+        return Ok(plain);
+    }
+    // `BLACK_ADDER_II` is series 2 of "Blackadder": try the label's last word
+    // as a season number, and keep that reading only if it settles the disc.
+    if let Some(label) = evidence.label.trailing_season() {
+        let hinted = TvEvidence {
+            label: &label,
+            titles: evidence.titles,
+            frame_rate: evidence.frame_rate,
+            last_filed: evidence.last_filed,
+        };
+        let found = choose(meta, &label, &Kind::Disc(&hinted)).await?;
+        if found.confident() {
+            return Ok(found);
+        }
+    }
+    Ok(plain)
 }
 
 /// What is known about a single file whose name already states its episode,
@@ -288,6 +306,10 @@ async fn evaluate(
                 1
             } else if let Some(last) = (disc.last_filed)(series_id, season_number) {
                 last + 1
+            } else if let (None, Some(only)) = (label.disc, only_fitting_start(&season, disc)) {
+                // No disc number, but the running times fit in one place
+                // only, as when the disc holds the whole season.
+                only
             } else {
                 evaluation.doubt(TvDoubt::StartUnknown);
                 label.disc.map_or(1, |n| (n - 1) * episodes_on(disc) + 1)
@@ -367,6 +389,19 @@ async fn infer_season(
     let mut evaluation = Evaluation::default();
     evaluation.doubt(TvDoubt::SeasonUnknown);
     Ok(evaluation)
+}
+
+/// The one episode the disc can start at with every title's length fitting
+/// the listing, if there is exactly one.
+fn only_fitting_start(season: &Season, disc: &TvEvidence<'_>) -> Option<u32> {
+    let listed = season.episodes.len() as u32;
+    let mut fits = (1..=(listed + 1).saturating_sub(episodes_on(disc))).filter(|&start| {
+        let mut placed = Evaluation::default();
+        map_disc(&mut placed, season, disc, start);
+        placed.doubts.is_empty() && !placed.assignments.is_empty()
+    });
+    let first = fits.next()?;
+    fits.next().is_none().then_some(first)
 }
 
 /// Lay the disc's titles over the season from episode `start` on, checking
@@ -620,6 +655,32 @@ mod tests {
             .season(7246, 4, &[29, 29, 29, 29, 28, 30].map(Some))
             .series(321969, "Blackadder the Third", 1987)
             .season(321969, 1, &[29, 29, 30, 27, 30, 30].map(Some))
+    }
+
+    #[tokio::test]
+    async fn a_roman_numeral_on_the_label_is_the_season() {
+        // The real BLACK_ADDER_II disc. Series 2, 3 and 4 all run about 30
+        // minutes, so only the "II" can say which it is.
+        let id = identify(
+            &blackadder(),
+            "BLACK_ADDER_II",
+            &[30.13, 26.72, 30.02, 29.87, 29.17, 29.23],
+        )
+        .await;
+        assert_eq!(id.series().unwrap().id, 7246);
+        assert_eq!(id.season, Some(2));
+        assert_eq!(numbers(&id).len(), 6);
+        assert_eq!(numbers(&id)[0], (1, None));
+        assert!(id.confident(), "{:?}", id.doubts);
+    }
+
+    #[tokio::test]
+    async fn a_numeral_that_does_not_fit_as_a_season_changes_nothing() {
+        // "II" read as a season puts 50-minute titles in a 30-minute season:
+        // no fit, so the plain reading and its doubts stand.
+        let id = identify(&blackadder(), "BLACK_ADDER_II", &[50.0, 50.0]).await;
+        assert!(!id.confident());
+        assert_ne!(id.season, Some(2));
     }
 
     #[tokio::test]

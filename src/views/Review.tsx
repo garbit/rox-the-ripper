@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { FilmPicker, toChoice } from "../components/FilmPicker";
 import { Banner, ConfirmButton, Empty, Page, PathText, RevealButton, useAction } from "../components/ui";
-import { reviewExplanation, reviewHeadline } from "../lib/copy";
+import { reviewExplanation, reviewHeadline, tvDoubtCopy } from "../lib/copy";
 import { dayLabel, filmName, jobName, plural, runtime, size, timeOfDay } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
 import type { DiscDbFinding, Job, MovieChoice } from "../lib/types";
@@ -116,6 +116,8 @@ function ReviewDetail({ job }: { job: Job }) {
         )}
       </Banner>
 
+      <LookUpAgain job={job} />
+
       {ripped.length > 1 && (
         <section className="review__block">
           <h3>Which title is the film?</h3>
@@ -228,6 +230,62 @@ function DiscDbNote({ job }: { job: Job }) {
         <button type="button" className="btn btn--quiet btn--sm" onClick={() => void backend.openUrl(DISCDB_CONTRIBUTE)}>
           Open TheDiscDB
         </button>
+      </div>
+    </section>
+  );
+}
+
+/** The best guess for a TV disc, in words: "Blackadder (1983), season 2, episodes 1–6". */
+function tvGuess(job: Job): string | null {
+  const tv = job.tv;
+  const series = tv?.candidates[0]?.series;
+  if (!tv || !series) return null;
+  const name = series.year ? `${series.name} (${series.year})` : series.name;
+  if (tv.season == null) return name;
+  const numbers = tv.assignments.flatMap((a) => [a.episode, a.last_episode ?? a.episode]);
+  if (numbers.length === 0) return `${name}, season ${tv.season}`;
+  const first = Math.min(...numbers);
+  const last = Math.max(...numbers);
+  return `${name}, season ${tv.season}, episode${first === last ? ` ${first}` : `s ${first}–${last}`}`;
+}
+
+/**
+ * Ask Rox to identify a rip again from what it recorded: identification may
+ * have improved since it was ripped, or TMDB may have been out of reach.
+ */
+function LookUpAgain({ job }: { job: Job }) {
+  const { backend } = useApp();
+  const action = useAction();
+  const [stillUnsure, setStillUnsure] = useState(false);
+  if (job.review === "conflict" || (job.kind !== "tv" && job.kind !== "movie")) return null;
+  const guess = job.kind === "tv" ? tvGuess(job) : null;
+  const doubts = job.kind === "tv" ? (job.tv?.doubts ?? []) : [];
+  const again = () =>
+    void action.run(async () => {
+      setStillUnsure(false);
+      const filed = await backend.identifyAgain(job.id);
+      setStillUnsure(!filed);
+    });
+  return (
+    <section className="review__block">
+      {guess && (
+        <p>
+          <span className="muted">Best guess:</span> {guess}
+        </p>
+      )}
+      {doubts.length > 0 && (
+        <ul className="review__doubts">
+          {doubts.map((doubt) => (
+            <li key={doubt}>{tvDoubtCopy(doubt)}</li>
+          ))}
+        </ul>
+      )}
+      <div className="review__discdb">
+        <button type="button" className="btn btn--sm" disabled={action.busy} onClick={again}>
+          {action.busy ? "Looking it up…" : "Look it up again"}
+        </button>
+        {stillUnsure && <span className="muted">Still not sure, so it stays here.</span>}
+        {action.error && <span className="review__error">{action.error}</span>}
       </div>
     </section>
   );

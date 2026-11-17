@@ -233,10 +233,13 @@ impl TvMetadata for FakeTv {
             .iter()
             .filter(|series| {
                 let name = words(&series.name);
+                // Like TMDB, a name spaced differently still matches:
+                // "black adder" finds "Blackadder".
+                let (query, whole) = (wanted.concat(), name.concat());
                 if self.strict {
-                    wanted.iter().all(|w| name.contains(w))
+                    query == whole || wanted.iter().all(|w| name.contains(w))
                 } else {
-                    wanted.iter().any(|w| name.contains(w))
+                    query.contains(&whole) || wanted.iter().any(|w| name.contains(w))
                 }
             })
             .cloned()

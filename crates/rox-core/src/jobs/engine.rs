@@ -25,14 +25,16 @@ use super::pipeline::{
     Tray, check_running_time,
 };
 use super::store;
-use crate::classify::DiscKind;
+use crate::classify::{DiscKind, TitleFacts, classify};
 use crate::identify::discdb::DiscDb;
 use crate::identify::{
-    Metadata, MetadataError, MovieDetails, MovieSummary, Season, SeriesDetails, SeriesSummary,
-    Tmdb, TvMetadata, best_label,
+    EpisodeTitle, Metadata, MetadataError, MovieDetails, MovieEvidence, MovieSummary, Season,
+    SeriesDetails, SeriesSummary, Tmdb, TvEvidence, TvMetadata, best_label, identify_movie,
+    identify_tv,
 };
 use crate::library::{
-    MoveError, MoveOutcome, MovieName, check_library_root, mark_library_root, move_into_library,
+    MoveError, MoveOutcome, MovieName, SeriesName, check_library_root, last_filed_episode,
+    mark_library_root, move_into_library,
 };
 use crate::makemkv::{self, Drive, DriveState, MakeMkv, ProgressEvent, codes, config_file};
 use crate::outbound::{self, Jellyfin};
@@ -145,6 +147,8 @@ pub enum CommandError {
     UnknownTitle,
     #[error("a disc is being read; stop it first")]
     Busy,
+    #[error("could not look it up: {0}")]
+    Lookup(String),
     #[error("{0}")]
     Makemkv(String),
     #[error(transparent)]
@@ -541,6 +545,134 @@ impl Engine {
         self.emit(Event::Job(Box::new(job)));
         self.inner.filing.notify_one();
         Ok(())
+    }
+
+    /// Look a disc waiting in review up again, from the names and running
+    /// times recorded when it was ripped: identification may have improved
+    /// since, or TMDB may have been unreachable. Files it if it is now
+    /// certain, and returns whether it was. Otherwise the job keeps the new
+    /// best guess and its doubts.
+    pub async fn identify_again<H: Host>(
+        &self,
+        host: &H,
+        job_id: &str,
+    ) -> Result<bool, CommandError> {
+        let job = self.job(job_id).ok_or(CommandError::UnknownJob)?;
+        if job.state != JobState::NeedsReview || job.review == Some(ReviewReason::Conflict) {
+            return Err(CommandError::WrongState);
+        }
+        let settings = self.settings();
+        let meta = host
+            .metadata(&settings)
+            .map_err(|e| CommandError::Lookup(e.to_string()))?;
+        let label = best_label([job.disc_name.as_deref().unwrap_or(""), job.label.as_str()]);
+        // Only titles still on disk can be filed, in the disc's own order.
+        let mut ripped: Vec<&RippedTitle> =
+            job.titles.iter().filter(|t| t.file.is_some()).collect();
+        ripped.sort_by_key(|t| t.title_id);
+        let lookup = |e: MetadataError| CommandError::Lookup(e.to_string());
+
+        match job.kind {
+            Some(JobKind::Tv) => {
+                let titles = episode_titles(&ripped);
+                let shows = settings.shows_dir.clone();
+                let evidence = TvEvidence {
+                    label: &label,
+                    titles: &titles,
+                    frame_rate: None,
+                    last_filed: &|series, season| last_filed_episode(&shows, series, season),
+                };
+                let found = identify_tv(&meta, &evidence).await.map_err(lookup)?;
+                let filing = match (found.series(), found.season) {
+                    (Some(series), Some(season)) if found.confident() => {
+                        let name = SeriesName {
+                            title: &series.name,
+                            year: series.year,
+                            tmdb_id: series.id,
+                        };
+                        let targets: Vec<(u32, PathBuf)> = found
+                            .assignments
+                            .iter()
+                            .map(|a| {
+                                let path = name.episode_path(
+                                    &settings.shows_dir,
+                                    season,
+                                    a.episode,
+                                    a.last_episode,
+                                    "mkv",
+                                );
+                                (a.title_id, path)
+                            })
+                            .collect();
+                        let note = format!(
+                            "{}{}, season {season}",
+                            series.name,
+                            series.year.map_or(String::new(), |y| format!(" ({y})"))
+                        );
+                        // Something already there is a question for a person.
+                        (!targets.iter().any(|(_, path)| path.exists())).then_some((targets, note))
+                    }
+                    _ => None,
+                };
+                let filed = filing.is_some();
+                self.update_job(job_id, |job| {
+                    job.tv = Some(found);
+                    if let Some((targets, note)) = filing {
+                        for title in &mut job.titles {
+                            title.target = targets
+                                .iter()
+                                .find(|(id, _)| *id == title.title_id)
+                                .map(|(_, path)| path.clone());
+                        }
+                        // A title not matched to an episode is not kept.
+                        job.titles
+                            .retain(|t| t.target.is_some() || t.file.is_none());
+                        job.note = Some(note);
+                        job.review = None;
+                        job.state = JobState::Moving;
+                    }
+                });
+                if filed {
+                    self.inner.filing.notify_one();
+                }
+                Ok(filed)
+            }
+            Some(JobKind::Movie) => {
+                let main = job
+                    .main_title
+                    .and_then(|id| ripped.iter().find(|t| t.title_id == id))
+                    .or_else(|| ripped.iter().max_by_key(|t| t.duration_secs))
+                    .copied();
+                let Some(main) = main else {
+                    return Ok(false);
+                };
+                let evidence = MovieEvidence {
+                    label: &label,
+                    duration_secs: main.duration_secs,
+                    frame_rate: None,
+                };
+                let found = identify_movie(&meta, &evidence).await.map_err(lookup)?;
+                let best = found
+                    .best()
+                    .filter(|_| found.confident)
+                    .map(|best| MovieChoice {
+                        tmdb_id: best.movie.id,
+                        title: best.movie.title.clone(),
+                        year: best.movie.year,
+                        poster_path: best.movie.poster_path.clone(),
+                    });
+                // Several feature-length titles stay a question either way.
+                let one_feature = ripped.len() == 1;
+                self.update_job(job_id, |job| job.candidates.clone_from(&found.candidates));
+                match best.filter(|_| one_feature) {
+                    Some(choice) => self
+                        .resolve_review(job_id, main.title_id, choice)
+                        .map(|()| true),
+                    None => Ok(false),
+                }
+            }
+            Some(JobKind::Unknown) | None => Ok(false),
+        }
     }
 
     /// Say which film a disc is while it is still ripping, or take that back
@@ -1250,6 +1382,7 @@ impl Engine {
             job.choice = choice;
             job.note = note;
             job.discdb.clone_from(&prepared.discdb);
+            job.tv.clone_from(&prepared.tv);
         });
 
         if let FilingPlan::AlreadyInLibrary { path } = &prepared.plan {
@@ -1706,6 +1839,33 @@ fn can_choose_during_rip(job: &Job) -> bool {
 
 /// True when a job's files go into the shows library: TV episodes whose
 /// destinations were decided before the rip.
+/// A review job's ripped titles as episodes, with the ones running about
+/// twice as long as the rest taken to hold two.
+fn episode_titles(ripped: &[&RippedTitle]) -> Vec<EpisodeTitle> {
+    let facts: Vec<TitleFacts> = ripped
+        .iter()
+        .map(|t| TitleFacts {
+            id: t.title_id,
+            duration_secs: t.duration_secs.unwrap_or(0),
+            size_bytes: t.size_bytes,
+            segments_map: None,
+            order: t.title_id,
+        })
+        .collect();
+    let doubles = match classify(&facts).kind {
+        DiscKind::Tv { doubles, .. } => doubles,
+        _ => Vec::new(),
+    };
+    ripped
+        .iter()
+        .map(|t| EpisodeTitle {
+            id: t.title_id,
+            duration_secs: t.duration_secs.unwrap_or(0),
+            double: doubles.contains(&t.title_id),
+        })
+        .collect()
+}
+
 fn files_into_shows(job: &Job) -> bool {
     job.kind == Some(JobKind::Tv) && job.titles.iter().any(|t| t.target.is_some())
 }
@@ -2378,6 +2538,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
         use super::*;
+        use crate::identify::TvDoubt;
         use crate::identify::testing::{Fake, FakeBoth, FakeTv};
 
         const DRIVES_INSERTED: &str =
@@ -2427,6 +2588,8 @@ fi
         struct FakeHost {
             tools: PathBuf,
             films: Vec<(u64, &'static str, u32, Option<u32>)>,
+            /// The series TMDB knows.
+            shows: fn() -> FakeTv,
             ejects: Arc<AtomicU32>,
             /// Stands for a `makemkvcon` left running by an earlier session.
             leftover: Arc<AtomicBool>,
@@ -2438,7 +2601,7 @@ fi
             fn metadata(&self, _settings: &Settings) -> Result<FakeBoth, MetadataError> {
                 Ok(FakeBoth {
                     films: Fake::new(&self.films),
-                    tv: FakeTv::default(),
+                    tv: (self.shows)(),
                 })
             }
 
@@ -2457,6 +2620,7 @@ fi
             _dir: TempDir,
             engine: Engine,
             movies: PathBuf,
+            shows: PathBuf,
             staging: PathBuf,
             ejects: Arc<AtomicU32>,
             leftover: Arc<AtomicBool>,
@@ -2495,11 +2659,15 @@ fi
                 let dir = TempDir::new().unwrap();
                 let tools = dir.path().join("tools");
                 let movies = dir.path().join("Movies");
+                // Never the real shows folder, which the defaults point at.
+                let shows = dir.path().join("Shows");
                 let staging = dir.path().join("Staging");
                 fs::create_dir_all(&tools).unwrap();
                 fs::create_dir_all(&movies).unwrap();
+                fs::create_dir_all(&shows).unwrap();
                 if mark_library {
                     mark_library_root(&movies).unwrap();
+                    mark_library_root(&shows).unwrap();
                 }
                 let earlier = before(&movies, &staging);
 
@@ -2520,6 +2688,7 @@ fi
                 }
                 Settings {
                     movies_dir: movies.clone(),
+                    shows_dir: shows.clone(),
                     staging_dir: staging.clone(),
                     tmdb_credential: Some("test-key".into()),
                     makemkvcon_path: Some(script),
@@ -2549,6 +2718,7 @@ fi
                     let host = FakeHost {
                         tools,
                         films: films.to_vec(),
+                        shows: blackadder,
                         ejects: ejects.clone(),
                         leftover: leftover.clone(),
                     };
@@ -2558,6 +2728,7 @@ fi
                     _dir: dir,
                     engine,
                     movies,
+                    shows,
                     staging,
                     ejects,
                     leftover,
@@ -2595,6 +2766,135 @@ fi
                 }
                 kinds
             }
+        }
+
+        /// Blackadder as TMDB lists it: four series of six.
+        fn blackadder() -> FakeTv {
+            FakeTv::default()
+                .series(7246, "Blackadder", 1983)
+                .season(7246, 1, &[34, 34, 33, 34, 30, 31].map(Some))
+                .season(7246, 2, &[30, 27, 30, 30, 29, 29].map(Some))
+                .season(7246, 3, &[29, 29, 30, 27, 30, 30].map(Some))
+                .season(7246, 4, &[29, 29, 29, 29, 28, 30].map(Some))
+        }
+
+        #[tokio::test]
+        async fn a_tv_disc_in_review_is_filed_when_looked_up_again() {
+            let secs = [1808, 1603, 1801, 1792, 1750, 1754];
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, staging| {
+                    // Ripped by an older version that could not place it.
+                    let dir = staging.join("1-black-adder-ii");
+                    let mut job = Job::new(
+                        "1-black-adder-ii".into(),
+                        "BLACK_ADDER_II".into(),
+                        dir.clone(),
+                        1,
+                    );
+                    job.state = JobState::NeedsReview;
+                    job.review = Some(ReviewReason::Tv);
+                    job.kind = Some(JobKind::Tv);
+                    job.main_title = None;
+                    job.titles = secs
+                        .iter()
+                        .enumerate()
+                        .map(|(i, secs)| {
+                            let folder = dir.join(format!("t{i:02}"));
+                            fs::create_dir_all(&folder).unwrap();
+                            let file = folder.join(format!("title_t{i:02}.mkv"));
+                            fs::write(&file, format!("episode {i}")).unwrap();
+                            RippedTitle {
+                                title_id: i as u32,
+                                duration_secs: Some(*secs),
+                                size_bytes: None,
+                                file: Some(file),
+                                target: None,
+                            }
+                        })
+                        .collect();
+                    vec![job]
+                },
+                // No disc in the drive: this is only about the queue.
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let host = FakeHost {
+                tools: PathBuf::new(),
+                films: Vec::new(),
+                shows: blackadder,
+                ejects: Arc::default(),
+                leftover: Arc::default(),
+            };
+
+            let filed = bench
+                .engine
+                .identify_again(&host, "1-black-adder-ii")
+                .await
+                .unwrap();
+            assert!(filed);
+            let job = bench.job_in(JobState::Done).await;
+            assert_eq!(job.tv.as_ref().and_then(|tv| tv.season), Some(2));
+            let season = bench
+                .shows
+                .join("Blackadder (1983) [tmdbid-7246]/Season 02");
+            for episode in 1..=6 {
+                let file = season.join(format!("Blackadder (1983) S02E{episode:02}.mkv"));
+                assert_eq!(
+                    fs::read_to_string(&file).unwrap(),
+                    format!("episode {}", episode - 1)
+                );
+            }
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn looking_up_again_leaves_a_disc_still_in_doubt_in_review() {
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, staging| {
+                    let dir = staging.join("1-mystery");
+                    let mut job =
+                        Job::new("1-mystery".into(), "MYSTERY_SHOW".into(), dir.clone(), 1);
+                    job.state = JobState::NeedsReview;
+                    job.review = Some(ReviewReason::Tv);
+                    job.kind = Some(JobKind::Tv);
+                    let folder = dir.join("t00");
+                    fs::create_dir_all(&folder).unwrap();
+                    let file = folder.join("title_t00.mkv");
+                    fs::write(&file, b"x").unwrap();
+                    job.titles = vec![RippedTitle {
+                        title_id: 0,
+                        duration_secs: Some(1800),
+                        size_bytes: None,
+                        file: Some(file),
+                        target: None,
+                    }];
+                    vec![job]
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let host = FakeHost {
+                tools: PathBuf::new(),
+                films: Vec::new(),
+                shows: blackadder,
+                ejects: Arc::default(),
+                leftover: Arc::default(),
+            };
+            assert!(
+                !bench
+                    .engine
+                    .identify_again(&host, "1-mystery")
+                    .await
+                    .unwrap()
+            );
+            let job = bench.engine.snapshot().jobs[0].clone();
+            assert_eq!(job.state, JobState::NeedsReview);
+            assert!(job.tv.unwrap().doubts.contains(&TvDoubt::NoSeries));
+            bench.engine.shutdown();
         }
 
         const FISHER_KING: (u64, &str, u32, Option<u32>) =
@@ -2971,6 +3271,7 @@ fi
                 let host = FakeHost {
                     tools: bench._dir.path().join("tools"),
                     films: Vec::new(),
+                    shows: FakeTv::default,
                     ejects: ejects.clone(),
                     leftover: Arc::new(AtomicBool::new(false)),
                 };

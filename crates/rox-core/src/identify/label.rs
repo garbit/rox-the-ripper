@@ -20,6 +20,37 @@ pub struct LabelInfo {
     pub generic: bool,
 }
 
+impl LabelInfo {
+    /// The label read with its last word as a season number, when that word
+    /// is a small number or a Roman numeral (`BLACK_ADDER_II` → "black
+    /// adder", season 2) and the label names no season otherwise. A film's
+    /// "II" is part of its title, so this is only one reading of a TV label.
+    pub fn trailing_season(&self) -> Option<LabelInfo> {
+        if self.season.is_some() {
+            return None;
+        }
+        let (rest, last) = self.query.rsplit_once(' ')?;
+        let season = roman(last).or_else(|| last.parse().ok().filter(|n| (1..=30).contains(n)))?;
+        Some(LabelInfo {
+            query: rest.to_owned(),
+            season: Some(season),
+            ..self.clone()
+        })
+    }
+}
+
+/// II to XX as a number. A lone "I" is left alone: it is usually a word.
+fn roman(word: &str) -> Option<u32> {
+    const NUMERALS: &[&str] = &[
+        "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii", "xiv", "xv",
+        "xvi", "xvii", "xviii", "xix", "xx",
+    ];
+    NUMERALS
+        .iter()
+        .position(|n| *n == word)
+        .map(|i| i as u32 + 2)
+}
+
 /// Format and standard markers that are clutter wherever they appear.
 const NOISE_ANYWHERE: &[&str] = &[
     "16x9",
@@ -366,5 +397,28 @@ mod tests {
         let info = q("MIGHTY_DUCKS_D2");
         assert_eq!(info.query, "mighty ducks");
         assert_eq!(info.disc, Some(2));
+    }
+
+    #[test]
+    fn a_trailing_numeral_can_be_read_as_a_season() {
+        let label = parse_label("BLACK_ADDER_II");
+        assert_eq!(label.query, "black adder ii");
+        let season = label.trailing_season().unwrap();
+        assert_eq!(
+            (season.query.as_str(), season.season),
+            ("black adder", Some(2))
+        );
+
+        let numbered = parse_label("RED_DWARF_3").trailing_season().unwrap();
+        assert_eq!(
+            (numbered.query.as_str(), numbered.season),
+            ("red dwarf", Some(3))
+        );
+
+        // Nothing to read: one word, a stated season, or an ordinary word.
+        assert_eq!(parse_label("ROCKY").trailing_season(), None);
+        assert_eq!(parse_label("FRIENDS_S2_D1").trailing_season(), None);
+        assert_eq!(parse_label("THE_WIRE").trailing_season(), None);
+        assert_eq!(parse_label("STAR_TREK_I").trailing_season(), None);
     }
 }

@@ -1,7 +1,7 @@
 // Words for things the Rust side reports as codes.
 
 import { plural } from "./format";
-import type { Blocker, Job, ReviewReason } from "./types";
+import type { Blocker, Job, ReviewReason, TvDoubt } from "./types";
 
 export const MAKEMKV_DOWNLOAD = "https://www.makemkv.com/download/";
 export const TMDB_KEY_PAGE = "https://www.themoviedb.org/settings/api";
@@ -47,7 +47,7 @@ export function reviewExplanation(job: Job): string {
     case "several_features":
       return `This disc has ${count} feature-length titles — usually two cuts of the film, or widescreen and fullscreen copies. All were ripped. Choose the one to keep; the other${count > 2 ? "s are" : " is"} deleted when you file it.`;
     case "tv":
-      return `This is a TV disc (${plural(count, "title")} of similar length), but Rox couldn't be sure of the series, the season or which episodes these are, so they're kept here. Episodes can't be filed from this screen yet. If it's really a film, choose the title and the film below.`;
+      return `This is a TV disc (${plural(count, "title")} of similar length), but Rox couldn't be sure of the series, the season or which episodes these are, so they're kept here. Episodes can't be named by hand yet, but Rox can look the disc up again. If it's really a film, choose the title and the film below.`;
     case "unknown_kind":
       return `Rox couldn't tell whether this disc is a film or a set of episodes, so it ripped ${count === 1 ? "the title" : `the ${count} longest titles`}. If one of them is a film, choose it and the film below.`;
     case "lookup_failed":
@@ -92,5 +92,25 @@ export function blockerCopy(blocker: Blocker): BlockerCopy {
         headline: "A TMDB key is needed",
         detail: "Rox looks films up on TMDB to name them. Add your free key in setup.",
       };
+  }
+}
+
+/** Why a TV disc could not be placed, one doubt at a time. */
+export function tvDoubtCopy(doubt: TvDoubt): string {
+  switch (doubt) {
+    case "no_series":
+      return "No series on TMDB matched the disc's name.";
+    case "series_unclear":
+      return "More than one series could be it.";
+    case "season_unknown":
+      return "The disc doesn't say which season, and the episodes' lengths fit more than one.";
+    case "start_unknown":
+      return "It isn't the first disc of the season, and the earlier episodes aren't in the library yet.";
+    case "past_end_of_season":
+      return "There are more titles than episodes left in the season.";
+    case "runtime_mismatch":
+      return "Some titles' lengths don't match the episodes they'd be.";
+    case "runtimes_unknown":
+      return "TMDB lists no running times for these episodes, so the match couldn't be checked.";
   }
 }

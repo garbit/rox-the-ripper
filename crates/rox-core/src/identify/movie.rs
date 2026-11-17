@@ -213,6 +213,10 @@ pub fn title_similarity(query: &str, title: &str) -> f32 {
         return 0.0;
     }
     let spelling = strsim::normalized_levenshtein(&q.join(" "), &t.join(" ")) as f32;
+    // The same letters spaced differently are the same name: "Black Adder"
+    // is "Blackadder", "Spider Man" is "Spiderman".
+    let compact = strsim::normalized_levenshtein(&q.concat(), &t.concat()) as f32;
+    let spelling = spelling.max(compact);
 
     // Word overlap rescues truncated labels ("lord of the rings fellowship"),
     // discounted when the label covers little of the full title.

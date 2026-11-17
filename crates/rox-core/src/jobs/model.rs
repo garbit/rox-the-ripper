@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::from_discdb::DiscDbFinding;
-use crate::identify::MovieCandidate;
+use crate::identify::{MovieCandidate, TvIdentification};
 use crate::makemkv::DriveState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +145,10 @@ pub struct Job {
     pub drive: Option<u32>,
     #[serde(default)]
     pub device: Option<String>,
+    /// For TV episodes: the best guess at series, season and episodes, and
+    /// what makes it uncertain.
+    #[serde(default)]
+    pub tv: Option<TvIdentification>,
 }
 
 impl Job {
@@ -171,6 +175,7 @@ impl Job {
             scan_log: None,
             drive: None,
             device: None,
+            tv: None,
         }
     }
 

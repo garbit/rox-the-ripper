@@ -358,6 +358,15 @@ fn resolve_review(
         .map_err(text)
 }
 
+/// Look a disc in review up again; true if it could now be filed.
+#[tauri::command]
+async fn identify_again(app: State<'_, App>, job_id: String) -> CommandResult<bool> {
+    app.engine
+        .identify_again(&app.host, &job_id)
+        .await
+        .map_err(text)
+}
+
 #[tauri::command]
 fn choose_during_rip(
     app: State<'_, App>,
@@ -770,6 +779,7 @@ pub fn run() {
             rip_again,
             check_again,
             resolve_review,
+            identify_again,
             choose_during_rip,
             install_makemkv,
             register_makemkv,

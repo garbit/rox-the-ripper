@@ -192,6 +192,17 @@ function history(): Job[] {
       main_title: null,
       label: "FRIENDS_S2_D1",
       disc_name: "Friends",
+      tv: {
+        candidates: [{ series: { id: 1668, name: "Friends", year: 1994 }, title_score: 1 }],
+        season: 2,
+        assignments: [0, 1, 2, 3, 4, 5].map((i) => ({
+          title_id: i,
+          episode: i + 1,
+          last_episode: null,
+          episode_name: null,
+        })),
+        doubts: ["start_unknown"],
+      },
       titles: ripped("r-friends", [22.4, 22.1, 22.8, 21.9, 22.5, 22.2]),
     }),
     job("w-heat", 6 * HOUR, {
@@ -692,6 +703,17 @@ export function mockBackend(): Backend {
     checkAgain() {
       makemkvFound = true;
       return later(undefined);
+    },
+    identifyAgain(jobId) {
+      const job = jobs.find((j) => j.id === jobId);
+      if (job?.kind !== "tv") return later(false, 600);
+      patchJob(jobId, {
+        state: "moving",
+        review: null,
+        note: "Friends (1994), season 2",
+      });
+      setTimeout(() => patchJob(jobId, { state: "done", finished_at: Math.round(Date.now() / 1000) }), 1200);
+      return later(true, 600);
     },
     resolveReview(jobId, titleId, picked) {
       const current = jobs.find((j) => j.id === jobId);

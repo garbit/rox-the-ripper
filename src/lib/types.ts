@@ -104,6 +104,24 @@ export interface Job {
   scan_log?: string | null;
   /** MakeMKV's number for the drive the disc was in. */
   drive?: number | null;
+  /** For TV episodes: the best guess, and what makes it uncertain. */
+  tv?: TvIdentification | null;
+}
+
+export type TvDoubt =
+  | "no_series"
+  | "series_unclear"
+  | "season_unknown"
+  | "start_unknown"
+  | "past_end_of_season"
+  | "runtime_mismatch"
+  | "runtimes_unknown";
+
+export interface TvIdentification {
+  candidates: { series: { id: number; name: string; year: number | null }; title_score: number }[];
+  season: number | null;
+  assignments: { title_id: number; episode: number; last_episode: number | null; episode_name: string | null }[];
+  doubts: TvDoubt[];
 }
 
 /** Why a TheDiscDB record was found but not used. */

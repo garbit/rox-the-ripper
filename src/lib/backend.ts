@@ -66,6 +66,8 @@ export interface Backend {
 
   /** File one ripped title as a film. The job's other ripped titles are deleted. */
   resolveReview(jobId: string, titleId: number, choice: MovieChoice): Promise<void>;
+  /** Look a disc in review up again; resolves true if it could now be filed. */
+  identifyAgain(jobId: string): Promise<boolean>;
   /** Name the film of a disc that is still ripping; `null` takes it back. */
   chooseDuringRip(jobId: string, choice: MovieChoice | null): Promise<void>;
   discardJob(jobId: string): Promise<void>;
@@ -144,6 +146,7 @@ async function tauriBackend(): Promise<Backend> {
     openTray: (drive) => invoke("open_tray", { drive: drive ?? null }),
     ripAgain: () => invoke("rip_again"),
     checkAgain: () => invoke("check_again"),
+    identifyAgain: (jobId) => invoke("identify_again", { jobId }),
     resolveReview: (jobId, titleId, choice) =>
       invoke("resolve_review", { jobId, titleId, choice }),
     chooseDuringRip: (jobId, choice) => invoke("choose_during_rip", { jobId, choice }),
