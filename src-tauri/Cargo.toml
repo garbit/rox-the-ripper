@@ -1,6 +1,6 @@
 [package]
 name = "rox-app"
-description = "Rox the Ripper desktop app: a thin Tauri shell around rox-core"
+description = "RoxTheRipper desktop app: a thin Tauri shell around rox-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

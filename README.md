@@ -1,8 +1,8 @@
-# Rox the Ripper
+# RoxTheRipper
 
 Feed it DVDs; get a tidy [Jellyfin](https://jellyfin.org) library.
 
-Rox the Ripper opens the drive tray, waits for a disc, rips it with
+RoxTheRipper opens the drive tray, waits for a disc, rips it with
 [MakeMKV](https://www.makemkv.com), works out what the disc is using
 [TMDB](https://www.themoviedb.org), and files the result under the name Jellyfin
 expects, for example:
@@ -34,7 +34,7 @@ never stalls on one awkward label.
 
 ## What you need
 
-- **MakeMKV**, installed separately. Rox the Ripper does not include it and
+- **MakeMKV**, installed separately. RoxTheRipper does not include it and
   cannot rip without it.
 - A free **TMDB API key** (themoviedb.org → Settings → API).
 - A DVD drive.
@@ -108,7 +108,7 @@ otherwise. Trailers for other films and "play all" titles are left out.
 
 [TheDiscDB](https://thediscdb.com) is a community record of what each title on
 a disc is. With **Look discs up on TheDiscDB** turned on in Settings (or
-`"discdb": true` in the settings file, for `rox-cli`), Rox reads a fingerprint
+`"discdb": true` in the settings file, for `rox-cli`), RoxTheRipper reads a fingerprint
 of the disc's files, made from their sizes, and asks TheDiscDB about it. It is
 off by default, because the fingerprint tells TheDiscDB which disc you have.
 
@@ -123,7 +123,7 @@ The fingerprint is read and kept with every disc even while the lookup is
 off (nothing is sent), so when a disc goes to review the Review screen can
 offer **Turn on TheDiscDB and look it up** for that very rip.
 
-When a disc goes to review, Rox keeps MakeMKV's description of it. Once you
+When a disc goes to review, RoxTheRipper keeps MakeMKV's description of it. Once you
 know what it is, the Review screen offers to add it to TheDiscDB, which needs
 a free account there.
 
@@ -132,7 +132,7 @@ a free account there.
 With more than one drive, the app rips a disc in each at the same time, and
 the Rip screen lists every drive with its own progress, Stop and Open tray.
 Each drive's tray opens when its disc is done. With a single drive nothing
-changes: Rox leaves MakeMKV alone with the drive while it reads a disc.
+changes: RoxTheRipper leaves MakeMKV alone with the drive while it reads a disc.
 Several drives have so far been tested only against a simulated MakeMKV.
 
 ### Jellyfin and notifications
@@ -140,7 +140,7 @@ Several drives have so far been tested only against a simulated MakeMKV.
 Settings → **Telling other apps** has two optional addresses, also usable by
 `rox-cli` through the settings file:
 
-- **Jellyfin server** (`jellyfin_url`, `jellyfin_api_key`): after filing, Rox
+- **Jellyfin server** (`jellyfin_url`, `jellyfin_api_key`): after filing, RoxTheRipper
   asks the server to scan its libraries, so a disc shows up within a minute
   or so. Make the key in Jellyfin under Dashboard → API Keys. The whole
   library is scanned rather than the new folders, because the server often
@@ -150,7 +150,7 @@ Settings → **Telling other apps** has two optional addresses, also usable by
   review, failed or waiting for its library) is also sent as JSON:
 
   ```json
-  {"app": "Rox the Ripper", "kind": "done", "title": "Filed: Heat (1995)",
+  {"app": "RoxTheRipper", "kind": "done", "title": "Filed: Heat (1995)",
    "body": "Saved in Movies.", "job_id": "1794917861-heat",
    "content": "Filed: Heat (1995): Saved in Movies.", "text": "…the same…"}
   ```
@@ -168,7 +168,7 @@ You need Rust, Node 24 and [pnpm](https://pnpm.io). From the project folder:
 ```sh
 pnpm install                      # once
 pnpm tauri build --bundles app    # a few minutes the first time, seconds after
-open "target/release/bundle/macos/Rox the Ripper.app"
+open "target/release/bundle/macos/RoxTheRipper.app"
 ```
 
 The first launch, and the first after each update, shows the
@@ -177,7 +177,7 @@ quit. Nothing else starts until you do. Then Setup walks you through MakeMKV, a
 TMDB key and your library folders. Nothing touches the drive until you click Start ripping.
 
 To open it again later, run the `open` line above, or double-click
-**Rox the Ripper** in `target/release/bundle/macos/` in Finder. To keep it in
+**RoxTheRipper** in `target/release/bundle/macos/` in Finder. To keep it in
 the Dock while it is open: right-click its Dock icon, then Options → Keep in
 Dock.
 
@@ -191,7 +191,7 @@ The app only shows changes once it has been rebuilt:
 3. From the project folder:
 
    ```sh
-   pnpm tauri build --bundles app && open "target/release/bundle/macos/Rox the Ripper.app"
+   pnpm tauri build --bundles app && open "target/release/bundle/macos/RoxTheRipper.app"
    ```
 
 Settings, the job history and your library are kept outside the app, in
@@ -223,7 +223,7 @@ a screen in that state, and add `&theme=light` to see it in light mode.
 To try the real app while your own copy is open, build the **test copy**:
 
 ```sh
-pnpm app:test        # target/release/bundle/macos/Rox the Ripper Test.app
+pnpm app:test        # target/release/bundle/macos/RoxTheRipper Test.app
 ```
 
 It has its own name, app ID and program name (`rox-the-ripper-test`), so it
@@ -290,13 +290,13 @@ and its test then also requires Gatekeeper to accept the app.
 
 ## Legal
 
-Rox the Ripper is for organising a personal media library: making personal
+RoxTheRipper is for organising a personal media library: making personal
 copies of discs you own, where the law where you live allows it, and filing
 video files you already have.
 
 - It contains no code that decrypts discs or circumvents copy protection, and
   no decryption keys. Copying needs MakeMKV, separate software you obtain and
-  licence yourself; Rox the Ripper does not include, download or install it.
+  licence yourself; RoxTheRipper does not include, download or install it.
 - It does not share, upload or distribute video, and collects no data about
   you. It sends search terms to TMDB, and only if you turn them on, a disc
   fingerprint to TheDiscDB and messages to your Jellyfin server or webhook.
@@ -307,9 +307,9 @@ video files you already have.
   liability for how it is used.
 
 Read the full [legal notice](LEGAL.md) before using it. By installing or
-using Rox the Ripper you accept it.
+using RoxTheRipper you accept it.
 
-This product uses the TMDB API but is not endorsed or certified by TMDB. Rox
+This product uses the TMDB API but is not endorsed or certified by TMDB. RoxTheRipper
 the Ripper is not affiliated with MakeMKV, Jellyfin, TMDB, TheDiscDB or any
 rights holder.
 

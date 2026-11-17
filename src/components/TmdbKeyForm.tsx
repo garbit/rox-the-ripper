@@ -212,7 +212,7 @@ export function TmdbGuide() {
             </p>
             <div className="copyfields">
               <CopyField label="Type of use" value="Personal" />
-              <CopyField label="Application name" value="Rox the Ripper" />
+              <CopyField label="Application name" value="RoxTheRipper" />
               <CopyField label="Application URL" value="http://localhost" />
               <CopyField
                 label="Application summary"

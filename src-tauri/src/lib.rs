@@ -305,8 +305,8 @@ async fn test_jellyfin(url: String, api_key: String) -> CommandResult<String> {
 async fn test_webhook(url: String) -> CommandResult<()> {
     let notice = Notice {
         kind: NoticeKind::Done,
-        title: "Rox the Ripper test".to_owned(),
-        body: "Your webhook works. You'll hear from Rox when a disc is done.".to_owned(),
+        title: "RoxTheRipper test".to_owned(),
+        body: "Your webhook works. You'll hear from RoxTheRipper when a disc is done.".to_owned(),
         job_id: None,
     };
     send_webhook(&url, &notice).await.map_err(text)

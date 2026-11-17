@@ -1,6 +1,6 @@
 [package]
 name = "rox-core"
-description = "Core logic for Rox the Ripper: MakeMKV control, identification, library filing"
+description = "Core logic for RoxTheRipper: MakeMKV control, identification, library filing"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -36,7 +36,7 @@ export function LegalGate({ children }: { children: ReactNode }) {
       return (
         <div className="legal" data-tauri-drag-region>
           <div className="legal__card">
-            <h1>Rox the Ripper could not start</h1>
+            <h1>RoxTheRipper could not start</h1>
             <p className="legal__error">{gate.message}</p>
           </div>
         </div>
@@ -99,7 +99,7 @@ function Ask({
         <header className="legal__head">
           <span className="brand__mark" aria-hidden="true" />
           <div>
-            <h1 id="legal-title">Before you use Rox the Ripper</h1>
+            <h1 id="legal-title">Before you use RoxTheRipper</h1>
             <p className="muted">
               Version {status.version}. Please read this notice to the end. You will be asked again after each
               update.

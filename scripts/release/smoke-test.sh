@@ -143,19 +143,19 @@ echo "Smoke test, $platform, version $version"
 
 case "$platform" in
   macos-universal)
-    dmg=$assets/Rox-the-Ripper_${version}_macos-universal.dmg
+    dmg=$assets/RoxTheRipper_${version}_macos-universal.dmg
     need "$dmg"
     hdiutil verify -quiet "$dmg" && pass "DMG checksum verifies" || fail "DMG does not verify"
     mount=$work/mount
     hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" > /dev/null
     trap 'hdiutil detach -quiet "$mount" 2> /dev/null || true' EXIT
-    app="$mount/Rox the Ripper.app"
-    [ -d "$app" ] && pass "DMG holds Rox the Ripper.app" || { fail "DMG has no Rox the Ripper.app"; exit 1; }
+    app="$mount/RoxTheRipper.app"
+    [ -d "$app" ] && pass "DMG holds RoxTheRipper.app" || { fail "DMG has no RoxTheRipper.app"; exit 1; }
     [ -L "$mount/Applications" ] && pass "DMG has the Applications shortcut" || fail "DMG has no Applications shortcut"
 
     # A user drags it out of the DMG; run that copy.
     cp -R "$app" "$work/"
-    app="$work/Rox the Ripper.app"
+    app="$work/RoxTheRipper.app"
     binary="$app/Contents/MacOS/rox-the-ripper"
     archs=$(lipo -archs "$binary")
     [[ $archs == *x86_64* && $archs == *arm64* ]] && pass "app runs natively on Intel and Apple silicon ($archs)" \
@@ -185,12 +185,12 @@ case "$platform" in
     ;;
 
   windows-x64)
-    installer=$assets/Rox-the-Ripper_${version}_windows-x64-setup.exe
+    installer=$assets/RoxTheRipper_${version}_windows-x64-setup.exe
     need "$installer"
     installer_win=$(cygpath -w "$installer")
     # NSIS silent install; the default is a per-user install.
     powershell -NoProfile -Command "Start-Process -Wait -FilePath '$installer_win' -ArgumentList '/S'"
-    dir="$LOCALAPPDATA/Rox the Ripper"
+    dir="$LOCALAPPDATA/RoxTheRipper"
     binary="$dir/rox-the-ripper.exe"
     [ -f "$binary" ] && pass "installer put the app in $dir" || { fail "no app at $binary"; ls -la "$dir" || true; exit 1; }
     file_version=$(powershell -NoProfile -Command "(Get-Item '$(cygpath -w "$binary")').VersionInfo.ProductVersion")
@@ -211,9 +211,9 @@ case "$platform" in
   linux-x86_64 | linux-aarch64)
     arch=${platform#linux-}
     case "$arch" in x86_64) deb_arch=amd64 ;; aarch64) deb_arch=arm64 ;; esac
-    deb=$assets/Rox-the-Ripper_${version}_linux-$deb_arch.deb
-    rpm=$assets/Rox-the-Ripper_${version}_linux-$arch.rpm
-    appimage=$assets/Rox-the-Ripper_${version}_linux-$arch.AppImage
+    deb=$assets/RoxTheRipper_${version}_linux-$deb_arch.deb
+    rpm=$assets/RoxTheRipper_${version}_linux-$arch.rpm
+    appimage=$assets/RoxTheRipper_${version}_linux-$arch.AppImage
     need "$deb"; need "$rpm"; need "$appimage"
     sudo=""; [ "$(id -u)" = 0 ] || sudo=sudo
 
@@ -234,7 +234,7 @@ case "$platform" in
       && pass ".deb installs with apt" || { fail ".deb does not install:"; tail -20 "$work/apt.log"; }
     [ -x /usr/bin/rox-the-ripper ] && launch "deb" "${display[@]}" /usr/bin/rox-the-ripper \
       || fail ".deb did not install /usr/bin/rox-the-ripper"
-    [ -f "/usr/share/applications/Rox the Ripper.desktop" ] && pass ".deb adds a menu entry" \
+    [ -f "/usr/share/applications/RoxTheRipper.desktop" ] && pass ".deb adds a menu entry" \
       || fail ".deb adds no menu entry"
     $sudo apt-get remove -y rox-the-ripper > /dev/null 2>&1 && pass ".deb uninstalls" || fail ".deb does not uninstall"
 

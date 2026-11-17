@@ -2,11 +2,11 @@
 
 | System | File |
 |---|---|
-| macOS (Apple silicon and Intel) | `Rox-the-Ripper_VERSION_macos-universal.dmg` |
-| Windows 10 and 11 (64-bit) | `Rox-the-Ripper_VERSION_windows-x64-setup.exe` |
-| Ubuntu, Debian, Mint | `Rox-the-Ripper_VERSION_linux-amd64.deb` (`arm64` for ARM) |
-| Fedora, openSUSE | `Rox-the-Ripper_VERSION_linux-x86_64.rpm` (`aarch64` for ARM) |
-| Any other Linux | `Rox-the-Ripper_VERSION_linux-x86_64.AppImage` (`aarch64` for ARM) |
+| macOS (Apple silicon and Intel) | `RoxTheRipper_VERSION_macos-universal.dmg` |
+| Windows 10 and 11 (64-bit) | `RoxTheRipper_VERSION_windows-x64-setup.exe` |
+| Ubuntu, Debian, Mint | `RoxTheRipper_VERSION_linux-amd64.deb` (`arm64` for ARM) |
+| Fedora, openSUSE | `RoxTheRipper_VERSION_linux-x86_64.rpm` (`aarch64` for ARM) |
+| Any other Linux | `RoxTheRipper_VERSION_linux-x86_64.AppImage` (`aarch64` for ARM) |
 
 `rox-cli_…` files are the command-line tool on its own. `SHA256SUMS` lists
 each file's checksum.
@@ -16,10 +16,10 @@ free TMDB API key. The app walks you through both the first time it opens.
 
 ### First launch
 
-- **macOS**: open the DMG and drag Rox the Ripper into Applications. This build
+- **macOS**: open the DMG and drag RoxTheRipper into Applications. This build
   is not notarised by Apple, so the first time you open it macOS says it cannot
   check it. Click **Done**, then open **System Settings → Privacy & Security**,
-  scroll down and click **Open Anyway** next to Rox the Ripper. You only do this
+  scroll down and click **Open Anyway** next to RoxTheRipper. You only do this
   once.
 - **Windows**: the installer is not signed yet, so Windows may show "Windows
   protected your PC". Click **More info**, then **Run anyway**.
@@ -28,7 +28,7 @@ free TMDB API key. The app walks you through both the first time it opens.
 
 ### Legal
 
-Rox the Ripper is for copying discs you own, where the law where you live
+RoxTheRipper is for copying discs you own, where the law where you live
 allows it; copying a disc, even one you own, is unlawful in some countries,
 and checking that your use is lawful is your responsibility. It contains no
 code that decrypts discs or gets around copy protection, does not include

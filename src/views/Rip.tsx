@@ -67,7 +67,7 @@ export function Rip() {
           disc: "absent",
           glyph: "pause",
           eyebrow: "Paused",
-          headline: "Rox is leaving the drive alone",
+          headline: "RoxTheRipper is leaving the drive alone",
           detail: "Other apps, MakeMKV included, can use the drive. Discs you put in won't be ripped until you resume.",
           actions: (
             <button type="button" className="btn btn--primary" onClick={run(() => backend.setPaused(false))}>
@@ -81,7 +81,7 @@ export function Rip() {
         return {
           disc: "absent",
           headline: "No disc drive found",
-          detail: "Plug in a DVD drive. Rox looks again every few seconds.",
+          detail: "Plug in a DVD drive. RoxTheRipper looks again every few seconds.",
         };
 
       case "waiting_for_disc":
@@ -90,7 +90,7 @@ export function Rip() {
               disc: "inviting",
               eyebrow: "Ready",
               headline: "Put a disc in",
-              detail: "Push the tray shut and Rox takes it from there. The tray opens again when the disc is done.",
+              detail: "Push the tray shut and RoxTheRipper takes it from there. The tray opens again when the disc is done.",
             }
           : {
               disc: "inviting",
@@ -145,7 +145,7 @@ export function Rip() {
           headline: "MakeMKV didn't answer properly",
           detail: (
             <>
-              {activity.message}. Rox keeps trying. If MakeMKV's own window is open, close it: only one program
+              {activity.message}. RoxTheRipper keeps trying. If MakeMKV's own window is open, close it: only one program
               can use the drive at a time.
             </>
           ),
@@ -426,7 +426,7 @@ function RecentDiscs({ jobs, queue, compact }: { jobs: Job[]; queue: number; com
             <strong>
               {plural(queue, "rip")} {queue === 1 ? "needs" : "need"} a look
             </strong>
-            {!compact && <span>Ripped, but Rox couldn't name {queue === 1 ? "it" : "them"} with confidence.</span>}
+            {!compact && <span>Ripped, but RoxTheRipper couldn't name {queue === 1 ? "it" : "them"} with confidence.</span>}
           </span>
           <Icon name="chevron" size={16} />
         </button>

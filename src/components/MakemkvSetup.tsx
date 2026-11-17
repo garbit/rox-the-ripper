@@ -106,7 +106,7 @@ export function MakemkvInstall({ update = false }: { update?: boolean }) {
           <li>
             Installed it somewhere unusual?{" "}
             <button type="button" className="link" onClick={locate}>
-              Show Rox where it is…
+              Show RoxTheRipper where it is…
             </button>
           </li>
         </ol>

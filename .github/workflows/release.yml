@@ -146,7 +146,7 @@ jobs:
           [[ $VERSION == *-* ]] && prerelease=(--prerelease)
           # A re-run after a failed upload finds the draft and fills it in.
           if ! gh release view "$TAG" > /dev/null 2>&1; then
-            gh release create "$TAG" --draft --verify-tag --title "Rox the Ripper $VERSION" \
+            gh release create "$TAG" --draft --verify-tag --title "RoxTheRipper $VERSION" \
               --notes-file notes.md --generate-notes "${prerelease[@]}"
           fi
           gh release upload "$TAG" release-assets/* --clobber

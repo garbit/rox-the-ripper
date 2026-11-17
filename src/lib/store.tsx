@@ -141,7 +141,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return (
       <div className="boot">
         <div className="boot__error">
-          <h1>Rox the Ripper could not start</h1>
+          <h1>RoxTheRipper could not start</h1>
           <p>{boot.message}</p>
         </div>
       </div>

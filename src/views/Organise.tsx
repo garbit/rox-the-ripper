@@ -135,7 +135,7 @@ export function Organise() {
           </div>
           <h2>File rips you made before</h2>
           <p>
-            Point Rox at a folder of MakeMKV output or loose video files. It works out which films and
+            Point RoxTheRipper at a folder of MakeMKV output or loose video files. It works out which films and
             episodes they are, and shows where each would go in your library.
           </p>
           <p className="muted">You see the whole plan first. Nothing moves until you say so, and it can be undone.</p>

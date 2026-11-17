@@ -128,7 +128,7 @@ export function Settings() {
       <Group title="Looking films up">
         <Row
           label="TMDB key"
-          help={key ? `Saved, ending in ${key.slice(-4)}.` : "Not set. Rox can't identify discs without one."}
+          help={key ? `Saved, ending in ${key.slice(-4)}.` : "Not set. RoxTheRipper can't identify discs without one."}
           stacked={changingKey || !key}
         >
           {changingKey || !key ? (
@@ -160,7 +160,7 @@ export function Settings() {
         </Row>
         <Row
           label="Look discs up on TheDiscDB"
-          help="TheDiscDB is a community record of what each title on a disc is. It helps with unhelpful disc names, TV episodes and bonus features. Rox sends it a fingerprint of each disc, made from the sizes of its files, so TheDiscDB learns which discs you have."
+          help="TheDiscDB is a community record of what each title on a disc is. It helps with unhelpful disc names, TV episodes and bonus features. RoxTheRipper sends it a fingerprint of each disc, made from the sizes of its files, so TheDiscDB learns which discs you have."
         >
           <Switch label="Look discs up on TheDiscDB" checked={settings.discdb} onChange={(discdb) => save({ discdb })} />
         </Row>
@@ -231,9 +231,9 @@ export function Settings() {
             onChange={(auto_eject) => save({ auto_eject })}
           />
         </Row>
-        <Row label="Open the tray when Rox starts" help="Only if the drive is empty.">
+        <Row label="Open the tray when RoxTheRipper starts" help="Only if the drive is empty.">
           <Switch
-            label="Open the tray when Rox starts"
+            label="Open the tray when RoxTheRipper starts"
             checked={settings.open_tray_when_idle}
             onChange={(open_tray_when_idle) => save({ open_tray_when_idle })}
           />
@@ -255,7 +255,7 @@ export function Settings() {
                 : "Nothing was found at the place you pointed to."
               : found?.status === "ok"
                 ? "Found automatically."
-                : "Not found. Install MakeMKV, or point Rox at it."
+                : "Not found. Install MakeMKV, or point RoxTheRipper at it."
           }
           path={settings.makemkvcon_path ?? found?.path}
         >
@@ -317,7 +317,7 @@ function Jellyfin() {
   return (
     <Row
       label="Jellyfin server"
-      help="Rox asks Jellyfin to look for new files as soon as a disc is filed, so it shows up without waiting for the next scan. Make an API key in Jellyfin under Dashboard → API Keys."
+      help="RoxTheRipper asks Jellyfin to look for new files as soon as a disc is filed, so it shows up without waiting for the next scan. Make an API key in Jellyfin under Dashboard → API Keys."
       stacked
     >
       <div className="connect">

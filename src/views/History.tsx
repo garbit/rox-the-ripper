@@ -49,7 +49,7 @@ export function History() {
     return (
       <Page title="History">
         <Empty icon="clock" title="No discs yet">
-          Every disc Rox finishes with is listed here, with where its film was filed.
+          Every disc RoxTheRipper finishes with is listed here, with where its film was filed.
         </Empty>
       </Page>
     );

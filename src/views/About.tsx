@@ -27,20 +27,20 @@ export function About() {
         <div className="about__head">
           <span className="brand__mark brand__mark--lg" aria-hidden="true" />
           <div>
-            <h2>Rox the Ripper</h2>
+            <h2>RoxTheRipper</h2>
             <p className="muted">{version ? `Version ${version}` : " "}</p>
           </div>
         </div>
 
         <p>
-          Feed it DVDs; get a tidy Jellyfin library. Rox rips each disc with your copy of MakeMKV, works out
+          Feed it DVDs; get a tidy Jellyfin library. RoxTheRipper rips each disc with your copy of MakeMKV, works out
           which film it is, and files it under the name Jellyfin expects.
         </p>
 
         <section>
           <h3>Copying discs and the law</h3>
           <p>
-            Rox is for organising your own media library: making personal copies of discs you own, where the
+            RoxTheRipper is for organising your own media library: making personal copies of discs you own, where the
             law where you live allows it, and filing video files you already have. It must not be used to copy
             discs you do not own, to share or distribute copies, or to infringe anyone's copyright.
           </p>
@@ -50,13 +50,13 @@ export function About() {
             responsibility alone. Nothing in this app is legal advice.
           </p>
           <p>
-            Rox contains no code that decrypts discs or gets around copy protection, and no decryption keys. It
+            RoxTheRipper contains no code that decrypts discs or gets around copy protection, and no decryption keys. It
             drives your own installation of {link("MakeMKV", "https://www.makemkv.com")}, separate software
-            that you obtain and licence yourself. Rox does not include, download or install it, and it does not
+            that you obtain and licence yourself. RoxTheRipper does not include, download or install it, and it does not
             share, upload or stream video.
           </p>
           <p>
-            Rox is provided as is, without warranty of any kind. Its authors and contributors accept no
+            RoxTheRipper is provided as is, without warranty of any kind. Its authors and contributors accept no
             liability for how it is used or for any loss it causes.
           </p>
         </section>
@@ -68,7 +68,7 @@ export function About() {
               ? `You accepted this notice for version ${legal.version} on ${new Date(
                   legal.accepted_at * 1000,
                 ).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })}.`
-              : "The full notice you accepted before using Rox."}{" "}
+              : "The full notice you accepted before using RoxTheRipper."}{" "}
             You will be asked to accept it again after each update.
           </p>
           {legal && (
@@ -90,8 +90,8 @@ export function About() {
         <section>
           <h3>Licence</h3>
           <p>
-            Rox the Ripper is open-source software under the MIT licence; the legal notice above adds to it.
-            It collects nothing about you or your discs. Rox is independent and is not affiliated with or
+            RoxTheRipper is open-source software under the MIT licence; the legal notice above adds to it.
+            It collects nothing about you or your discs. RoxTheRipper is independent and is not affiliated with or
             endorsed by MakeMKV, Jellyfin, TMDB or any film studio or rights holder.
           </p>
         </section>

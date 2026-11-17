@@ -4,14 +4,14 @@
 set -euo pipefail
 version=${1:?usage: expected-assets.sh <version>}
 cat <<EOF
-Rox-the-Ripper_${version}_linux-aarch64.AppImage
-Rox-the-Ripper_${version}_linux-aarch64.rpm
-Rox-the-Ripper_${version}_linux-amd64.deb
-Rox-the-Ripper_${version}_linux-arm64.deb
-Rox-the-Ripper_${version}_linux-x86_64.AppImage
-Rox-the-Ripper_${version}_linux-x86_64.rpm
-Rox-the-Ripper_${version}_macos-universal.dmg
-Rox-the-Ripper_${version}_windows-x64-setup.exe
+RoxTheRipper_${version}_linux-aarch64.AppImage
+RoxTheRipper_${version}_linux-aarch64.rpm
+RoxTheRipper_${version}_linux-amd64.deb
+RoxTheRipper_${version}_linux-arm64.deb
+RoxTheRipper_${version}_linux-x86_64.AppImage
+RoxTheRipper_${version}_linux-x86_64.rpm
+RoxTheRipper_${version}_macos-universal.dmg
+RoxTheRipper_${version}_windows-x64-setup.exe
 SHA256SUMS
 rox-cli_${version}_linux-aarch64.tar.gz
 rox-cli_${version}_linux-x86_64.tar.gz

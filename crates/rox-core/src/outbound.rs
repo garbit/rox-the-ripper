@@ -87,7 +87,7 @@ impl Jellyfin {
             .header(
                 "Authorization",
                 format!(
-                    "MediaBrowser Client=\"Rox the Ripper\", Token=\"{}\"",
+                    "MediaBrowser Client=\"RoxTheRipper\", Token=\"{}\"",
                     self.api_key
                 ),
             )
@@ -157,7 +157,7 @@ pub async fn send_webhook(url: &str, notice: &Notice) -> Result<(), OutboundErro
     let url = clean_address(url)?;
     let line = format!("{}: {}", notice.title, notice.body);
     let message = WebhookMessage {
-        app: "Rox the Ripper",
+        app: "RoxTheRipper",
         kind: &notice.kind,
         title: &notice.title,
         body: &notice.body,

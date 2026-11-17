@@ -91,9 +91,9 @@ export function Setup() {
       <p className="lede">
         {settings.setup_done
           ? ready
-            ? "Everything Rox needs is in place."
-            : "Something Rox needs has gone missing. Ripping carries on where it can; fix the steps marked below."
-          : "Three things to do once, then Rox rips every disc you feed it."}
+            ? "Everything RoxTheRipper needs is in place."
+            : "Something RoxTheRipper needs has gone missing. Ripping carries on where it can; fix the steps marked below."
+          : "Three things to do once, then RoxTheRipper rips every disc you feed it."}
       </p>
       {action.error && <Banner tone="err">{action.error}</Banner>}
 
@@ -111,8 +111,8 @@ export function Setup() {
           >
             {makemkv.status === "ok" ? (
               <p>
-                {refusal ? refusal.detail : "Rox uses it to read discs."} Keep MakeMKV's own window closed while
-                Rox is ripping: only one program can use the drive at a time.
+                {refusal ? refusal.detail : "RoxTheRipper uses it to read discs."} Keep MakeMKV's own window closed while
+                RoxTheRipper is ripping: only one program can use the drive at a time.
                 {makemkv.path && (
                   <>
                     <br />
@@ -141,7 +141,7 @@ export function Setup() {
               )
             }
           >
-            <p>The free film database Rox uses to name discs. About five minutes.</p>
+            <p>The free film database RoxTheRipper uses to name discs. About five minutes.</p>
             {tmdb.status !== "ok" && <TmdbGuide />}
             {tmdb.status === "ok" && changingKey && <TmdbKeyForm onDone={() => setChangingKey(false)} />}
           </Step>
@@ -179,7 +179,7 @@ export function Setup() {
               {movies.code === "ready"
                 ? "Finished films are filed here, one folder per film."
                 : movies.code === "unmarked"
-                  ? "This folder exists, but hasn't been chosen in Rox yet. Rox only files into a folder you've confirmed, so nothing lands on the wrong disk."
+                  ? "This folder exists, but hasn't been chosen in RoxTheRipper yet. RoxTheRipper only files into a folder you've confirmed, so nothing lands on the wrong disk."
                   : "Point this at your Jellyfin films library, or anywhere you like. An external drive or network share is fine."}
               <br />
               <PathText path={movies.path ?? settings.movies_dir} />
@@ -199,12 +199,12 @@ export function Setup() {
           >
             <p>
               {staging.code === "not_writable"
-                ? "Rox can't write to this folder."
+                ? "RoxTheRipper can't write to this folder."
                 : staging.code === "not_a_folder"
                   ? "There's a file where this folder should be."
                   : staging.code === "not_found"
                     ? "This folder's disk isn't available."
-                    : "Rips land here first, then move to the films folder once Rox knows what they are. Allow 5 to 8 GB per disc, on a disk inside this computer."}
+                    : "Rips land here first, then move to the films folder once RoxTheRipper knows what they are. Allow 5 to 8 GB per disc, on a disk inside this computer."}
               {staging.code === "will_create" && " It's made on the first rip."}
               <br />
               <PathText path={staging.path ?? settings.staging_dir} />
@@ -238,8 +238,8 @@ export function Setup() {
           >
             <p>
               {autoplay.status === "ok"
-                ? "No player opens by itself, so nothing competes with Rox for the drive."
-                : "DVD Player takes over the drive and Rox can't read the disc. Turning this off changes one macOS setting; the right-hand side of the menu bar blinks once as it takes effect."}
+                ? "No player opens by itself, so nothing competes with RoxTheRipper for the drive."
+                : "DVD Player takes over the drive and RoxTheRipper can't read the disc. Turning this off changes one macOS setting; the right-hand side of the menu bar blinks once as it takes effect."}
             </p>
           </Step>
         )}
@@ -252,7 +252,7 @@ export function Setup() {
           </button>
           <span className="muted">
             {ready
-              ? "Rox starts watching the drive straight away."
+              ? "RoxTheRipper starts watching the drive straight away."
               : "Finish the steps without a tick first."}
           </span>
         </div>

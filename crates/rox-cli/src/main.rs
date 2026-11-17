@@ -1,4 +1,4 @@
-//! `rox-cli`: drive Rox the Ripper's core from a terminal.
+//! `rox-cli`: drive RoxTheRipper's core from a terminal.
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -40,7 +40,7 @@ const TMDB_ENV: &str = "ROX_TMDB_KEY";
 #[command(
     name = "rox-cli",
     version,
-    about = "Command-line front end for Rox the Ripper"
+    about = "Command-line front end for RoxTheRipper"
 )]
 struct Cli {
     /// Settings file (defaults to the app's standard location).
@@ -1020,7 +1020,7 @@ fn require_legal_acceptance(path: &Path) -> Result<()> {
     writeln!(stderr, "{}", legal::NOTICE)?;
     writeln!(
         stderr,
-        "Rox the Ripper {} needs you to accept the notice above before it runs.",
+        "RoxTheRipper {} needs you to accept the notice above before it runs.",
         legal::VERSION
     )?;
     write!(

@@ -99,7 +99,7 @@ export function Sidebar() {
       <div className="sidebar__top" data-tauri-drag-region />
       <div className="brand" data-tauri-drag-region>
         <span className="brand__mark" aria-hidden="true" />
-        <span className="brand__name">Rox the Ripper</span>
+        <span className="brand__name">RoxTheRipper</span>
       </div>
       <nav className="nav" aria-label="Sections">
         <ul>{MAIN.map(link)}</ul>

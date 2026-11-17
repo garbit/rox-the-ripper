@@ -60,7 +60,7 @@ case "$platform" in
     fi
     app_build universal-apple-darwin dmg
     cp target/universal-apple-darwin/release/bundle/dmg/*.dmg \
-      "$out/Rox-the-Ripper_${version}_macos-universal.dmg"
+      "$out/RoxTheRipper_${version}_macos-universal.dmg"
 
     cli_build aarch64-apple-darwin
     cli_build x86_64-apple-darwin
@@ -75,7 +75,7 @@ case "$platform" in
     target=x86_64-pc-windows-msvc
     app_build "$target" nsis
     cp target/$target/release/bundle/nsis/*-setup.exe \
-      "$out/Rox-the-Ripper_${version}_windows-x64-setup.exe"
+      "$out/RoxTheRipper_${version}_windows-x64-setup.exe"
     cli_build "$target"
     package_cli "target/$target/release/rox-cli.exe" "rox-cli_${version}_windows-x64"
     ;;
@@ -86,9 +86,9 @@ case "$platform" in
     case "$arch" in x86_64) deb_arch=amd64 ;; aarch64) deb_arch=arm64 ;; esac
     app_build "$target" appimage,deb,rpm
     bundle=target/$target/release/bundle
-    cp "$bundle"/appimage/*.AppImage "$out/Rox-the-Ripper_${version}_linux-$arch.AppImage"
-    cp "$bundle"/deb/*.deb "$out/Rox-the-Ripper_${version}_linux-$deb_arch.deb"
-    cp "$bundle"/rpm/*.rpm "$out/Rox-the-Ripper_${version}_linux-$arch.rpm"
+    cp "$bundle"/appimage/*.AppImage "$out/RoxTheRipper_${version}_linux-$arch.AppImage"
+    cp "$bundle"/deb/*.deb "$out/RoxTheRipper_${version}_linux-$deb_arch.deb"
+    cp "$bundle"/rpm/*.rpm "$out/RoxTheRipper_${version}_linux-$arch.rpm"
     cli_build "$target"
     package_cli "target/$target/release/rox-cli" "rox-cli_${version}_linux-$arch"
     ;;

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::makemkv::{DEFAULT_MIN_LENGTH_SECS, TrackPolicy};
 
 const APP_DIR: &str = "rox-the-ripper";
-const DEFAULT_FOLDER: &str = "Rox the Ripper";
+const DEFAULT_FOLDER: &str = "RoxTheRipper";
 const FALLBACK_LANGUAGE: &str = "en-US";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -202,8 +202,8 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let settings = Settings::load(&dir.path().join("none.json")).unwrap();
         assert_eq!(settings, Settings::default());
-        assert!(settings.movies_dir.ends_with("Rox the Ripper/Movies"));
-        assert!(settings.shows_dir.ends_with("Rox the Ripper/Shows"));
+        assert!(settings.movies_dir.ends_with("RoxTheRipper/Movies"));
+        assert!(settings.shows_dir.ends_with("RoxTheRipper/Shows"));
         assert!(!settings.compress);
         assert!(!settings.extras);
         assert_eq!(settings.min_length_secs, DEFAULT_MIN_LENGTH_SECS);

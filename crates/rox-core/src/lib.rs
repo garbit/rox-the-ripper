@@ -1,4 +1,4 @@
-//! Core logic for Rox the Ripper.
+//! Core logic for RoxTheRipper.
 //!
 //! This crate has no user interface and no Tauri dependency, so the desktop app
 //! and the `rox-cli` tool share one implementation.

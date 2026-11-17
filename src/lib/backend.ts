@@ -206,7 +206,7 @@ export async function loadBackend(): Promise<Backend> {
     const { mockBackend } = await import("./mock");
     return mockBackend();
   }
-  throw new Error("Rox the Ripper has to be opened as an app, not in a browser.");
+  throw new Error("RoxTheRipper has to be opened as an app, not in a browser.");
 }
 
 /** Text of whatever a failed command threw. */

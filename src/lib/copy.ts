@@ -47,9 +47,9 @@ export function reviewExplanation(job: Job): string {
     case "several_features":
       return `This disc has ${count} feature-length titles — usually two cuts of the film, or widescreen and fullscreen copies. All were ripped. Choose the one to keep; the other${count > 2 ? "s are" : " is"} deleted when you file it.`;
     case "tv":
-      return `This is a TV disc (${plural(count, "title")} of similar length), but Rox couldn't be sure of the series, the season or which episodes these are, so they're kept here. Episodes can't be named by hand yet, but Rox can look the disc up again. If it's really a film, choose the title and the film below.`;
+      return `This is a TV disc (${plural(count, "title")} of similar length), but RoxTheRipper couldn't be sure of the series, the season or which episodes these are, so they're kept here. Episodes can't be named by hand yet, but RoxTheRipper can look the disc up again. If it's really a film, choose the title and the film below.`;
     case "unknown_kind":
-      return `Rox couldn't tell whether this disc is a film or a set of episodes, so it ripped ${count === 1 ? "the title" : `the ${count} longest titles`}. If one of them is a film, choose it and the film below.`;
+      return `RoxTheRipper couldn't tell whether this disc is a film or a set of episodes, so it ripped ${count === 1 ? "the title" : `the ${count} longest titles`}. If one of them is a film, choose it and the film below.`;
     case "lookup_failed":
       return "The disc was ripped, but TMDB couldn't be reached to look it up (no connection, or the key was refused). Search for the film below.";
     case "conflict":
@@ -74,7 +74,7 @@ export function blockerCopy(blocker: Blocker): BlockerCopy {
     case "makemkv_missing":
       return {
         headline: "MakeMKV isn't installed",
-        detail: "Rox reads discs with your own copy of MakeMKV, and can't find one.",
+        detail: "RoxTheRipper reads discs with your own copy of MakeMKV, and can't find one.",
       };
     case "makemkv_expired":
       return {
@@ -90,7 +90,7 @@ export function blockerCopy(blocker: Blocker): BlockerCopy {
     case "tmdb_key_missing":
       return {
         headline: "A TMDB key is needed",
-        detail: "Rox looks films up on TMDB to name them. Add your free key in setup.",
+        detail: "RoxTheRipper looks films up on TMDB to name them. Add your free key in setup.",
       };
   }
 }

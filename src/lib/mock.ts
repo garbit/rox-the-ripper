@@ -24,8 +24,8 @@ import type {
 } from "./types";
 
 const HOME = "/Users/sam";
-const MOVIES = `${HOME}/Movies/Rox the Ripper/Movies`;
-const STAGING = `${HOME}/Movies/Rox the Ripper/Staging`;
+const MOVIES = `${HOME}/Movies/RoxTheRipper/Movies`;
+const STAGING = `${HOME}/Movies/RoxTheRipper/Staging`;
 const NOW = Math.floor(Date.now() / 1000);
 const HOUR = 3600;
 const DAY = 24 * HOUR;
@@ -261,7 +261,7 @@ export function mockBackend(): Backend {
 
   let settings: Settings = {
     movies_dir: MOVIES,
-    shows_dir: `${HOME}/Movies/Rox the Ripper/Shows`,
+    shows_dir: `${HOME}/Movies/RoxTheRipper/Shows`,
     staging_dir: STAGING,
     tmdb_credential: "0123456789abcdef0123456789abcdef",
     language: "en-GB",

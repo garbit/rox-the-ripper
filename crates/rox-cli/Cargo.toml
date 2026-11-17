@@ -1,6 +1,6 @@
 [package]
 name = "rox-cli"
-description = "Command-line front end for Rox the Ripper"
+description = "Command-line front end for RoxTheRipper"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

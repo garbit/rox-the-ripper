@@ -311,7 +311,12 @@ mod tests {
             (2, 1) => Some("Bells".to_owned()),
             _ => None,
         };
-        let report = apply(&plan_show(root, std::slice::from_ref(&old), &series, &names));
+        let report = apply(&plan_show(
+            root,
+            std::slice::from_ref(&old),
+            &series,
+            &names,
+        ));
 
         let new = root.join("Blackadder (1983) [tmdbid-7246]");
         assert!(report.left.is_empty(), "{:?}", report.left);

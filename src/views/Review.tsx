@@ -22,7 +22,7 @@ export function Review() {
     return (
       <Page title="Needs review">
         <Empty icon="inbox" title="Nothing needs a look">
-          When Rox can't name a disc with confidence, it rips it anyway and parks it here, so a stack of
+          When RoxTheRipper can't name a disc with confidence, it rips it anyway and parks it here, so a stack of
           discs never stalls on one awkward label.
         </Empty>
       </Page>
@@ -209,7 +209,7 @@ function setAside(found: DiscDbFinding): string {
 
 /**
  * An offer to add a disc TheDiscDB does not know to it, so it is recognised
- * next time. Only shown when Rox asked TheDiscDB and kept MakeMKV's
+ * next time. Only shown when RoxTheRipper asked TheDiscDB and kept MakeMKV's
  * description of the disc, which is what TheDiscDB asks for.
  */
 function DiscDbNote({ job }: { job: Job }) {
@@ -218,13 +218,13 @@ function DiscDbNote({ job }: { job: Job }) {
   if (!found || !job.scan_log || found.used || found.skipped?.reason === "lookup_failed") return null;
   return (
     <section className="review__block">
-      <h3>Help Rox recognise this disc next time</h3>
+      <h3>Help RoxTheRipper recognise this disc next time</h3>
       <p className="muted">
         {found.record
           ? `TheDiscDB knows this disc as ${found.record.title}, but ${setAside(found)}.`
           : "TheDiscDB doesn't know this disc yet."}{" "}
         Once you know what each title is, you can add the disc there with a free account. It asks
-        for MakeMKV's description of the disc, which Rox has saved for you.
+        for MakeMKV's description of the disc, which RoxTheRipper has saved for you.
       </p>
       <div className="review__discdb">
         <RevealButton path={job.scan_log} label="Show MakeMKV's description" />
@@ -251,7 +251,7 @@ function tvGuess(job: Job): string | null {
 }
 
 /**
- * Ask Rox to identify a rip again from what it recorded: identification may
+ * Ask RoxTheRipper to identify a rip again from what it recorded: identification may
  * have improved since it was ripped, or TMDB may have been out of reach.
  */
 function LookUpAgain({ job }: { job: Job }) {
@@ -314,11 +314,11 @@ function TurnOnDiscDb({ job }: { job: Job }) {
       <h3>TheDiscDB might know this disc</h3>
       <p className="muted">
         TheDiscDB is a community record of what each title on a disc is: which is the film, which
-        episode is which. Rox can ask it, but that's off. Turning it on sends TheDiscDB a fingerprint
+        episode is which. RoxTheRipper can ask it, but that's off. Turning it on sends TheDiscDB a fingerprint
         of each disc, made from the sizes of its files.{" "}
         {canAskNow
-          ? "Rox kept what it needs to ask about this rip right away."
-          : "This rip was made before Rox kept what it needs, so it helps from the next disc on (or put this one in again)."}
+          ? "RoxTheRipper kept what it needs to ask about this rip right away."
+          : "This rip was made before RoxTheRipper kept what it needs, so it helps from the next disc on (or put this one in again)."}
       </p>
       <div className="review__discdb">
         <button type="button" className="btn btn--sm btn--primary" disabled={action.busy} onClick={turnOn}>

@@ -57,7 +57,7 @@ pub fn mark_library_root(root: &Path) -> io::Result<()> {
     if !marker.exists() {
         fs::write(
             marker,
-            "Rox the Ripper files finished rips into this folder.\n",
+            "RoxTheRipper files finished rips into this folder.\n",
         )?;
     }
     Ok(())

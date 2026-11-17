@@ -9,7 +9,7 @@ fn main() {
     // through `pnpm tauri build`, which always builds the frontend first.
     let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dist");
     if !dist.join("index.html").exists() {
-        let page = "<!doctype html><meta charset=\"utf-8\"><title>Rox the Ripper</title>\
+        let page = "<!doctype html><meta charset=\"utf-8\"><title>RoxTheRipper</title>\
                     <p>The window's pages have not been built. Run <code>pnpm install</code> \
                     and <code>pnpm build</code>, then build the app again.</p>";
         let _ = fs::create_dir_all(&dist);

@@ -1,7 +1,7 @@
 LEGAL NOTICE AND DISCLAIMER
 ===========================
 
-Please read this before using Rox the Ripper ("the Software"). By installing
+Please read this before using RoxTheRipper ("the Software"). By installing
 or using the Software you accept these terms. If you do not accept them, do
 not install or use it.
 
