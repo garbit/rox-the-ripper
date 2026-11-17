@@ -172,6 +172,37 @@ pnpm build           # type-checks and builds the window
 All logic lives in `crates/rox-core`, which has no user-interface code, so the
 desktop app and `rox-cli` share one implementation.
 
+### Making a release
+
+1. Set the new version in `Cargo.toml` (`[workspace.package]`) and
+   `package.json`, and commit.
+2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0` (a tag such as
+   `v0.2.0-rc.1` makes a pre-release).
+
+The Release workflow then builds the downloads on GitHub's macOS, Windows and
+Linux machines: a universal DMG, a Windows installer, Linux AppImage, `.deb`
+and `.rpm` for x86-64 and ARM, and `rox-cli` for each. Each one is installed
+and started on a clean machine before anything is published, and the release
+appears only when every platform has passed. A tag that does not match the
+version in both files is refused.
+
+To rehearse without publishing, run the workflow by hand (Actions → Release
+→ Run workflow); the files are kept on the run's page for a week. The same
+steps run locally, for this machine's platform:
+
+```sh
+scripts/release/build.sh macos-universal       # or windows-x64, linux-x86_64, linux-aarch64
+scripts/release/smoke-test.sh macos-universal
+```
+
+macOS builds are signed ad hoc and not notarised, so users approve the app
+once in Privacy & Security. To sign and notarise, add these repository
+secrets from an Apple Developer account: `APPLE_CERTIFICATE` (the Developer ID
+Application certificate as base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`,
+`APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (an app-specific
+password) and `APPLE_TEAM_ID`. The workflow uses them as soon as they exist,
+and its test then also requires Gatekeeper to accept the app.
+
 ## Legal
 
 Rox the Ripper contains no decryption code. It drives your own copy of MakeMKV.

@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# Checks the downloads that build.sh made for one platform the way a user
+# would meet them: install or open each one, then start the app and wait for
+# its window to load and talk to the Rust side ("rox: window connected").
+#
+#   scripts/release/smoke-test.sh <platform> [assets-dir]
+#
+# The app runs with a scratch settings folder and never touches a drive tray
+# or MakeMKV's own settings. On Linux it needs xvfb-run when there is no
+# display; on Windows the installer is installed for the current user and
+# removed again afterwards.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+platform=${1:?usage: smoke-test.sh <platform> [assets-dir]}
+assets=$(cd "${2:-release-assets}" && pwd)
+version=$(scripts/release/check-version.sh)
+work=$(mktemp -d)
+failures=0
+
+pass() { echo "  ok    $*"; }
+fail() { echo "  FAIL  $*"; failures=$((failures + 1)); }
+need() { [ -s "$1" ] || { echo "error: missing or empty: $1" >&2; exit 1; }; }
+
+# Starts the app with a scratch configuration and waits for the window to
+# connect. Arguments: a label, then the command that starts the app. Only the
+# processes started here are stopped afterwards, never another copy of the app
+# that happens to be open on the same machine.
+launch() {
+  local label=$1; shift
+  local log=$work/$label.log config=$work/$label-config
+  mkdir -p "$config"
+  ROX_CONFIG_DIR=$config ROX_NO_TRAY=1 ROX_MAKEMKV_SETTINGS_FILE=none \
+    "$@" > "$log" 2>&1 &
+  local pid=$! waited=0
+  while [ $waited -lt 120 ]; do
+    if grep -q -e "rox: window connected" -e "rox: window error" "$log"; then break; fi
+    if ! kill -0 $pid 2> /dev/null; then break; fi
+    sleep 1; waited=$((waited + 1))
+  done
+  if grep -q "rox: window connected" "$log" && ! grep -q "rox: window error" "$log"; then
+    pass "$label: window loaded and connected after ${waited}s"
+  elif ! kill -0 $pid 2> /dev/null; then
+    wait $pid; local status=$?
+    fail "$label: app exited with status $status after ${waited}s; its output:"
+    sed 's/^/        /' "$log"
+  else
+    fail "$label: window did not connect within ${waited}s; app output:"
+    sed 's/^/        /' "$log"
+  fi
+  stop_tree $pid
+  { wait $pid; } 2> /dev/null || true
+}
+
+# Stops a process and everything it started.
+stop_tree() {
+  local child
+  case "$platform" in
+    windows-*) taskkill //F //T //PID "$(cat /proc/$1/winpid 2> /dev/null || echo $1)" > /dev/null 2>&1 || true ;;
+    *)
+      for child in $(pgrep -P "$1" 2> /dev/null); do stop_tree "$child"; done
+      kill "$1" 2> /dev/null || true ;;
+  esac
+  sleep 1
+}
+
+# rox-cli from its archive must run and report this version. Leaves the
+# unpacked binary's path in $cli.
+check_cli() {
+  local archive=$1 name binary
+  need "$archive"
+  name=$(basename "$archive"); name=${name%.tar.gz}; name=${name%.zip}
+  mkdir -p "$work/cli"
+  case "$archive" in
+    *.zip) unzip -q "$archive" -d "$work/cli" ;;
+    *) tar -xzf "$archive" -C "$work/cli" ;;
+  esac
+  binary=$work/cli/$name/rox-cli
+  [ -f "$binary.exe" ] && binary=$binary.exe
+  local reported
+  reported=$("$binary" --version)
+  if [ "$reported" = "rox-cli $version" ]; then
+    pass "rox-cli --version says $reported"
+  else
+    fail "rox-cli --version says '$reported', expected 'rox-cli $version'"
+  fi
+  for file in README.md LICENSE; do
+    [ -f "$work/cli/$name/$file" ] && pass "rox-cli archive has $file" || fail "rox-cli archive lacks $file"
+  done
+  cli=$binary
+}
+
+echo "Smoke test, $platform, version $version"
+
+case "$platform" in
+  macos-universal)
+    dmg=$assets/Rox-the-Ripper_${version}_macos-universal.dmg
+    need "$dmg"
+    hdiutil verify -quiet "$dmg" && pass "DMG checksum verifies" || fail "DMG does not verify"
+    mount=$work/mount
+    hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" > /dev/null
+    trap 'hdiutil detach -quiet "$mount" 2> /dev/null || true' EXIT
+    app="$mount/Rox the Ripper.app"
+    [ -d "$app" ] && pass "DMG holds Rox the Ripper.app" || { fail "DMG has no Rox the Ripper.app"; exit 1; }
+    [ -L "$mount/Applications" ] && pass "DMG has the Applications shortcut" || fail "DMG has no Applications shortcut"
+
+    # A user drags it out of the DMG; run that copy.
+    cp -R "$app" "$work/"
+    app="$work/Rox the Ripper.app"
+    binary="$app/Contents/MacOS/rox-the-ripper"
+    archs=$(lipo -archs "$binary")
+    [[ $archs == *x86_64* && $archs == *arm64* ]] && pass "app runs natively on Intel and Apple silicon ($archs)" \
+      || fail "app is not universal: $archs"
+    plist_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
+    [ "$plist_version" = "$version" ] && pass "Info.plist version $plist_version" || fail "Info.plist version $plist_version"
+    codesign --verify --deep --strict "$app" 2> "$work/codesign.txt" \
+      && pass "bundle signature is intact (whole bundle sealed)" \
+      || { fail "bundle signature does not verify:"; sed 's/^/        /' "$work/codesign.txt"; }
+    if [ "${EXPECT_NOTARIZED:-}" = 1 ]; then
+      spctl --assess --type execute "$app" && pass "Gatekeeper accepts the app" || fail "Gatekeeper rejects the app"
+      xcrun stapler validate "$app" > /dev/null && pass "notarisation ticket is stapled" || fail "no notarisation ticket"
+    else
+      echo "  note  not notarised (no Apple Developer ID); users open it via Privacy & Security"
+    fi
+
+    launch "app-native" "$binary"
+    if arch -x86_64 /usr/bin/true 2> /dev/null; then
+      launch "app-intel" arch -x86_64 "$binary"
+    else
+      echo "  note  Rosetta is not installed here, so the Intel half was not started"
+    fi
+
+    check_cli "$assets/rox-cli_${version}_macos-universal.tar.gz"
+    archs=$(lipo -archs "$cli")
+    [[ $archs == *x86_64* && $archs == *arm64* ]] && pass "rox-cli is universal ($archs)" || fail "rox-cli is not universal: $archs"
+    ;;
+
+  windows-x64)
+    installer=$assets/Rox-the-Ripper_${version}_windows-x64-setup.exe
+    need "$installer"
+    installer_win=$(cygpath -w "$installer")
+    # NSIS silent install; the default is a per-user install.
+    powershell -NoProfile -Command "Start-Process -Wait -FilePath '$installer_win' -ArgumentList '/S'"
+    dir="$LOCALAPPDATA/Rox the Ripper"
+    binary="$dir/rox-the-ripper.exe"
+    [ -f "$binary" ] && pass "installer put the app in $dir" || { fail "no app at $binary"; ls -la "$dir" || true; exit 1; }
+    file_version=$(powershell -NoProfile -Command "(Get-Item '$(cygpath -w "$binary")').VersionInfo.ProductVersion")
+    [[ $file_version == $version* ]] && pass "app file version $file_version" || fail "app file version '$file_version'"
+    launch "app" "$binary"
+    uninstaller="$dir/uninstall.exe"
+    if [ -f "$uninstaller" ]; then
+      powershell -NoProfile -Command "Start-Process -Wait -FilePath '$(cygpath -w "$uninstaller")' -ArgumentList '/S'"
+      # The uninstaller copies itself elsewhere and finishes in the background.
+      for _ in $(seq 30); do [ -f "$binary" ] || break; sleep 1; done
+      [ -f "$binary" ] && fail "uninstaller left the app behind" || pass "uninstaller removed the app"
+    else
+      fail "no uninstaller at $uninstaller"
+    fi
+    check_cli "$assets/rox-cli_${version}_windows-x64.zip"
+    ;;
+
+  linux-x86_64 | linux-aarch64)
+    arch=${platform#linux-}
+    case "$arch" in x86_64) deb_arch=amd64 ;; aarch64) deb_arch=arm64 ;; esac
+    deb=$assets/Rox-the-Ripper_${version}_linux-$deb_arch.deb
+    rpm=$assets/Rox-the-Ripper_${version}_linux-$arch.rpm
+    appimage=$assets/Rox-the-Ripper_${version}_linux-$arch.AppImage
+    need "$deb"; need "$rpm"; need "$appimage"
+    sudo=""; [ "$(id -u)" = 0 ] || sudo=sudo
+
+    # WebKitGTK in a virtual display without a GPU.
+    export WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1
+    display=()
+    [ -n "${DISPLAY:-}" ] || display=(xvfb-run -a)
+
+    deb_info_arch=$(dpkg-deb -f "$deb" Architecture)
+    deb_info_version=$(dpkg-deb -f "$deb" Version)
+    [ "$deb_info_arch" = "$deb_arch" ] && pass ".deb architecture $deb_info_arch" || fail ".deb architecture $deb_info_arch"
+    [ "$deb_info_version" = "$version" ] && pass ".deb version $deb_info_version" || fail ".deb version $deb_info_version"
+    # apt resolves the dependencies the .deb declares, so a clean install
+    # proves they are right.
+    $sudo apt-get install -y --no-install-recommends "$deb" > "$work/apt.log" 2>&1 \
+      && pass ".deb installs with apt" || { fail ".deb does not install:"; tail -20 "$work/apt.log"; }
+    [ -x /usr/bin/rox-the-ripper ] && launch "deb" "${display[@]}" /usr/bin/rox-the-ripper \
+      || fail ".deb did not install /usr/bin/rox-the-ripper"
+    [ -f "/usr/share/applications/Rox the Ripper.desktop" ] && pass ".deb adds a menu entry" \
+      || fail ".deb adds no menu entry"
+    $sudo apt-get remove -y rox-the-ripper > /dev/null 2>&1 && pass ".deb uninstalls" || fail ".deb does not uninstall"
+
+    if command -v rpm > /dev/null; then
+      rpm_arch=$(rpm -qp --queryformat '%{ARCH}' "$rpm" 2> /dev/null)
+      rpm_version=$(rpm -qp --queryformat '%{VERSION}' "$rpm" 2> /dev/null)
+      [ "$rpm_arch" = "$arch" ] && pass ".rpm architecture $rpm_arch" || fail ".rpm architecture $rpm_arch"
+      [ "$rpm_version" = "$version" ] && pass ".rpm version $rpm_version" || fail ".rpm version $rpm_version"
+    else
+      echo "  note  rpm is not installed here, so the .rpm was only checked for size"
+    fi
+
+    # The AppImage carries its own libraries; run it as a downloaded file.
+    cp "$appimage" "$work/app.AppImage"
+    chmod +x "$work/app.AppImage"
+    APPIMAGE_EXTRACT_AND_RUN=1 launch "appimage" "${display[@]}" "$work/app.AppImage"
+
+    check_cli "$assets/rox-cli_${version}_linux-$arch.tar.gz"
+    ;;
+
+  *)
+    echo "error: unknown platform $platform" >&2
+    exit 1 ;;
+esac
+
+if [ $failures -gt 0 ]; then
+  echo "$failures check(s) failed"
+  exit 1
+fi
+echo "All checks passed"

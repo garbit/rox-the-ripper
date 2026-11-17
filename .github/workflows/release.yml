@@ -1,0 +1,153 @@
+name: Release
+
+# Pushing a version tag (v0.2.0, or v0.2.0-rc.1 for a pre-release) builds the
+# downloads for every platform, tests each one, and publishes them together on
+# a GitHub Release. Nothing is published unless every platform passes.
+#
+# Running the workflow by hand (Actions → Release → Run workflow) does the
+# same builds and tests without publishing; the files are kept on the run's
+# page for a week.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Check version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      # The tag, Cargo.toml and package.json must all state the same version.
+      - id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=$(scripts/release/check-version.sh "$GITHUB_REF_NAME")
+          else
+            version=$(scripts/release/check-version.sh)
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.platform }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-universal
+            os: macos-latest
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+          - platform: windows-x64
+            os: windows-latest
+            rust-targets: x86_64-pc-windows-msvc
+          # The oldest supported Ubuntu, so the Linux builds run on older
+          # systems too (a build only runs where glibc is at least as new).
+          - platform: linux-x86_64
+            os: ubuntu-22.04
+            rust-targets: x86_64-unknown-linux-gnu
+          - platform: linux-aarch64
+            os: ubuntu-22.04-arm
+            rust-targets: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev xdg-utils file xvfb rpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.platform }}
+      # Takes the pnpm version from `packageManager` in package.json.
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: scripts/release/build.sh ${{ matrix.platform }}
+        env:
+          # AppImage tools run without FUSE.
+          APPIMAGE_EXTRACT_AND_RUN: 1
+          # macOS signing and notarisation. Until these secrets exist the app
+          # is signed ad hoc and not notarised.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+      - name: Smoke test
+        run: scripts/release/smoke-test.sh ${{ matrix.platform }}
+        env:
+          EXPECT_NOTARIZED: ${{ secrets.APPLE_ID != '' && '1' || '' }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish
+    if: github.ref_type == 'tag'
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: release-assets
+        run: sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+
+      # Publish exactly the expected files: nothing missing, nothing stray.
+      - name: Check the file list
+        run: |
+          diff -u <(scripts/release/expected-assets.sh "$VERSION") <(ls release-assets | LC_ALL=C sort)
+
+      - name: Publish the release
+        run: |
+          sed "s/VERSION/$VERSION/g" .github/release-notes.md > notes.md
+          prerelease=()
+          [[ $VERSION == *-* ]] && prerelease=(--prerelease)
+          # A re-run after a failed upload finds the draft and fills it in.
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --draft --verify-tag --title "Rox the Ripper $VERSION" \
+              --notes-file notes.md --generate-notes "${prerelease[@]}"
+          fi
+          gh release upload "$TAG" release-assets/* --clobber
+          gh release edit "$TAG" --draft=false
