@@ -1820,18 +1820,83 @@
   }
 }
 
-/* Library cards: fixed lines, so every card is the same height. */
-.libcard .filmcard__title {
-  display: -webkit-box;
-  min-height: calc(2 * 1.3em);
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+/* Library cards: a poster and exactly two lines, so every card is the same height. */
+.libcard {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
-.libcard .filmcard__facts,
-.libcard .filmcard__fit {
+.libcard:hover {
+  background: var(--hover);
+}
+
+.libcard--on,
+.libcard--on:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.libcard__art {
+  position: relative;
+  display: block;
+  margin-bottom: 6px;
+}
+
+/* The box keeps its 2:3 shape whatever the image's own proportions. */
+.libcard__art .poster {
+  position: relative;
+  width: 100%;
+  min-height: 0;
+  border-radius: 7px;
+}
+
+.libcard__art .poster img {
+  position: absolute;
+  inset: 0;
+}
+
+.libcard__badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.7);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 650;
+}
+
+.libcard__badge--warn {
+  top: auto;
+  bottom: 6px;
+  background: var(--warn-solid);
+  color: #1b1b1f;
+}
+
+.libcard__title,
+.libcard__facts {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.libcard__title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.libcard__facts {
+  color: var(--text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }

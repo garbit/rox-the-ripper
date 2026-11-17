@@ -286,6 +286,7 @@ export function Library() {
                     <Card
                       item={item}
                       on={item.key === selected}
+                      showKind={tab === "all"}
                       onClick={() => setSelected(item.key === selected ? null : item.key)}
                     />
                   </li>
@@ -305,10 +306,12 @@ export function Library() {
 function Card({
   item,
   on,
+  showKind,
   onClick,
 }: {
   item: Item;
   on: boolean;
+  showKind: boolean;
   onClick: () => void;
 }) {
   const facts =
@@ -318,22 +321,25 @@ function Card({
   const flag = !item.identified
     ? "Not identified"
     : item.kind === "show" && gapCount(item.show) > 0
-      ? `${plural(gapCount(item.show), "gap")}`
+      ? `Missing ${gapCount(item.show)}`
       : null;
+  // Exactly two lines of text under every poster; anything else is a badge
+  // on the poster, so every card is the same height.
   return (
-    // Every line is always there, empty or not, so all cards are the same height.
     <button
       type="button"
-      className={`filmcard libcard${on ? " filmcard--on" : ""}`}
+      className={`libcard${on ? " libcard--on" : ""}`}
       aria-pressed={on}
       title={item.title}
       onClick={onClick}
     >
-      <Poster path={item.details?.poster_path ?? null} title={item.title} size="md" />
-      <span className="filmcard__kind">{item.kind === "film" ? "Film" : "Show"}</span>
-      <span className="filmcard__title">{item.title}</span>
-      <span className="filmcard__facts">{facts.filter(Boolean).join(" · ") || "Year unknown"}</span>
-      <span className="filmcard__fit filmcard__fit--warn">{flag ?? "\u00a0"}</span>
+      <span className="libcard__art">
+        <Poster path={item.details?.poster_path ?? null} title={item.title} size="md" />
+        {showKind && item.kind === "show" && <span className="libcard__badge">TV</span>}
+        {flag && <span className="libcard__badge libcard__badge--warn">{flag}</span>}
+      </span>
+      <span className="libcard__title">{item.title}</span>
+      <span className="libcard__facts">{facts.filter(Boolean).join(" · ") || "\u00a0"}</span>
     </button>
   );
 }
