@@ -11,13 +11,19 @@ export function Page({
   actions,
   children,
   wide = false,
+  pane,
+  paneOpen = false,
 }: {
   title: string;
   actions?: ReactNode;
   children: ReactNode;
   wide?: boolean;
+  /** A full-height column down the right of the window, beside the page. */
+  pane?: ReactNode;
+  /** On narrow windows the pane is hidden unless this is set. */
+  paneOpen?: boolean;
 }) {
-  return (
+  const main = (
     <main className="page">
       <header className="page__header" data-tauri-drag-region>
         <h1 data-tauri-drag-region>{title}</h1>
@@ -25,6 +31,16 @@ export function Page({
       </header>
       <div className={`page__body${wide ? " page__body--wide" : ""}`}>{children}</div>
     </main>
+  );
+  if (!pane) return main;
+  return (
+    <div className={`withpane${paneOpen ? " withpane--open" : ""}`}>
+      {main}
+      <aside className="pane">
+        <div className="pane__drag" data-tauri-drag-region />
+        {pane}
+      </aside>
+    </div>
   );
 }
 

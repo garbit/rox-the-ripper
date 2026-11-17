@@ -185,7 +185,33 @@ export function Library() {
   const shows = matching.length - films;
 
   return (
-    <Page title="Library" wide actions={refresh}>
+    <Page
+      title="Library"
+      wide
+      actions={refresh}
+      paneOpen={current != null}
+      pane={
+        all.length === 0 ? null : current ? (
+          <>
+            <button
+              type="button"
+              className="btn btn--quiet btn--sm pane__close"
+              aria-label="Close"
+              onClick={() => setSelected(null)}
+            >
+              <Icon name="x" size={14} />
+            </button>
+            {current.kind === "film" ? (
+              <FilmDetail key={current.key} item={current} film={current.film} />
+            ) : (
+              <ShowDetail key={current.key} item={current} show={current.show} />
+            )}
+          </>
+        ) : (
+          <Overview all={all} filling={filling} missing={view.missing} onPick={setSelected} />
+        )
+      }
+    >
       {view.unavailable.length > 0 && (
         <Banner tone="warn">
           Can't read {view.unavailable.length === 1 ? "this folder" : "these folders"}:{" "}
@@ -205,7 +231,7 @@ export function Library() {
           .
         </Empty>
       ) : (
-        <div className={`library${current ? " library--selected" : ""}`}>
+        <div className="library">
           <div className="library__main">
             <div className="libbar">
               <div className="segmented" role="tablist">
@@ -269,27 +295,6 @@ export function Library() {
             )}
           </div>
 
-          <aside className="inspector" aria-label={current ? "Details" : "Library overview"}>
-            {current ? (
-              <>
-                <button
-                  type="button"
-                  className="btn btn--quiet btn--sm inspector__close"
-                  aria-label="Close"
-                  onClick={() => setSelected(null)}
-                >
-                  <Icon name="x" size={14} />
-                </button>
-                {current.kind === "film" ? (
-                  <FilmDetail key={current.key} item={current} film={current.film} />
-                ) : (
-                  <ShowDetail key={current.key} item={current} show={current.show} />
-                )}
-              </>
-            ) : (
-              <Overview all={all} filling={filling} missing={view.missing} onPick={setSelected} />
-            )}
-          </aside>
         </div>
       )}
       {loading.error && <Banner tone="err">{loading.error}</Banner>}

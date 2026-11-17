@@ -1652,13 +1652,6 @@
 
 /* ---- Library: grid | details ---- */
 
-.library {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
-  gap: 20px;
-  align-items: start;
-}
-
 .library__main {
   min-width: 0;
 }
@@ -1675,24 +1668,36 @@
   text-transform: uppercase;
 }
 
-.inspector {
-  position: sticky;
-  top: 0;
-  max-height: calc(100vh - 110px);
+/* ---- A page with a pane down the right ---- */
+
+.withpane {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  min-width: 0;
+  height: 100%;
+}
+
+.pane {
+  position: relative;
+  min-height: 0;
   overflow-y: auto;
-  padding: 18px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--panel);
+  padding: 0 20px 24px;
+  border-left: 1px solid var(--line);
+  background: var(--sidebar);
 }
 
-.inspector__close {
+/* Room for the window's title bar, which the pane can drag. */
+.pane__drag {
+  height: 22px;
+}
+
+.pane__close {
   position: absolute;
-  top: 10px;
-  right: 10px;
+  top: 18px;
+  right: 14px;
 }
 
-.inspector__body {
+.pane .inspector__body {
   display: grid;
   gap: 14px;
 }
@@ -1703,25 +1708,26 @@
 
 .inspector__head {
   display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
-  gap: 14px;
-  align-items: start;
-  padding-right: 24px;
+  gap: 12px;
+  padding-top: 26px;
 }
 
 .inspector__head .poster--lg {
-  width: 96px;
+  width: 100%;
+  max-width: 200px;
+  border-radius: 10px;
 }
 
 .inspector__head h2 {
   margin: 2px 0 4px;
-  font-size: 17px;
+  font-size: 20px;
   line-height: 1.25;
 }
 
 .overview {
   display: grid;
   gap: 16px;
+  padding-top: 26px;
 }
 
 .overview h2 {
@@ -1783,26 +1789,26 @@
   font-size: 12px;
 }
 
-/* Too narrow for three columns: details float over the right of the grid. */
+/* Too narrow for the pane beside the page: it slides over the right edge
+   when there is something to show, and is hidden otherwise. */
 @media (max-width: 1180px) {
-  .library {
+  .withpane {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .inspector {
+  .pane {
     display: none;
   }
 
-  .library--selected .inspector {
+  .withpane--open .pane {
     position: fixed;
-    top: 118px;
-    right: 20px;
-    bottom: 20px;
+    top: 0;
+    right: 0;
+    bottom: 0;
     z-index: 40;
     display: block;
-    width: min(340px, calc(100vw - 280px));
-    max-height: none;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+    width: min(340px, calc(100vw - 240px));
+    box-shadow: -16px 0 40px rgba(0, 0, 0, 0.3);
     animation: inspector-in 0.16s ease-out;
   }
 }

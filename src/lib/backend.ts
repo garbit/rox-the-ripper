@@ -145,7 +145,15 @@ async function tauriBackend(): Promise<Backend> {
       return typeof picked === "string" ? picked : null;
     },
     reveal: (path) => opener.revealItemInDir(path),
-    openUrl: (url) => opener.openUrl(url),
+    async openUrl(url) {
+      try {
+        await opener.openUrl(url);
+      } catch (error) {
+        // Callers fire and forget, so say so where it can be seen.
+        void invoke("report_window_error", { message: `could not open ${url}: ${errorText(error)}` });
+        throw error;
+      }
+    },
     async notify(title, body) {
       if (await notifyAllowed()) notification.sendNotification({ title, body });
     },
