@@ -80,6 +80,7 @@ export function Setup() {
   return (
     <Page
       title="Setup"
+      width="form"
       actions={
         <button type="button" className="btn btn--quiet" disabled={action.busy} onClick={recheck}>
           <Icon name="refresh" size={14} />

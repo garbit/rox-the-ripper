@@ -332,13 +332,16 @@ function PlanRow({ row, plan }: { row: Proposal; plan: OrganisePlan }) {
     <li className={`planrow${name ? " planrow--matched" : ""}`}>
       {name && <Poster path={posterPath} title={name} size="sm" />}
       <div className="planrow__main">
-        {name && (
-          <div className="planrow__name">
-            <strong>{name}</strong>
-            {kind && <span className="planrow__kind">{kind}</span>}
-          </div>
-        )}
-        {facts.length > 0 && <div className="planrow__facts">{facts.join(" · ")}</div>}
+        <div className="planrow__what">
+          {name && (
+            <div className="planrow__name">
+              <strong>{name}</strong>
+              {kind && <span className="planrow__kind">{kind}</span>}
+            </div>
+          )}
+          {facts.length > 0 && <div className="planrow__facts">{facts.join(" · ")}</div>}
+        </div>
+        <div className="planrow__where">
         <div className="planrow__from">
           <PathText path={relativeTo(row.source, plan.root)} />
         </div>
@@ -349,6 +352,7 @@ function PlanRow({ row, plan }: { row: Proposal; plan: OrganisePlan }) {
           </div>
         )}
         {row.note && <div className="planrow__note">{sentence(row.note)}</div>}
+        </div>
       </div>
     </li>
   );

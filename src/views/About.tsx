@@ -18,7 +18,7 @@ export function About() {
   );
 
   return (
-    <Page title="About">
+    <Page title="About" width="form">
       <div className="about">
         <div className="about__head">
           <span className="brand__mark brand__mark--lg" aria-hidden="true" />

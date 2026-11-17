@@ -28,7 +28,7 @@ export function Review() {
   }
 
   return (
-    <Page title="Needs review" wide>
+    <Page title="Needs review">
       <div className="review">
         <ul className="review__list" aria-label="Rips waiting for review">
           {queue.map((job) => (

@@ -10,14 +10,15 @@ export function Page({
   title,
   actions,
   children,
-  wide = false,
+  width = "full",
   pane,
   paneOpen = false,
 }: {
   title: string;
   actions?: ReactNode;
   children: ReactNode;
-  wide?: boolean;
+  /** `full` fills the window; `form` keeps a readable width, centred. */
+  width?: "full" | "form";
   /** A full-height column down the right of the window, beside the page. */
   pane?: ReactNode;
   /** On narrow windows the pane is hidden unless this is set. */
@@ -29,7 +30,7 @@ export function Page({
         <h1 data-tauri-drag-region>{title}</h1>
         {actions && <div className="page__actions">{actions}</div>}
       </header>
-      <div className={`page__body${wide ? " page__body--wide" : ""}`}>{children}</div>
+      <div className={`page__body page__body--${width}`}>{children}</div>
     </main>
   );
   if (!pane) return main;

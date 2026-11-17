@@ -187,7 +187,6 @@ export function Library() {
   return (
     <Page
       title="Library"
-      wide
       actions={refresh}
       paneOpen={current != null}
       pane={

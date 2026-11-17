@@ -105,7 +105,7 @@ export function Settings() {
   const key = settings.tmdb_credential;
 
   return (
-    <Page title="Settings">
+    <Page title="Settings" width="form">
       {action.error && <Banner tone="err">{action.error}</Banner>}
 
       <Group title="Folders">

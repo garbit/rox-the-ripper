@@ -192,6 +192,8 @@ export function Rip() {
         )
       }
     >
+      <div className="ripgrid">
+        <div className="ripgrid__main">
       <section className={`stage stage--${scene.disc}`} aria-live="polite">
         <Disc mode={scene.disc} glyph={scene.glyph} fraction={scene.fraction} />
         <div className="stage__text">
@@ -233,6 +235,8 @@ export function Rip() {
         </button>
       )}
 
+        </div>
+        <div className="ripgrid__side">
       {recent.length > 0 && (
         <section className="section">
           <div className="section__head">
@@ -248,6 +252,8 @@ export function Rip() {
           </ul>
         </section>
       )}
+        </div>
+      </div>
     </Page>
   );
 }

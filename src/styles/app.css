@@ -238,18 +238,17 @@
   padding: 6px 28px 32px;
 }
 
-.page__body > * {
-  max-width: 820px;
-}
-
-.page__body--wide > * {
-  max-width: 1080px;
+/* Forms and reading text keep a readable width, centred in the window. */
+.page__body--form > * {
+  max-width: 760px;
+  margin-inline: auto;
 }
 
 .page__body > .empty,
 .page__body > .intro,
 .page__body > .reading {
   max-width: 460px;
+  margin-inline: auto;
 }
 
 .lede {
@@ -1899,4 +1898,51 @@
   color: var(--text-2);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+
+/* ---- Rip: the disc beside the recent discs on a wide window ---- */
+
+.ripgrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.ripgrid__main,
+.ripgrid__side {
+  min-width: 0;
+}
+
+.ripgrid__side > .section {
+  margin-top: 0;
+}
+
+@media (min-width: 1280px) {
+  .ripgrid {
+    grid-template-columns: minmax(0, 3fr) minmax(360px, 2fr);
+  }
+}
+
+/* Title choices sit in columns when there is room. */
+.review__block .choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 6px;
+}
+
+/* Organise rows: what the file is beside where it goes, when there is room. */
+.planrow__what,
+.planrow__where {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+@media (min-width: 1280px) {
+  .planrow--matched .planrow__main {
+    grid-template-columns: minmax(220px, 1fr) minmax(0, 1.8fr);
+    column-gap: 24px;
+    align-items: start;
+  }
 }
