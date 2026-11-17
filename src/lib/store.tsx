@@ -12,7 +12,7 @@ import {
 import { errorText, loadBackend, type Backend } from "./backend";
 import type { AppEvent, Job, Preflight, Progress, Settings, Status } from "./types";
 
-export type View = "rip" | "review" | "history" | "organise" | "setup" | "settings" | "about";
+export type View = "rip" | "review" | "history" | "organise" | "library" | "setup" | "settings" | "about";
 
 interface State {
   status: Status;

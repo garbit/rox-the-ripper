@@ -10,6 +10,7 @@ import type { Backend } from "./backend";
 import type {
   Activity,
   AppEvent,
+  Details,
   Job,
   MovieCandidate,
   MovieChoice,
@@ -251,6 +252,7 @@ export function mockBackend(): Backend {
   let makemkvFound = true;
 
   let lastPlan: OrganisePlan | null = null;
+  let libraryDetails: Record<string, Details> = {};
   let undoable = 0;
 
   let jobs: Job[] = scene === "empty" || scene === "setup" ? [] : history();
@@ -718,6 +720,92 @@ export function mockBackend(): Backend {
       const restored = undoable;
       undoable = 0;
       return later({ restored, left: [] }, 800);
+    },
+    libraryCatalogue() {
+      const films = Object.values(FILMS);
+      const file = (name: string, mins: number, daysAgo: number) => ({
+        path: name,
+        size_bytes: Math.round(mins * 45_000_000),
+        duration_secs: Math.round(mins * 60 * 0.96),
+        added_unix: NOW - daysAgo * DAY,
+      });
+      const entries = films.map((f, i) => {
+        const name = `${f.title} (${f.year}) [tmdbid-${f.id}]`;
+        return {
+          folder: `${settings.movies_dir}/${name}`,
+          title: f.title,
+          year: f.year,
+          tmdb_id: f.id,
+          files: [file(`${settings.movies_dir}/${name}/${name}.mkv`, f.runtime, i * 3)],
+          extras: i === 1 ? 2 : 0,
+        };
+      });
+      entries.push({
+        folder: `${settings.movies_dir}/DVD_VIDEO`,
+        title: "DVD_VIDEO",
+        year: null as unknown as number,
+        tmdb_id: null as unknown as number,
+        files: [file(`${settings.movies_dir}/DVD_VIDEO/title_t00.mkv`, 104, 1)],
+        extras: 0,
+      });
+      const friendsFolder = `${settings.shows_dir}/Friends (1994) [tmdbid-1668]`;
+      const ep = (n: number) => ({
+        episode: n,
+        last_episode: n,
+        file: file(`${friendsFolder}/Season 02/Friends (1994) S02E0${n}.mkv`, 22, 2),
+      });
+      libraryDetails = Object.fromEntries(
+        films.slice(0, 4).map((f) => [
+          `movie:${f.id}`,
+          {
+            title: f.title,
+            year: f.year,
+            poster_path: f.poster_path,
+            overview: f.overview || "A film from the mock library.",
+            runtime_mins: f.runtime,
+            season_sizes: [],
+          },
+        ]),
+      );
+      return later(
+        {
+          films: entries,
+          shows: [
+            {
+              folder: friendsFolder,
+              title: "Friends",
+              year: 1994,
+              tmdb_id: 1668,
+              seasons: [{ number: 2, episodes: [1, 2, 3, 5].map(ep), gaps: [4] }],
+            },
+          ],
+          unavailable: [],
+          details: libraryDetails,
+          missing: films.length - 4 + 1,
+        },
+        500,
+      );
+    },
+    libraryFillDetails() {
+      for (const f of Object.values(FILMS)) {
+        libraryDetails[`movie:${f.id}`] ??= {
+          title: f.title,
+          year: f.year,
+          poster_path: f.poster_path,
+          overview: f.overview || "A film from the mock library.",
+          runtime_mins: f.runtime,
+          season_sizes: [],
+        };
+      }
+      libraryDetails["tv:1668"] = {
+        title: "Friends",
+        year: 1994,
+        poster_path: poster("Friends", 40),
+        overview: "Six friends in New York.",
+        runtime_mins: null,
+        season_sizes: [[1, 24], [2, 24]],
+      };
+      return later([libraryDetails, 0] as [Record<string, Details>, number], 1500);
     },
     pickFolder: (title) => later(`${HOME}/${title.includes("rips") ? "Old rips" : "Films"}`),
     pickFile: () => later("/opt/makemkv/bin/makemkvcon"),

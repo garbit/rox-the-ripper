@@ -109,6 +109,8 @@ impl Metadata for Fake {
             year: film.year,
             runtime_mins: *runtime,
             imdb_id: None,
+            poster_path: film.poster_path.clone(),
+            overview: None,
         })
     }
 }
@@ -257,6 +259,8 @@ impl TvMetadata for FakeTv {
                     episode_count: season.episodes.len() as u32,
                 })
                 .collect(),
+            poster_path: None,
+            overview: None,
         })
     }
 

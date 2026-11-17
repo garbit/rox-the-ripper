@@ -2,6 +2,7 @@ import { Sidebar } from "./components/Sidebar";
 import { AppProvider, useApp } from "./lib/store";
 import { About } from "./views/About";
 import { History } from "./views/History";
+import { Library } from "./views/Library";
 import { Organise } from "./views/Organise";
 import { Review } from "./views/Review";
 import { Rip } from "./views/Rip";
@@ -19,6 +20,8 @@ function Screen() {
       return <History />;
     case "organise":
       return <Organise />;
+    case "library":
+      return <Library />;
     case "setup":
       return <Setup />;
     case "settings":

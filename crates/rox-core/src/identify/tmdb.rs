@@ -34,6 +34,10 @@ pub struct MovieDetails {
     /// Running time in minutes; TMDB reports 0 when unknown, mapped to `None`.
     pub runtime_mins: Option<u32>,
     pub imdb_id: Option<String>,
+    #[serde(default)]
+    pub poster_path: Option<String>,
+    #[serde(default)]
+    pub overview: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -93,6 +97,10 @@ pub struct SeriesDetails {
     pub name: String,
     pub year: Option<u32>,
     pub seasons: Vec<SeasonSummary>,
+    #[serde(default)]
+    pub poster_path: Option<String>,
+    #[serde(default)]
+    pub overview: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,6 +345,8 @@ struct SeriesDto {
     poster_path: Option<String>,
     #[serde(default)]
     seasons: Vec<SeasonSummaryDto>,
+    #[serde(default)]
+    overview: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -392,6 +402,8 @@ impl From<SeriesDto> for SeriesDetails {
                     episode_count: s.episode_count,
                 })
                 .collect(),
+            poster_path: non_empty(dto.poster_path),
+            overview: non_empty(dto.overview),
         }
     }
 }
@@ -429,6 +441,8 @@ impl From<MovieDto> for MovieDetails {
             title: dto.title,
             runtime_mins: dto.runtime.filter(|r| *r > 0),
             imdb_id: non_empty(dto.imdb_id),
+            poster_path: non_empty(dto.poster_path),
+            overview: non_empty(dto.overview),
         }
     }
 }

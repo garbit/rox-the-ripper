@@ -1,5 +1,6 @@
 //! Filing finished files into a Jellyfin library.
 
+pub mod catalogue;
 pub mod journal;
 pub mod mover;
 pub mod naming;

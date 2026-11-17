@@ -285,3 +285,62 @@ export type InstallStep =
   | { step: "checking" }
   | { step: "installing" }
   | { step: "done"; path: string; version: string };
+
+/** Title, year and TMDB id read from a library folder's name. */
+export interface NameParts {
+  title: string;
+  year: number | null;
+  tmdb_id: number | null;
+}
+
+export interface VideoFile {
+  path: string;
+  size_bytes: number;
+  duration_secs: number | null;
+  added_unix: number;
+}
+
+export interface FilmEntry extends NameParts {
+  folder: string;
+  files: VideoFile[];
+  extras: number;
+}
+
+export interface EpisodeEntry {
+  episode: number;
+  last_episode: number;
+  file: VideoFile;
+}
+
+export interface SeasonEntry {
+  number: number;
+  episodes: EpisodeEntry[];
+  /** Episode numbers missing between the first and last held. */
+  gaps: number[];
+}
+
+export interface ShowEntry extends NameParts {
+  folder: string;
+  seasons: SeasonEntry[];
+}
+
+/** What TMDB says about a film or series. Keyed `movie:<id>` or `tv:<id>`. */
+export interface Details {
+  title: string;
+  year: number | null;
+  poster_path: string | null;
+  overview: string | null;
+  runtime_mins: number | null;
+  /** Series: [season, episode count]. */
+  season_sizes: [number, number][];
+}
+
+export interface CatalogueView {
+  films: FilmEntry[];
+  shows: ShowEntry[];
+  /** Library folders that could not be read. */
+  unavailable: string[];
+  details: Record<string, Details>;
+  /** How many items still have no details. */
+  missing: number;
+}

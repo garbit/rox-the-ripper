@@ -14,6 +14,9 @@ use rox_core::jobs::{
     ignore_dvd_autoplay, preflight,
 };
 use rox_core::library::MovieName;
+use rox_core::library::catalogue::{
+    self, Catalogue, DetailsCache, fetch_details, missing_details, scan_catalogue,
+};
 use rox_core::makemkv::install::{self, InstallStep};
 use rox_core::media::probe;
 use rox_core::organise::{
@@ -343,6 +346,74 @@ async fn organise_preview(app: State<'_, App>, dir: PathBuf) -> CommandResult<Pl
     Ok(view)
 }
 
+/// What is in the library, with whatever TMDB details are already cached.
+#[derive(Serialize)]
+struct CatalogueView {
+    #[serde(flatten)]
+    catalogue: Catalogue,
+    details: DetailsCache,
+    /// How many items still have no details.
+    missing: usize,
+}
+
+fn catalogue_cache(paths: &AppPaths) -> PathBuf {
+    paths
+        .settings
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("catalogue-cache.json")
+}
+
+#[tauri::command]
+async fn library_catalogue(app: State<'_, App>) -> CommandResult<CatalogueView> {
+    let settings = app.engine.settings();
+    let cache_path = catalogue_cache(app.engine.paths());
+    tauri::async_runtime::spawn_blocking(move || {
+        let catalogue = scan_catalogue(&settings.movies_dir, &settings.shows_dir);
+        let cache = catalogue::load_cache(&cache_path);
+        let missing = missing_details(&catalogue, &cache).len();
+        CatalogueView {
+            catalogue,
+            details: cache,
+            missing,
+        }
+    })
+    .await
+    .map_err(text)
+}
+
+/// Look up details for up to `FILL_BATCH` items that have none, save them,
+/// and return the whole cache with how many are still missing.
+#[tauri::command]
+async fn library_fill_details(app: State<'_, App>) -> CommandResult<(DetailsCache, usize)> {
+    const FILL_BATCH: usize = 25;
+    let settings = app.engine.settings();
+    let cache_path = catalogue_cache(app.engine.paths());
+    let (catalogue, mut cache) = {
+        let (movies, shows, path) = (
+            settings.movies_dir.clone(),
+            settings.shows_dir.clone(),
+            cache_path.clone(),
+        );
+        tauri::async_runtime::spawn_blocking(move || {
+            (
+                scan_catalogue(&movies, &shows),
+                catalogue::load_cache(&path),
+            )
+        })
+        .await
+        .map_err(text)?
+    };
+    let missing = missing_details(&catalogue, &cache);
+    let batch: Vec<String> = missing.iter().take(FILL_BATCH).cloned().collect();
+    let tmdb = SystemHost.metadata(&settings).map_err(text)?;
+    let result = fetch_details(&tmdb, &batch, &mut cache).await;
+    catalogue::save_cache(&cache_path, &cache).map_err(text)?;
+    result.map_err(text)?;
+    let left = missing.len().saturating_sub(batch.len());
+    Ok((cache, left))
+}
+
 /// Where undo journals are kept: beside the settings file, as `rox-cli` does.
 fn journal_dir(paths: &AppPaths) -> PathBuf {
     paths
@@ -497,6 +568,8 @@ pub fn run() {
             organise_preview,
             organise_apply,
             organise_undo,
+            library_catalogue,
+            library_fill_details,
         ])
         .build(tauri::generate_context!())
         .expect("the app could not start");

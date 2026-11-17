@@ -14,6 +14,7 @@ const MAIN: Item[] = [
   { view: "review", label: "Needs review", icon: "inbox" },
   { view: "history", label: "History", icon: "clock" },
   { view: "organise", label: "Organise a folder", icon: "folder" },
+  { view: "library", label: "Library", icon: "film" },
 ];
 
 const FOOT: Item[] = [

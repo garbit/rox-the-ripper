@@ -7,6 +7,8 @@
 import type {
   AppEvent,
   ApplyReport,
+  CatalogueView,
+  Details,
   InstallStep,
   MovieChoice,
   MovieSummary,
@@ -57,6 +59,11 @@ export interface Backend {
   organiseApply(): Promise<ApplyReport>;
   /** Put the last organise's files back. `null` when there is nothing to undo. */
   organiseUndo(): Promise<UndoReport | null>;
+
+  /** Everything in the library folders, with cached TMDB details. */
+  libraryCatalogue(): Promise<CatalogueView>;
+  /** Look up a batch of missing details. Resolves to all details and how many are still missing. */
+  libraryFillDetails(): Promise<[Record<string, Details>, number]>;
 
   pickFolder(title: string, startAt?: string): Promise<string | null>;
   pickFile(title: string): Promise<string | null>;
@@ -121,6 +128,8 @@ async function tauriBackend(): Promise<Backend> {
     organisePreview: (dir) => invoke("organise_preview", { dir }),
     organiseApply: () => invoke("organise_apply"),
     organiseUndo: () => invoke("organise_undo"),
+    libraryCatalogue: () => invoke("library_catalogue"),
+    libraryFillDetails: () => invoke("library_fill_details"),
     async pickFolder(title, startAt) {
       const picked = await dialog.open({
         title,
