@@ -1,0 +1,580 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RoxTheRipper: rip DVDs straight into a tidy Jellyfin library</title>
+  <meta name="description" content="RoxTheRipper is a free, open-source desktop app for macOS, Windows and Linux. Feed it DVDs and it rips each one with MakeMKV, names it using TMDB and files it the way Jellyfin expects, then opens the tray for the next disc.">
+  <link rel="canonical" href="https://garbit.github.io/rox-the-ripper/">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f4f4f6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1a1b1f" media="(prefers-color-scheme: dark)">
+  <link rel="icon" type="image/png" sizes="32x32" href="img/favicon-32.png">
+  <link rel="apple-touch-icon" href="img/icon-256.png">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="RoxTheRipper">
+  <meta property="og:title" content="RoxTheRipper: feed it DVDs, get a tidy Jellyfin library">
+  <meta property="og:description" content="Free, open-source DVD ripper that identifies each disc with TMDB and files it for Jellyfin. Disc in, tray out, next disc.">
+  <meta property="og:url" content="https://garbit.github.io/rox-the-ripper/">
+  <meta property="og:image" content="https://garbit.github.io/rox-the-ripper/img/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="RoxTheRipper ripping The Fisher King, showing progress and the five steps from read to file">
+  <meta property="og:locale" content="en_GB">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="RoxTheRipper: feed it DVDs, get a tidy Jellyfin library">
+  <meta name="twitter:description" content="Free, open-source DVD ripper that identifies each disc with TMDB and files it for Jellyfin.">
+  <meta name="twitter:image" content="https://garbit.github.io/rox-the-ripper/img/og.png">
+
+  <link rel="stylesheet" href="style.css">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://garbit.github.io/rox-the-ripper/#app",
+        "name": "RoxTheRipper",
+        "description": "Desktop app that rips DVDs with MakeMKV, identifies them with TMDB and files them into a Jellyfin library.",
+        "applicationCategory": "MultimediaApplication",
+        "operatingSystem": "macOS, Windows 10, Windows 11, Linux",
+        "softwareVersion": "0.1.0",
+        "license": "https://opensource.org/licenses/MIT",
+        "url": "https://garbit.github.io/rox-the-ripper/",
+        "downloadUrl": "https://github.com/garbit/rox-the-ripper/releases/latest",
+        "codeRepository": "https://github.com/garbit/rox-the-ripper",
+        "image": "https://garbit.github.io/rox-the-ripper/img/og.png",
+        "screenshot": "https://garbit.github.io/rox-the-ripper/img/rip-light.webp",
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "GBP" },
+        "author": { "@type": "Person", "name": "Andy Garbett" }
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://garbit.github.io/rox-the-ripper/#faq",
+        "mainEntity": [
+          { "@type": "Question", "name": "Is RoxTheRipper free?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Yes. RoxTheRipper is free and open source under the MIT licence. It needs MakeMKV, which is free while in beta using the key MakeMKV posts on its forum, or you can buy a MakeMKV licence. A TMDB API key is also free." } },
+          { "@type": "Question", "name": "Does RoxTheRipper break copy protection?",
+            "acceptedAnswer": { "@type": "Answer", "text": "No. RoxTheRipper contains no decryption code and no keys. Copying is done by MakeMKV, separate software you licence yourself. RoxTheRipper starts your copy of MakeMKV, then names and files what it produces." } },
+          { "@type": "Question", "name": "Which systems does it run on?",
+            "acceptedAnswer": { "@type": "Answer", "text": "macOS (Apple silicon and Intel) is where it is used every day. Windows 10 and 11 and Linux (.deb, .rpm and AppImage, x86-64 and ARM) builds are published but have not been tested on real hardware yet." } },
+          { "@type": "Question", "name": "Does it work with Blu-ray discs?",
+            "acceptedAnswer": { "@type": "Answer", "text": "RoxTheRipper is built and tested with DVDs. MakeMKV can read Blu-ray discs, but RoxTheRipper has not been tested with them yet." } },
+          { "@type": "Question", "name": "What happens when it cannot identify a disc?",
+            "acceptedAnswer": { "@type": "Answer", "text": "The disc is still ripped and waits in the Needs review list, so the stack of discs keeps moving. When you have a moment you pick the right film or episodes and it is filed." } },
+          { "@type": "Question", "name": "Does it rip TV series?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Yes. TV discs are filed as episodes when the series, season and episode numbers are certain, and kept for review otherwise. This path has so far only been tested against simulated discs." } },
+          { "@type": "Question", "name": "What information leaves my computer?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Search terms such as a disc's name and running times go to TMDB using your own key. Only if you turn them on, a disc fingerprint goes to TheDiscDB, a scan request to your Jellyfin server and a short message to your webhook. RoxTheRipper collects nothing about you." } },
+          { "@type": "Question", "name": "Is it legal to rip my DVDs?",
+            "acceptedAnswer": { "@type": "Answer", "text": "It depends on where you live. Copying discs, even ones you own, is unlawful in some countries; the United Kingdom, for example, has no private-copying exception. Checking that your use is lawful is your responsibility." } },
+          { "@type": "Question", "name": "How much disk space do I need?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Allow 5 to 8 GB per DVD in the staging folder, which should be on a disk inside the computer. Finished films are then moved to your library folder, which can be an external drive or network share." } },
+          { "@type": "Question", "name": "Does it work with Plex or Emby?",
+            "acceptedAnswer": { "@type": "Answer", "text": "RoxTheRipper names files the way Jellyfin expects, for example Heat (1995) [tmdbid-949]. Other media servers have not been tested." } }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap top__inner">
+    <a class="logo" href="#" aria-label="RoxTheRipper home">
+      <span class="logo__mark" aria-hidden="true"></span>RoxTheRipper
+    </a>
+    <nav class="top__nav" aria-label="Sections">
+      <a href="#how">How it works</a>
+      <a href="#features">Features</a>
+      <a href="#setup">Setup</a>
+      <a href="#faq">FAQ</a>
+      <a class="btn btn--small" href="https://github.com/garbit/rox-the-ripper/releases/latest">Download</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+  <!-- Hero -->
+  <section class="hero">
+    <div class="wrap hero__inner">
+      <p class="eyebrow">Free and open source · macOS, Windows, Linux</p>
+      <h1>Feed it DVDs.<br>Get a tidy <span class="grad">Jellyfin library</span>.</h1>
+      <p class="lede">
+        RoxTheRipper opens the tray, waits for a disc, rips it with MakeMKV, works out what it is
+        using TMDB and files it under the name Jellyfin expects. Then the tray opens again for the next one.
+      </p>
+      <div class="cta">
+        <a class="btn btn--primary" href="https://github.com/garbit/rox-the-ripper/releases/latest">Download RoxTheRipper</a>
+        <a class="btn" href="https://github.com/garbit/rox-the-ripper">View on GitHub</a>
+      </div>
+      <p class="note">Early development. In daily use on a Mac with a USB DVD drive; Windows and Linux builds are untested.</p>
+    </div>
+    <div class="wrap">
+      <figure class="window window--hero">
+        <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
+        <picture>
+          <source srcset="img/rip-dark.webp" media="(prefers-color-scheme: dark)">
+          <img src="img/rip-light.webp" width="1600" height="1031" fetchpriority="high"
+               alt="The Rip screen copying The Fisher King (1991): 41% copied, 4.3 MB/s, 15 minutes left, with steps Read, Identify, Copy, Check and File">
+        </picture>
+      </figure>
+    </div>
+  </section>
+
+  <!-- How it works -->
+  <section id="how" class="section">
+    <div class="wrap">
+      <h2 class="section__title">From disc to library, unattended</h2>
+      <p class="section__lede">Put a disc in and walk away. Each one goes through the same five steps.</p>
+      <ol class="steps">
+        <li><span class="steps__n">1</span><h3>Read</h3><p>MakeMKV reads the disc's titles, lengths and tracks.</p></li>
+        <li><span class="steps__n">2</span><h3>Identify</h3><p>The disc's name and running times are matched against TMDB.</p></li>
+        <li><span class="steps__n">3</span><h3>Copy</h3><p>The main feature is ripped, with only the audio and subtitles you want.</p></li>
+        <li><span class="steps__n">4</span><h3>Check</h3><p>The file's running time is checked against the disc, so a partial rip is never filed.</p></li>
+        <li><span class="steps__n">5</span><h3>File</h3><p>It is moved into your library and the tray opens for the next disc.</p></li>
+      </ol>
+      <div class="path">
+        <p class="path__label">What lands in your library</p>
+        <pre><code>Movies/
+└── Bridget Jones's Diary (2001) [tmdbid-634]/
+    └── Bridget Jones's Diary (2001) [tmdbid-634].mkv
+Shows/
+└── Friends (1994) [tmdbid-1668]/
+    └── Season 02/
+        └── Friends (1994) S02E01.mkv</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- Features -->
+  <section id="features" class="section section--alt">
+    <div class="wrap">
+      <h2 class="section__title">Built for a stack of discs</h2>
+      <p class="section__lede">Everything is there so a pile of DVDs can go through in one sitting, without one awkward disc holding up the rest.</p>
+
+      <article class="feature">
+        <div class="feature__text">
+          <h3>Unsure discs wait for you, not the other way round</h3>
+          <p>
+            When RoxTheRipper can't name a disc with confidence, it rips it anyway and puts it
+            under <strong>Needs review</strong>. Later, pick the right title and film from a short list of candidates
+            and it's filed. The next disc is never held up.
+          </p>
+          <ul class="ticks">
+            <li>Flags discs with more than one cut, unclear labels or unknown TV episodes</li>
+            <li>Shows its best guess and why it wasn't sure</li>
+            <li>A rip whose files you delete yourself drops off the list</li>
+          </ul>
+        </div>
+        <figure class="window">
+          <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
+          <picture>
+            <source srcset="img/review-dark.webp" media="(prefers-color-scheme: dark)">
+            <img src="img/review-light.webp" width="1600" height="1031" loading="lazy"
+                 alt="The Needs review screen, listing three rips and asking which film one of them is">
+          </picture>
+        </figure>
+      </article>
+
+      <article class="feature feature--flip">
+        <div class="feature__text">
+          <h3>Your whole library at a glance</h3>
+          <p>
+            The Library screen shows every film and series in your folders with its poster, year and length.
+            Search, filter films from shows, and spot series with missing episodes or files that were never identified.
+          </p>
+          <ul class="ticks">
+            <li>A disc already in the library isn't ripped again: the tray just opens</li>
+            <li>Series show which episodes are missing</li>
+          </ul>
+        </div>
+        <figure class="window">
+          <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
+          <picture>
+            <source srcset="img/library-dark.webp" media="(prefers-color-scheme: dark)">
+            <img src="img/library-light.webp" width="1600" height="1031" loading="lazy"
+                 alt="The Library screen, a grid of film posters with years and running times">
+          </picture>
+        </figure>
+      </article>
+
+      <article class="feature">
+        <div class="feature__text">
+          <h3>Tidy up the rips you already have</h3>
+          <p>
+            <strong>Organise a folder</strong> reads a folder of existing rips, matches each file on its name and running time,
+            and shows exactly where it would go. Nothing moves until you approve it, and the move can be undone.
+          </p>
+          <ul class="ticks">
+            <li>Films and TV episodes, with a preview of every new path</li>
+            <li>Files it can't place stay where they are</li>
+            <li>One click to undo the last organise</li>
+          </ul>
+        </div>
+        <figure class="window">
+          <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
+          <picture>
+            <source srcset="img/organise-dark.webp" media="(prefers-color-scheme: dark)">
+            <img src="img/organise-light.webp" width="1600" height="1031" loading="lazy"
+                 alt="Organise a folder previewing 16 files: Heat, Amélie, Paddington and two Friends episodes, each with the path it will be filed under">
+          </picture>
+        </figure>
+      </article>
+
+      <article class="feature feature--flip">
+        <div class="feature__text">
+          <h3>Several drives at once</h3>
+          <p>
+            Plug in more than one drive and RoxTheRipper rips a disc in each at the same time.
+            Every drive gets its own progress, Stop and Open tray, and each tray opens when its disc is done.
+          </p>
+          <p class="small">Several drives have so far been tested against a simulated MakeMKV only.</p>
+        </div>
+        <figure class="window">
+          <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
+          <picture>
+            <source srcset="img/drives-dark.webp" media="(prefers-color-scheme: dark)">
+            <img src="img/drives-light.webp" width="1600" height="1031" loading="lazy"
+                 alt="The Rip screen with three drives: one ripping, one finished and one waiting for a disc">
+          </picture>
+        </figure>
+      </article>
+
+      <div class="grid">
+        <div class="card">
+          <h3>Only the tracks you want</h3>
+          <p>By default a rip keeps audio in your language plus the film's original language, and subtitles in your language only.</p>
+        </div>
+        <div class="card">
+          <h3>Extras, sorted</h3>
+          <p>Turn on extras and bonus features are filed beside the film in Jellyfin's folders: featurettes, deleted scenes, trailers and so on.</p>
+        </div>
+        <div class="card">
+          <h3>TheDiscDB, if you want it</h3>
+          <p>Optionally ask <a href="https://thediscdb.com">TheDiscDB</a> what each title is, to name discs with useless labels, number episodes and file alternate cuts as versions.</p>
+        </div>
+        <div class="card">
+          <h3>Jellyfin refresh</h3>
+          <p>Give it your Jellyfin server and API key, and new discs show up in Jellyfin within a minute or so of being filed.</p>
+        </div>
+        <div class="card">
+          <h3>Webhook notifications</h3>
+          <p>Every filed, failed or review notice can be posted as JSON. Discord and Slack webhook addresses work as they are.</p>
+        </div>
+        <div class="card">
+          <h3>Survives crashes and sleep</h3>
+          <p>It keeps the Mac awake while ripping. If the app closes mid-rip, it picks up MakeMKV's copy when it reopens and checks it before filing.</p>
+        </div>
+        <div class="card">
+          <h3>A full history</h3>
+          <p>Every disc it has seen, filed, failed or discarded, with where it went and why.</p>
+        </div>
+        <div class="card">
+          <h3>A command-line tool too</h3>
+          <p><code>rox-cli</code> does everything the app does from a terminal, sharing the same settings. Handy on a headless box.</p>
+        </div>
+        <div class="card">
+          <h3>Light and dark</h3>
+          <p>A native-feeling desktop app that follows your system's appearance.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Setup -->
+  <section id="setup" class="section">
+    <div class="wrap">
+      <h2 class="section__title">Set up in about ten minutes</h2>
+      <p class="section__lede">The app walks you through everything. Here's what to expect.</p>
+
+      <ol class="guide">
+        <li class="guide__step">
+          <div class="guide__text">
+            <h3>Download and install</h3>
+            <p>Get the file for your system from the <a href="https://github.com/garbit/rox-the-ripper/releases/latest">Releases page</a>.</p>
+            <div class="table">
+              <table>
+                <thead><tr><th>System</th><th>File</th></tr></thead>
+                <tbody>
+                  <tr><td>macOS (Apple silicon and Intel)</td><td><code>…_macos-universal.dmg</code></td></tr>
+                  <tr><td>Windows 10 and 11 (64-bit)</td><td><code>…_windows-x64-setup.exe</code></td></tr>
+                  <tr><td>Ubuntu, Debian, Mint</td><td><code>…_linux-amd64.deb</code> (<code>arm64</code> for ARM)</td></tr>
+                  <tr><td>Fedora, openSUSE</td><td><code>…_linux-x86_64.rpm</code> (<code>aarch64</code> for ARM)</td></tr>
+                  <tr><td>Any other Linux</td><td><code>…_linux-x86_64.AppImage</code></td></tr>
+                </tbody>
+              </table>
+            </div>
+            <details class="os">
+              <summary>macOS says it can't check the app</summary>
+              <p>The app isn't notarised by Apple yet. Drag it into Applications and open it, click <strong>Done</strong>,
+              then go to <strong>System Settings → Privacy &amp; Security</strong>, scroll down and click <strong>Open Anyway</strong>
+              next to RoxTheRipper. You only do this once.</p>
+            </details>
+            <details class="os">
+              <summary>Windows says "Windows protected your PC"</summary>
+              <p>The installer isn't signed yet. Click <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+            </details>
+            <details class="os">
+              <summary>Installing on Linux</summary>
+              <p>Install the <code>.deb</code> or <code>.rpm</code> with your package manager, or make the AppImage executable
+              (<code>chmod +x</code>) and run it.</p>
+            </details>
+          </div>
+        </li>
+
+        <li class="guide__step">
+          <div class="guide__text">
+            <h3>Read and accept the legal notice</h3>
+            <p>
+              The first time it opens, RoxTheRipper shows its legal notice. Read it to the end and tick the box to accept it,
+              or quit. It appears again after any update that changes it.
+            </p>
+          </div>
+          <figure class="window">
+            <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
+            <picture>
+              <source srcset="img/legal-dark.webp" media="(prefers-color-scheme: dark)">
+              <img src="img/legal-light.webp" width="1600" height="1031" loading="lazy" alt="The legal notice shown on first launch, with a box to tick to accept it">
+            </picture>
+          </figure>
+        </li>
+
+        <li class="guide__step">
+          <div class="guide__text">
+            <h3>Do the three setup steps</h3>
+            <p>Setup lists what's left to do and ticks each one off as you go.</p>
+            <ul class="ticks">
+              <li><strong>Install MakeMKV.</strong> On a Mac, <em>Install MakeMKV for me</em> downloads it from makemkv.com,
+                checks it against MakeMKV's published checksum and puts it in Applications. On Windows and Linux the app opens
+                MakeMKV's download page.</li>
+              <li><strong>Add a TMDB key.</strong> Make a free account at
+                <a href="https://www.themoviedb.org/signup">themoviedb.org</a>, then Settings → API → request an API key,
+                and paste it in. About five minutes.</li>
+              <li><strong>Choose your folders.</strong> Point the films and series folders at your Jellyfin libraries
+                (an external drive or network share is fine), and choose a staging folder on a disk inside the computer,
+                with 5 to 8 GB free per disc.</li>
+            </ul>
+            <p class="small">On a Mac, Setup also offers to stop DVD Player opening by itself when a disc goes in.</p>
+          </div>
+          <figure class="window">
+            <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
+            <picture>
+              <source srcset="img/setup-dark.webp" media="(prefers-color-scheme: dark)">
+              <img src="img/setup-light.webp" width="1600" height="1031" loading="lazy"
+                   alt="Setup with Install MakeMKV and Add a TMDB key still to do, and the films folder already chosen">
+            </picture>
+          </figure>
+        </li>
+
+        <li class="guide__step">
+          <div class="guide__text">
+            <h3>Start ripping</h3>
+            <p>
+              When every step is ticked, click <strong>Start ripping</strong> and put a disc in. Nothing touches the drive
+              before this. Close MakeMKV's own window while RoxTheRipper is running: only one program can use the drive at a time.
+            </p>
+          </div>
+          <figure class="window">
+            <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
+            <picture>
+              <source srcset="img/setup-done-dark.webp" media="(prefers-color-scheme: dark)">
+              <img src="img/setup-done-light.webp" width="1600" height="1031" loading="lazy"
+                   alt="Setup with every step ticked and ready to start ripping">
+            </picture>
+          </figure>
+        </li>
+
+        <li class="guide__step">
+          <div class="guide__text">
+            <h3>Fine-tune in Settings (optional)</h3>
+            <p>
+              Choose which audio and subtitle languages to keep, whether to rip extras, and connect TheDiscDB,
+              your Jellyfin server or a webhook. Everything has a sensible default.
+            </p>
+          </div>
+          <figure class="window">
+            <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
+            <picture>
+              <source srcset="img/settings-dark.webp" media="(prefers-color-scheme: dark)">
+              <img src="img/settings-light.webp" width="1600" height="1031" loading="lazy" alt="The Settings screen with folders, language and track options">
+            </picture>
+          </figure>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- CLI -->
+  <section id="cli" class="section section--alt">
+    <div class="wrap cli">
+      <div>
+        <h2 class="section__title">Prefer a terminal?</h2>
+        <p class="section__lede">
+          <code>rox-cli</code> does what the app does and shares its settings file, so if you've set up the app it's ready to go.
+          Download the <code>rox-cli</code> archive for your system from the Releases page and put it on your <code>PATH</code>.
+        </p>
+        <p class="small">Exit codes: 0 when everything was done, 1 when it failed, 2 when only part was done. Add <code>--json</code> for machine-readable output.</p>
+      </div>
+      <pre class="term"><code><span class="c"># rip disc after disc until Ctrl-C</span>
+rox-cli run --watch
+
+<span class="c"># what is this disc, and where would it go?</span>
+rox-cli identify
+
+<span class="c"># preview, then file, a folder of old rips</span>
+rox-cli organise ~/old-rips
+rox-cli organise ~/old-rips --apply
+rox-cli organise --undo
+
+<span class="c"># name a file yourself by TMDB id</span>
+rox-cli file ep.mkv --series 1668 --season 2 --episode 3</code></pre>
+    </div>
+  </section>
+
+  <!-- FAQ -->
+  <section id="faq" class="section">
+    <div class="wrap wrap--narrow">
+      <h2 class="section__title">Questions</h2>
+      <div class="faq">
+        <details>
+          <summary>Is RoxTheRipper free?</summary>
+          <p>Yes. It's free and open source under the MIT licence. It needs MakeMKV, which is free while in beta using the key
+          MakeMKV posts on its forum (the app links to it), or you can buy a MakeMKV licence. A TMDB API key is free too.</p>
+        </details>
+        <details>
+          <summary>Does it break copy protection?</summary>
+          <p>No. RoxTheRipper contains no decryption code and no keys. Copying is done by MakeMKV, separate software you licence
+          yourself from its publisher. RoxTheRipper starts your copy of MakeMKV, then names and files what it produces.</p>
+        </details>
+        <details>
+          <summary>Which systems does it run on?</summary>
+          <p>macOS (Apple silicon and Intel) is where it's used every day. Windows 10 and 11, and Linux (<code>.deb</code>,
+          <code>.rpm</code> and AppImage, x86-64 and ARM) builds are published and pass an install-and-start test on clean machines,
+          but haven't been tried with a real drive yet. Reports are welcome.</p>
+        </details>
+        <details>
+          <summary>Does it work with Blu-ray discs?</summary>
+          <p>RoxTheRipper is built and tested with DVDs. MakeMKV can read Blu-ray discs, but RoxTheRipper hasn't been tested with them yet.</p>
+        </details>
+        <details>
+          <summary>What happens when it can't work out what a disc is?</summary>
+          <p>The disc is still ripped and waits under <strong>Needs review</strong>, so the stack keeps moving. When you have a moment
+          you pick the right film or episodes and it's filed. If TheDiscDB is off, the Review screen can turn it on and look up that rip.</p>
+        </details>
+        <details>
+          <summary>Does it rip TV series?</summary>
+          <p>Yes. TV discs are filed as episodes when the series, season and episode numbers are certain, and kept for review otherwise.
+          This path has so far only been tested against simulated discs.</p>
+        </details>
+        <details>
+          <summary>Does it work with Plex or Emby?</summary>
+          <p>RoxTheRipper names files the way Jellyfin expects, for example <code>Heat (1995) [tmdbid-949]</code>.
+          Other media servers haven't been tested.</p>
+        </details>
+        <details>
+          <summary>What information leaves my computer?</summary>
+          <p>Search terms such as a disc's name and running times go to TMDB, using your own key. Only if you turn them on: a disc
+          fingerprint (made from the sizes of its files) goes to TheDiscDB, a scan request to your Jellyfin server, and a short
+          message to your webhook. RoxTheRipper collects nothing about you, and never uploads or shares video.</p>
+        </details>
+        <details>
+          <summary>How much disk space do I need?</summary>
+          <p>Allow 5 to 8 GB per DVD in the staging folder, which should be on a disk inside the computer. Finished rips are then
+          moved to your library, which can be an external drive or a network share.</p>
+        </details>
+        <details>
+          <summary>MakeMKV says its trial has run out. What now?</summary>
+          <p>MakeMKV stops reading discs when its evaluation period ends. Install the current version of MakeMKV, or register it in
+          MakeMKV itself (Help → Register), then click <strong>Check again</strong> in Setup.</p>
+        </details>
+        <details>
+          <summary>What if the app closes, or my Mac sleeps, during a rip?</summary>
+          <p>RoxTheRipper keeps the Mac awake while a disc is being read. If the app is closed unexpectedly, MakeMKV may carry on
+          by itself: when the app opens again it waits for that copy, checks its running time against the disc, and files a complete
+          file as normal. A partial one is deleted and the disc ripped again.</p>
+        </details>
+        <details>
+          <summary>How do I update?</summary>
+          <p>It doesn't update itself yet. Wait until no disc is being ripped, quit the app, then download the new version and install
+          it over the old one. Settings, history and your library are kept outside the app, so they carry over.</p>
+        </details>
+        <details>
+          <summary>Is it legal to rip my DVDs?</summary>
+          <p>It depends on where you live. Copying discs, even ones you own, is unlawful in some countries; the United Kingdom, for
+          example, has no private-copying exception. Checking that your use is lawful is your responsibility, and nothing here is
+          legal advice. Read the full <a href="https://github.com/garbit/rox-the-ripper/blob/main/LEGAL.md">legal notice</a>.</p>
+        </details>
+        <details>
+          <summary>Can I use MakeMKV's own window at the same time?</summary>
+          <p>No. Only one program can use the drive at a time, so close MakeMKV's window while RoxTheRipper is running.
+          If something else is holding the drive, the app says so rather than failing to open the disc.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <!-- Final CTA -->
+  <section class="section end">
+    <div class="wrap end__inner">
+      <span class="logo__mark logo__mark--lg" aria-hidden="true"></span>
+      <h2>Clear the shelf.</h2>
+      <p>Download RoxTheRipper, set it up once, and start feeding it discs.</p>
+      <div class="cta cta--center">
+        <a class="btn btn--primary" href="https://github.com/garbit/rox-the-ripper/releases/latest">Download</a>
+        <a class="btn" href="https://github.com/garbit/rox-the-ripper">Source code</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot__inner">
+    <p>
+      RoxTheRipper is for making personal copies of discs you own, where the law where you live allows it.
+      It is not affiliated with MakeMKV, Jellyfin, TMDB, TheDiscDB or any rights holder.
+      This product uses the TMDB API but is not endorsed or certified by TMDB.
+    </p>
+    <p>
+      <a href="https://github.com/garbit/rox-the-ripper">GitHub</a> ·
+      <a href="https://github.com/garbit/rox-the-ripper/blob/main/LEGAL.md">Legal notice</a> ·
+      <a href="https://github.com/garbit/rox-the-ripper/blob/main/LICENSE">MIT licence</a>
+    </p>
+  </div>
+</footer>
+
+<dialog class="zoom" aria-label="Enlarged screenshot">
+  <form method="dialog"><button class="zoom__close" aria-label="Close">×</button></form>
+  <img alt="">
+</dialog>
+<script>
+  // Click a screenshot to see it full size.
+  (function () {
+    var dialog = document.querySelector(".zoom");
+    if (!dialog || !dialog.showModal) return;
+    var big = dialog.querySelector("img");
+    document.querySelectorAll(".window img").forEach(function (img) {
+      img.tabIndex = 0;
+      img.setAttribute("role", "button");
+      img.title = "Click to enlarge";
+      function open() {
+        // A lazy image may not have chosen its source yet, so pick it here.
+        var dark = img.parentNode.querySelector("source");
+        var useDark = dark && window.matchMedia(dark.media).matches;
+        big.src = useDark ? dark.srcset : img.src;
+        big.alt = img.alt;
+        dialog.showModal();
+      }
+      img.addEventListener("click", open);
+      img.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+    });
+    dialog.addEventListener("click", function (e) { if (e.target === dialog || e.target === big) dialog.close(); });
+  })();
+</script>
+</body>
+</html>
