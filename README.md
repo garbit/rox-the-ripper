@@ -104,7 +104,7 @@ You need Rust, Node 24 and [pnpm](https://pnpm.io). From the project folder:
 
 ```sh
 pnpm install                      # once
-pnpm app                          # a few minutes the first time, seconds after
+pnpm tauri build --bundles app    # a few minutes the first time, seconds after
 open "target/release/bundle/macos/Rox the Ripper.app"
 ```
 
@@ -126,7 +126,7 @@ The app only shows changes once it has been rebuilt:
 3. From the project folder:
 
    ```sh
-   pnpm app && open "target/release/bundle/macos/Rox the Ripper.app"
+   pnpm tauri build --bundles app && open "target/release/bundle/macos/Rox the Ripper.app"
    ```
 
 Settings, the job history and your library are kept outside the app, in
@@ -137,24 +137,6 @@ Leave the app where the build puts it rather than dragging it into
 Applications: a copy there is not updated by a rebuild, so it quietly stays on
 the old version. The build is signed for this Mac only; on another Mac macOS
 will ask you to approve it in System Settings → Privacy & Security.
-
-### Stop the permission prompts after each rebuild
-
-macOS asks "Rox the Ripper would like to access files on a removable volume"
-(and similar) once per app. Without a certificate, each build gets a new
-throwaway signature, so macOS takes every rebuild for a new app and asks
-again. Signing with your own certificate keeps the app the same app from build
-to build. To set it up, once:
-
-1. Open **Keychain Access** (in Applications → Utilities).
-2. Menu **Keychain Access → Certificate Assistant → Create a Certificate…**
-3. Name: `Rox the Ripper (local)` (exactly). Identity Type: **Self Signed
-   Root**. Certificate Type: **Code Signing**. Click **Create**, then **Done**.
-
-From then on `pnpm app` signs with it. macOS asks one last time after the
-first signed build; after that, rebuilds keep the permission. The certificate
-stays on this Mac and means nothing to any other, so nothing here needs
-sharing or keeping secret beyond your own keychain.
 
 ### Working on the app
 

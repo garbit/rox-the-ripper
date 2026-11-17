@@ -8,8 +8,7 @@
     "build": "tsc && vite build",
     "typecheck": "tsc",
     "preview": "vite preview",
-    "tauri": "tauri",
-    "app": "sh scripts/build-app.sh"
+    "tauri": "tauri"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.4",
