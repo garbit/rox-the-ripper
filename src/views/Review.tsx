@@ -116,6 +116,7 @@ function ReviewDetail({ job }: { job: Job }) {
         )}
       </Banner>
 
+      <TurnOnDiscDb job={job} />
       <LookUpAgain job={job} />
 
       {ripped.length > 1 && (
@@ -257,7 +258,7 @@ function LookUpAgain({ job }: { job: Job }) {
   const { backend } = useApp();
   const action = useAction();
   const [stillUnsure, setStillUnsure] = useState(false);
-  if (job.review === "conflict" || (job.kind !== "tv" && job.kind !== "movie")) return null;
+  if (job.review === "conflict") return null;
   const guess = job.kind === "tv" ? tvGuess(job) : null;
   const doubts = job.kind === "tv" ? (job.tv?.doubts ?? []) : [];
   const again = () =>
@@ -285,6 +286,48 @@ function LookUpAgain({ job }: { job: Job }) {
           {action.busy ? "Looking it up…" : "Look it up again"}
         </button>
         {stillUnsure && <span className="muted">Still not sure, so it stays here.</span>}
+        {action.error && <span className="review__error">{action.error}</span>}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * With TheDiscDB lookup off, say so where it would have helped, and offer to
+ * turn it on. A rip that kept its fingerprint and MakeMKV's description can
+ * be looked up straight away; an older one only helps the next disc.
+ */
+function TurnOnDiscDb({ job }: { job: Job }) {
+  const { state, backend, saveSettings, go } = useApp();
+  const action = useAction();
+  const [stillUnsure, setStillUnsure] = useState(false);
+  if (state.settings.discdb || job.review === "conflict") return null;
+  const canAskNow = Boolean(job.disc_hash && job.scan_log);
+  const turnOn = () =>
+    void action.run(async () => {
+      setStillUnsure(false);
+      await saveSettings({ discdb: true });
+      if (canAskNow) setStillUnsure(!(await backend.identifyAgain(job.id)));
+    });
+  return (
+    <section className="review__block review__offer">
+      <h3>TheDiscDB might know this disc</h3>
+      <p className="muted">
+        TheDiscDB is a community record of what each title on a disc is: which is the film, which
+        episode is which. Rox can ask it, but that's off. Turning it on sends TheDiscDB a fingerprint
+        of each disc, made from the sizes of its files.{" "}
+        {canAskNow
+          ? "Rox kept what it needs to ask about this rip right away."
+          : "This rip was made before Rox kept what it needs, so it helps from the next disc on (or put this one in again)."}
+      </p>
+      <div className="review__discdb">
+        <button type="button" className="btn btn--sm btn--primary" disabled={action.busy} onClick={turnOn}>
+          {action.busy ? "Asking TheDiscDB…" : canAskNow ? "Turn on TheDiscDB and look it up" : "Turn on TheDiscDB"}
+        </button>
+        <button type="button" className="btn btn--sm btn--quiet" onClick={() => go("settings")}>
+          Settings
+        </button>
+        {stillUnsure && <span className="muted">TheDiscDB couldn't name it either, so it stays here.</span>}
         {action.error && <span className="review__error">{action.error}</span>}
       </div>
     </section>

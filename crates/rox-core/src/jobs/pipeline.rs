@@ -34,7 +34,7 @@ use crate::platform::{self, EjectError};
 use crate::settings::Settings;
 use crate::source::title_facts;
 
-use super::from_discdb::{self, DiscDbFinding, DiscDbSkip, RecordSummary};
+use super::from_discdb::{self, DiscDbFinding};
 
 /// How far a ripped file's length may differ from the scan, as a fraction.
 const DURATION_TOLERANCE: f64 = 0.02;
@@ -328,6 +328,8 @@ pub struct Prepared {
     pub plan: FilingPlan,
     /// What TheDiscDB said, when it was asked.
     pub discdb: Option<DiscDbFinding>,
+    /// TheDiscDB's fingerprint of the disc, when it was mounted.
+    pub content_hash: Option<String>,
 }
 
 /// Everything that happened to one disc.
@@ -462,7 +464,15 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
         });
 
         on_event(PipelineEvent::Stage(Stage::Identifying));
-        let (discdb, from_record) = self.ask_discdb(drive, &scan).await;
+        // Read even with the lookup off: it costs nothing, is kept with the
+        // job, and lets a rip in review be looked up later if it is turned on.
+        let content_hash = self.reader.fingerprint(drive).await;
+        let (discdb, from_record) = match (&content_hash, self.settings.discdb) {
+            (Some(hash), true) => {
+                from_discdb::consult(self.discdb, self.meta, self.settings, hash, &scan).await
+            }
+            _ => (None, None),
+        };
         let decided = match from_record {
             // The record says which titles are what, and TMDB agrees.
             Some(plan) => {
@@ -567,51 +577,8 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
             selection_rule: rule,
             plan,
             discdb,
+            content_hash,
         })
-    }
-
-    /// Look the disc up on TheDiscDB, when the settings allow, and work out
-    /// its filing from the record if TMDB agrees with it.
-    async fn ask_discdb(
-        &self,
-        drive: &Drive,
-        scan: &DiscScan,
-    ) -> (Option<DiscDbFinding>, Option<from_discdb::DbPlan>) {
-        if !self.settings.discdb {
-            return (None, None);
-        }
-        let Some(content_hash) = self.reader.fingerprint(drive).await else {
-            return (None, None);
-        };
-        let finding = |record: Option<RecordSummary>, used: bool, skipped: Option<DiscDbSkip>| {
-            DiscDbFinding {
-                content_hash: content_hash.clone(),
-                record,
-                used,
-                skipped,
-            }
-        };
-        match self.discdb.lookup(&content_hash).await {
-            Ok(None) => (Some(finding(None, false, None)), None),
-            Err(error) => {
-                let detail = error.to_string();
-                (
-                    Some(finding(
-                        None,
-                        false,
-                        Some(DiscDbSkip::LookupFailed { detail }),
-                    )),
-                    None,
-                )
-            }
-            Ok(Some(record)) => {
-                let summary = Some(RecordSummary::from(&record));
-                match from_discdb::plan(self.meta, &record, scan, self.settings).await {
-                    Ok(plan) => (Some(finding(summary, true, None)), Some(plan)),
-                    Err(skip) => (Some(finding(summary, false, Some(skip))), None),
-                }
-            }
-        }
     }
 
     /// Identify the disc from its names and running times.
@@ -2139,6 +2106,7 @@ mod tests {
     use crate::identify::discdb::{
         DiscRecord, ItemKind, MediaKind, RecordItem, RecordMedia, RecordTitle,
     };
+    use crate::jobs::DiscDbSkip;
 
     /// One described title: the DVD title number, its length in minutes
     /// (as `disc()` makes them), what it is and what it is called.

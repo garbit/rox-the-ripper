@@ -16,6 +16,7 @@ use tokio::sync::{Notify, broadcast};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+use super::from_discdb;
 use super::model::{
     Activity, Blocker, DriveInfo, DriveStatus, Event, Job, JobKind, JobState, MovieChoice, Notice,
     NoticeKind, Progress, ReviewReason, RippedTitle, Snapshot, Stage, Status,
@@ -26,7 +27,7 @@ use super::pipeline::{
 };
 use super::store;
 use crate::classify::{DiscKind, TitleFacts, classify};
-use crate::identify::discdb::DiscDb;
+use crate::identify::discdb::{DiscDatabase, DiscDb};
 use crate::identify::{
     EpisodeTitle, Metadata, MetadataError, MovieDetails, MovieEvidence, MovieSummary, Season,
     SeriesDetails, SeriesSummary, Tmdb, TvEvidence, TvMetadata, best_label, identify_movie,
@@ -54,8 +55,12 @@ const EJECT_ATTEMPTS: u32 = 3;
 /// TMDB and the drive tray.
 pub trait Host: Send + Sync + 'static {
     type Meta: Metadata + TvMetadata;
+    type Discs: DiscDatabase;
 
     fn metadata(&self, settings: &Settings) -> Result<Self::Meta, MetadataError>;
+
+    /// TheDiscDB, when the settings turn its lookup on.
+    fn discdb(&self, settings: &Settings) -> Option<Self::Discs>;
 
     /// Open the drive tray.
     fn eject(&self, device: Option<&str>) -> impl Future<Output = Result<(), EjectError>> + Send;
@@ -73,6 +78,12 @@ pub struct SystemHost;
 
 impl Host for SystemHost {
     type Meta = Tmdb;
+    type Discs = DiscDb;
+
+    fn discdb(&self, settings: &Settings) -> Option<DiscDb> {
+        // A client that cannot be built just means no lookup.
+        settings.discdb.then(|| DiscDb::new().ok()).flatten()
+    }
 
     fn metadata(&self, settings: &Settings) -> Result<Tmdb, MetadataError> {
         Tmdb::new(
@@ -565,6 +576,12 @@ impl Engine {
         let meta = host
             .metadata(&settings)
             .map_err(|e| CommandError::Lookup(e.to_string()))?;
+        if let Some(filed) = self
+            .identify_again_on_discdb(host, &meta, &settings, &job)
+            .await
+        {
+            return Ok(filed);
+        }
         let label = best_label([job.disc_name.as_deref().unwrap_or(""), job.label.as_str()]);
         // Only titles still on disk can be filed, in the disc's own order.
         let mut ripped: Vec<&RippedTitle> =
@@ -614,28 +631,14 @@ impl Engine {
                     }
                     _ => None,
                 };
-                let filed = filing.is_some();
-                self.update_job(job_id, |job| {
-                    job.tv = Some(found);
-                    if let Some((targets, note)) = filing {
-                        for title in &mut job.titles {
-                            title.target = targets
-                                .iter()
-                                .find(|(id, _)| *id == title.title_id)
-                                .map(|(_, path)| path.clone());
-                        }
-                        // A title not matched to an episode is not kept.
-                        job.titles
-                            .retain(|t| t.target.is_some() || t.file.is_none());
-                        job.note = Some(note);
-                        job.review = None;
-                        job.state = JobState::Moving;
+                self.update_job(job_id, |job| job.tv = Some(found));
+                match filing {
+                    Some((targets, note)) => {
+                        self.file_as(job_id, &targets, |job| job.note = Some(note));
+                        Ok(true)
                     }
-                });
-                if filed {
-                    self.inner.filing.notify_one();
+                    None => Ok(false),
                 }
-                Ok(filed)
             }
             Some(JobKind::Movie) => {
                 let main = job
@@ -673,6 +676,109 @@ impl Engine {
             }
             Some(JobKind::Unknown) | None => Ok(false),
         }
+    }
+
+    /// The TheDiscDB part of [`Engine::identify_again`]: with the lookup on,
+    /// and the disc's fingerprint and MakeMKV's description of it kept, ask
+    /// TheDiscDB. `Some(true)` when it named the disc and it is being filed;
+    /// `None` to carry on without it.
+    async fn identify_again_on_discdb<H: Host>(
+        &self,
+        host: &H,
+        meta: &H::Meta,
+        settings: &Settings,
+        job: &Job,
+    ) -> Option<bool> {
+        let discdb = host.discdb(settings)?;
+        let hash = job.disc_hash.as_deref()?;
+        let log = fs::read_to_string(job.scan_log.as_ref()?).ok()?;
+        let scan = makemkv::DiscScan::from_log(&log, settings.min_length_secs);
+        let (finding, plan) = from_discdb::consult(&discdb, meta, settings, hash, &scan).await;
+        self.update_job(&job.id, |job| job.discdb = finding);
+        let plan = plan?;
+        // Only what was ripped can be filed: every film or episode must be
+        // here, and nothing may be in the way. Extras that were not ripped
+        // are left out.
+        let ripped = |id: u32| {
+            job.titles
+                .iter()
+                .any(|t| t.title_id == id && t.file.is_some())
+        };
+        if !plan.main.iter().all(|(id, _)| ripped(*id))
+            || plan.main.iter().any(|(_, path)| path.exists())
+        {
+            return None;
+        }
+        let targets: Vec<(u32, PathBuf)> = plan
+            .main
+            .iter()
+            .chain(
+                plan.extras
+                    .iter()
+                    .filter(|(id, path)| ripped(*id) && !path.exists()),
+            )
+            .cloned()
+            .collect();
+        let main = plan.main[0].0;
+        self.file_as(&job.id, &targets, |job| match plan.library {
+            Library::Movies => {
+                job.kind = Some(JobKind::Movie);
+                job.main_title = Some(main);
+                job.choice = plan
+                    .identification
+                    .as_ref()
+                    .and_then(|found| found.best())
+                    .map(|best| MovieChoice {
+                        tmdb_id: best.movie.id,
+                        title: best.movie.title.clone(),
+                        year: best.movie.year,
+                        poster_path: best.movie.poster_path.clone(),
+                    });
+                if let Some(found) = &plan.identification {
+                    job.candidates.clone_from(&found.candidates);
+                }
+            }
+            Library::Shows => {
+                job.kind = Some(JobKind::Tv);
+                job.main_title = None;
+                job.note = plan.tv.as_ref().and_then(|found| {
+                    let (series, season) = (found.series()?, found.season?);
+                    Some(format!(
+                        "{}{}, season {season}",
+                        series.name,
+                        series.year.map_or(String::new(), |y| format!(" ({y})"))
+                    ))
+                });
+                job.tv.clone_from(&plan.tv);
+            }
+        });
+        Some(true)
+    }
+
+    /// Send a job in review to be filed: each title in `targets` goes where
+    /// it says, and every other ripped title is deleted.
+    fn file_as(&self, job_id: &str, targets: &[(u32, PathBuf)], change: impl FnOnce(&mut Job)) {
+        let mut leftovers = Vec::new();
+        self.update_job(job_id, |job| {
+            for title in &mut job.titles {
+                title.target = targets
+                    .iter()
+                    .find(|(id, _)| *id == title.title_id)
+                    .map(|(_, path)| path.clone());
+                if title.target.is_none() {
+                    leftovers.extend(title.file.take());
+                }
+            }
+            job.titles.retain(|t| t.target.is_some());
+            change(job);
+            job.review = None;
+            job.error = None;
+            job.state = JobState::Moving;
+        });
+        for file in leftovers {
+            let _ = fs::remove_file(file);
+        }
+        self.inner.filing.notify_one();
     }
 
     /// Say which film a disc is while it is still ripping, or take that back
@@ -1291,9 +1397,7 @@ impl Engine {
             Err(error) => Lookup::Unavailable(error),
         };
         let tray = HostTray(host);
-        // Only asked when the settings allow; a client that cannot be built
-        // just means no lookup.
-        let discdb = settings.discdb.then(|| DiscDb::new().ok()).flatten();
+        let discdb = host.discdb(settings);
         let pipeline = Pipeline {
             reader: makemkv,
             meta: &meta,
@@ -1382,6 +1486,7 @@ impl Engine {
             job.choice = choice;
             job.note = note;
             job.discdb.clone_from(&prepared.discdb);
+            job.disc_hash.clone_from(&prepared.content_hash);
             job.tv.clone_from(&prepared.tv);
         });
 
@@ -2539,6 +2644,9 @@ mod tests {
 
         use super::*;
         use crate::identify::TvDoubt;
+        use crate::identify::discdb::{
+            DiscDbError, DiscRecord, ItemKind, MediaKind, RecordItem, RecordMedia, RecordTitle,
+        };
         use crate::identify::testing::{Fake, FakeBoth, FakeTv};
 
         const DRIVES_INSERTED: &str =
@@ -2590,13 +2698,29 @@ fi
             films: Vec<(u64, &'static str, u32, Option<u32>)>,
             /// The series TMDB knows.
             shows: fn() -> FakeTv,
+            /// What TheDiscDB knows, for any fingerprint.
+            record: Option<DiscRecord>,
             ejects: Arc<AtomicU32>,
             /// Stands for a `makemkvcon` left running by an earlier session.
             leftover: Arc<AtomicBool>,
         }
 
+        /// TheDiscDB holding one record, whatever the fingerprint.
+        struct FakeDiscs(Option<DiscRecord>);
+
+        impl DiscDatabase for FakeDiscs {
+            async fn lookup(&self, _hash: &str) -> Result<Option<DiscRecord>, DiscDbError> {
+                Ok(self.0.clone())
+            }
+        }
+
         impl Host for FakeHost {
             type Meta = FakeBoth;
+            type Discs = FakeDiscs;
+
+            fn discdb(&self, settings: &Settings) -> Option<FakeDiscs> {
+                settings.discdb.then(|| FakeDiscs(self.record.clone()))
+            }
 
             fn metadata(&self, _settings: &Settings) -> Result<FakeBoth, MetadataError> {
                 Ok(FakeBoth {
@@ -2719,6 +2843,7 @@ fi
                         tools,
                         films: films.to_vec(),
                         shows: blackadder,
+                        record: None,
                         ejects: ejects.clone(),
                         leftover: leftover.clone(),
                     };
@@ -2824,6 +2949,7 @@ fi
                 tools: PathBuf::new(),
                 films: Vec::new(),
                 shows: blackadder,
+                record: None,
                 ejects: Arc::default(),
                 leftover: Arc::default(),
             };
@@ -2881,6 +3007,7 @@ fi
                 tools: PathBuf::new(),
                 films: Vec::new(),
                 shows: blackadder,
+                record: None,
                 ejects: Arc::default(),
                 leftover: Arc::default(),
             };
@@ -2894,6 +3021,97 @@ fi
             let job = bench.engine.snapshot().jobs[0].clone();
             assert_eq!(job.state, JobState::NeedsReview);
             assert!(job.tv.unwrap().doubts.contains(&TvDoubt::NoSeries));
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_film_in_review_is_named_by_the_disc_db_once_it_is_turned_on() {
+            // Ripped with the lookup off: the fingerprint and MakeMKV's
+            // description were kept, but nobody asked TheDiscDB.
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, staging| {
+                    let dir = staging.join("1-dvd-video");
+                    let folder = dir.join("t00");
+                    fs::create_dir_all(&folder).unwrap();
+                    let file = folder.join("title_t00.mkv");
+                    fs::write(&file, b"the film").unwrap();
+                    let trailer = dir.join("t01/title_t01.mkv");
+                    fs::create_dir_all(trailer.parent().unwrap()).unwrap();
+                    fs::write(&trailer, b"a trailer").unwrap();
+                    let log = dir.join(pipeline::SCAN_LOG_FILE);
+                    fs::write(&log, SCAN).unwrap();
+                    let mut job = Job::new("1-dvd-video".into(), "DVD_VIDEO".into(), dir, 1);
+                    job.state = JobState::NeedsReview;
+                    job.review = Some(ReviewReason::UnknownKind);
+                    job.kind = Some(JobKind::Unknown);
+                    job.disc_hash = Some("0123456789ABCDEF".into());
+                    job.scan_log = Some(log);
+                    job.titles = [(0, file, 7909), (1, trailer, 136)]
+                        .into_iter()
+                        .map(|(id, file, secs)| RippedTitle {
+                            title_id: id,
+                            duration_secs: Some(secs),
+                            size_bytes: None,
+                            file: Some(file),
+                            target: None,
+                        })
+                        .collect();
+                    vec![job]
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let mut settings = bench.engine.settings();
+            settings.discdb = true;
+            bench.engine.save_settings(settings).unwrap();
+            let host = FakeHost {
+                tools: PathBuf::new(),
+                films: vec![FISHER_KING],
+                shows: FakeTv::default,
+                record: Some(DiscRecord {
+                    content_hash: "0123456789ABCDEF".into(),
+                    media: RecordMedia {
+                        title: "The Fisher King".into(),
+                        year: Some(1991),
+                        kind: MediaKind::Movie,
+                        tmdb_id: Some(177),
+                    },
+                    release: None,
+                    disc: None,
+                    titles: vec![RecordTitle {
+                        index: 0,
+                        source_file: Some("01".into()),
+                        duration_secs: Some(7909),
+                        size_bytes: None,
+                        item: Some(RecordItem {
+                            title: "The Fisher King".into(),
+                            kind: ItemKind::MainMovie,
+                            season: None,
+                            episodes: None,
+                        }),
+                    }],
+                }),
+                ejects: Arc::default(),
+                leftover: Arc::default(),
+            };
+
+            assert!(
+                bench
+                    .engine
+                    .identify_again(&host, "1-dvd-video")
+                    .await
+                    .unwrap()
+            );
+            let job = bench.job_in(JobState::Done).await;
+            assert!(job.discdb.unwrap().used);
+            assert_eq!(job.choice.unwrap().tmdb_id, 177);
+            assert_eq!(fs::read(bench.movies.join(FILED_AS)).unwrap(), b"the film");
+            assert!(
+                !bench.staging.join("1-dvd-video").exists(),
+                "the trailer went too"
+            );
             bench.engine.shutdown();
         }
 
@@ -3272,6 +3490,7 @@ fi
                     tools: bench._dir.path().join("tools"),
                     films: Vec::new(),
                     shows: FakeTv::default,
+                    record: None,
                     ejects: ejects.clone(),
                     leftover: Arc::new(AtomicBool::new(false)),
                 };

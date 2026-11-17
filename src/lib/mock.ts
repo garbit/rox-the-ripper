@@ -192,6 +192,8 @@ function history(): Job[] {
       main_title: null,
       label: "FRIENDS_S2_D1",
       disc_name: "Friends",
+      disc_hash: "61485B316D32A8ECF5961523172045BF",
+      scan_log: `${STAGING}/r-friends/makemkv-info.txt`,
       tv: {
         candidates: [{ series: { id: 1668, name: "Friends", year: 1994 }, title_score: 1 }],
         season: 2,
@@ -269,7 +271,7 @@ export function mockBackend(): Backend {
     auto_eject: true,
     open_tray_when_idle: true,
     extras: false,
-    discdb: true,
+    discdb: false,
     jellyfin_url: null,
     jellyfin_api_key: null,
     webhook_url: null,

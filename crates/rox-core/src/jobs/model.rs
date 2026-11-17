@@ -149,6 +149,10 @@ pub struct Job {
     /// what makes it uncertain.
     #[serde(default)]
     pub tv: Option<TvIdentification>,
+    /// TheDiscDB's fingerprint of the disc, kept even with the lookup off,
+    /// so the rip can be looked up later.
+    #[serde(default)]
+    pub disc_hash: Option<String>,
 }
 
 impl Job {
@@ -176,6 +180,7 @@ impl Job {
             drive: None,
             device: None,
             tv: None,
+            disc_hash: None,
         }
     }
 

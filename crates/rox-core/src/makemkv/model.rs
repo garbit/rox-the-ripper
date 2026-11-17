@@ -164,6 +164,18 @@ pub struct DiscScan {
 }
 
 impl DiscScan {
+    /// A scan rebuilt from MakeMKV's output as kept in a job's folder (see
+    /// [`DiscScan::log`]), so a rip can be looked at again without the disc.
+    pub fn from_log(log: &str, min_length_secs: u32) -> Self {
+        let mut builder = ScanBuilder::default();
+        for line in log.lines() {
+            builder.push(&super::robot::parse_line(line));
+        }
+        let mut scan = builder.finish(min_length_secs);
+        scan.log = log.lines().map(str::to_owned).collect();
+        scan
+    }
+
     /// Names to try when identifying the disc, most informative first.
     ///
     /// MakeMKV's own disc name comes first: it is often the real title even

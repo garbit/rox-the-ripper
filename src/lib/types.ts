@@ -106,6 +106,8 @@ export interface Job {
   drive?: number | null;
   /** For TV episodes: the best guess, and what makes it uncertain. */
   tv?: TvIdentification | null;
+  /** TheDiscDB's fingerprint of the disc, kept even with the lookup off. */
+  disc_hash?: string | null;
 }
 
 export type TvDoubt =

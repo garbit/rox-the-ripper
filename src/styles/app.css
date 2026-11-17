@@ -735,6 +735,12 @@
   font-weight: 650;
 }
 
+.review__offer {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+
 .review__doubts {
   margin: 0;
   padding-left: 18px;

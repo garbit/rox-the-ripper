@@ -55,9 +55,14 @@ struct AppHost {
 
 impl Host for AppHost {
     type Meta = <SystemHost as Host>::Meta;
+    type Discs = <SystemHost as Host>::Discs;
 
     fn metadata(&self, settings: &Settings) -> Result<Self::Meta, MetadataError> {
         SystemHost.metadata(settings)
+    }
+
+    fn discdb(&self, settings: &Settings) -> Option<Self::Discs> {
+        SystemHost.discdb(settings)
     }
 
     async fn eject(&self, device: Option<&str>) -> Result<(), EjectError> {

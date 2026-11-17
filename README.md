@@ -119,6 +119,10 @@ sort bonus features by kind, and file two cuts of a film as versions
 (`… [tmdbid-634] - Extended Cut.mkv`). Otherwise the disc is identified as
 usual.
 
+The fingerprint is read and kept with every disc even while the lookup is
+off (nothing is sent), so when a disc goes to review the Review screen can
+offer **Turn on TheDiscDB and look it up** for that very rip.
+
 When a disc goes to review, Rox keeps MakeMKV's description of it. Once you
 know what it is, the Review screen offers to add it to TheDiscDB, which needs
 a free account there.

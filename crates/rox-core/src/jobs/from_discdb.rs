@@ -11,7 +11,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::classify::DiscKind;
-use crate::identify::discdb::{DiscRecord, ItemKind, MatchedTitle, MediaKind, RecordItem};
+use crate::identify::discdb::{
+    DiscDatabase, DiscRecord, ItemKind, MatchedTitle, MediaKind, RecordItem,
+};
 use crate::identify::movie::{runtime_delta_mins, title_similarity};
 use crate::identify::{
     EpisodeAssignment, Metadata, MetadataError, MovieCandidate, MovieIdentification,
@@ -137,6 +139,43 @@ impl From<&DiscRecord> for RecordSummary {
             year: record.media.year,
             release: record.release.clone(),
             disc: record.disc.clone(),
+        }
+    }
+}
+
+/// Ask TheDiscDB about the disc with fingerprint `content_hash`, and work
+/// out its filing from the record if TMDB agrees with it. Returns what was
+/// found, for the job, and the plan if the record can be acted on.
+pub async fn consult<M: Metadata + TvMetadata>(
+    discdb: &impl DiscDatabase,
+    meta: &M,
+    settings: &Settings,
+    content_hash: &str,
+    scan: &DiscScan,
+) -> (Option<DiscDbFinding>, Option<DbPlan>) {
+    let finding = |record: Option<RecordSummary>, used: bool, skipped: Option<DiscDbSkip>| {
+        Some(DiscDbFinding {
+            content_hash: content_hash.to_owned(),
+            record,
+            used,
+            skipped,
+        })
+    };
+    match discdb.lookup(content_hash).await {
+        Ok(None) => (finding(None, false, None), None),
+        Err(error) => {
+            let detail = error.to_string();
+            (
+                finding(None, false, Some(DiscDbSkip::LookupFailed { detail })),
+                None,
+            )
+        }
+        Ok(Some(record)) => {
+            let summary = Some(RecordSummary::from(&record));
+            match plan(meta, &record, scan, settings).await {
+                Ok(plan) => (finding(summary, true, None), Some(plan)),
+                Err(skip) => (finding(summary, false, Some(skip)), None),
+            }
         }
     }
 }

@@ -733,6 +733,13 @@ fn print_report(report: &DiscReport) {
                 println!("  {}", file.display());
             }
             println!("Details: {}", report.job_dir.join("job.json").display());
+            if report.discdb.is_none() {
+                println!(
+                    "TheDiscDB was not asked; it may know this disc. Turn its lookup on with \
+                     \"discdb\": true in the settings file (it sends TheDiscDB a fingerprint \
+                     of the disc)."
+                );
+            }
             let log = report.job_dir.join(SCAN_LOG_FILE);
             if report.discdb.as_ref().is_some_and(|found| !found.used) && log.is_file() {
                 println!(
