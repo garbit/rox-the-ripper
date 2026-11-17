@@ -107,7 +107,9 @@ fn same_content(a: &TitleFacts, b: &TitleFacts) -> bool {
 ///
 /// A play-all title is built from the same segments as the episodes, so its
 /// length matches their total almost exactly; the tolerance only covers the
-/// rounding of each duration to whole seconds.
+/// rounding of each duration to whole seconds. The parts must also be of
+/// similar length, as episodes are: a special edition's dozen extras of all
+/// lengths can often be picked to add up to the film by chance.
 fn drop_play_all(live: &mut Vec<&TitleFacts>, dropped: &mut Vec<(u32, DropReason)>) {
     loop {
         let Some((longest_idx, longest)) = live
@@ -141,14 +143,27 @@ fn is_sum_of_subset(target: u32, parts: &[u32]) -> bool {
         if count < 2 {
             return false;
         }
-        let sum: u32 = parts
+        let chosen: Vec<u32> = parts
             .iter()
             .enumerate()
             .filter(|(i, _)| mask & (1 << i) != 0)
             .map(|(_, d)| *d)
-            .sum();
-        sum.abs_diff(target) <= count + 2
+            .collect();
+        let sum: u32 = chosen.iter().sum();
+        sum.abs_diff(target) <= count + 2 && similar_lengths(&chosen)
     })
+}
+
+/// The longest part runs at most this many times as long as the shortest.
+/// Episodes vary a little (and a double episode runs twice as long); a film's
+/// extras vary far more.
+const PLAY_ALL_SPREAD: f64 = 2.2;
+
+fn similar_lengths(parts: &[u32]) -> bool {
+    let (Some(&shortest), Some(&longest)) = (parts.iter().min(), parts.iter().max()) else {
+        return false;
+    };
+    shortest > 0 && f64::from(longest) <= f64::from(shortest) * PLAY_ALL_SPREAD
 }
 
 fn decide(live: &[&TitleFacts], dropped: &mut Vec<(u32, DropReason)>) -> DiscKind {
@@ -485,6 +500,21 @@ mod tests {
         // 30 + 62 = 92 minutes exactly would be suspicious; real extras are off
         // by far more than the few-second tolerance.
         let c = classify(&titles(&[92.0, 30.3, 61.2]));
+        assert!(c.dropped.iter().all(|(_, r)| *r != DropReason::PlayAll));
+    }
+
+    #[test]
+    fn a_special_editions_extras_adding_up_to_the_film_do_not_make_it_play_all() {
+        // A twelve-extra disc where 2 + 4.5 + 7 + 11.5 + 25 + 70 minutes
+        // happen to come to the film's 120 exactly.
+        let c = classify(&titles(&[
+            120.0, 70.0, 25.0, 11.5, 7.0, 4.5, 2.0, 3.0, 5.5, 9.0, 14.0, 18.0, 6.0,
+        ]));
+        assert!(
+            matches!(c.kind, DiscKind::Movie { main: 0, .. }),
+            "{:?}",
+            c.kind
+        );
         assert!(c.dropped.iter().all(|(_, r)| *r != DropReason::PlayAll));
     }
 }

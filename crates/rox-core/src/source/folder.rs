@@ -77,7 +77,13 @@ pub fn scan_folder(root: &Path) -> io::Result<FolderScan> {
         .into_iter()
         .filter_entry(|e| e.depth() == 0 || !is_hidden(e.path()));
     for entry in walker {
-        let entry = entry.map_err(io::Error::other)?;
+        // One unreadable folder inside is skipped; only an unreadable
+        // starting folder stops the scan.
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if error.depth() > 0 => continue,
+            Err(error) => return Err(io::Error::other(error)),
+        };
         if entry.file_type().is_file() && is_video_file(entry.path()) {
             let parent = entry.path().parent().unwrap_or(root).to_owned();
             by_folder.entry(parent).or_default().push(entry.into_path());

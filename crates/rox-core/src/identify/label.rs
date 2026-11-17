@@ -72,8 +72,8 @@ const NOISE_TRAILING: &[&str] = &[
     "se",
     "ce",
     "le",
+    // Not "us": it ends real titles ("The Last of Us", "Us").
     "uk",
-    "us",
     "usa",
     "eu",
     "aus",
@@ -185,7 +185,8 @@ pub fn parse_label(raw: &str) -> LabelInfo {
 
     // Strip trailing clutter, and a trailing year when other words remain.
     while let Some(last) = words.last() {
-        if NOISE_TRAILING.contains(&last.as_str()) {
+        // Never the only word: "SE" alone is a title, not clutter.
+        if words.len() > 1 && NOISE_TRAILING.contains(&last.as_str()) {
             words.pop();
         } else if words.len() > 1 && info.year.is_none() && is_year(last) {
             info.year = last.parse().ok();
@@ -420,5 +421,12 @@ mod tests {
         assert_eq!(parse_label("FRIENDS_S2_D1").trailing_season(), None);
         assert_eq!(parse_label("THE_WIRE").trailing_season(), None);
         assert_eq!(parse_label("STAR_TREK_I").trailing_season(), None);
+    }
+
+    #[test]
+    fn words_that_end_real_titles_are_kept() {
+        assert_eq!(parse_label("THE_LAST_OF_US").query, "the last of us");
+        assert_eq!(parse_label("US").query, "us");
+        assert_eq!(parse_label("HEAT_SE").query, "heat");
     }
 }

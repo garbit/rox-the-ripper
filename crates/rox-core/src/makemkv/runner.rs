@@ -129,6 +129,9 @@ pub struct RipSummary {
     pub files: Vec<PathBuf>,
 }
 
+/// How long registering a key may take before `makemkvcon` is given up on.
+const REGISTER_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Taken while a rip's `makemkvcon` starts up (see [`MakeMkv::rip`]).
 static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -301,12 +304,16 @@ impl MakeMkv {
     /// key in its settings file; MakeMKV's own reply is the error otherwise.
     pub async fn register(&self, key: &str) -> Result<(), Error> {
         let key = key.trim().trim_matches(['"', '\'']);
-        let output = Command::new(&self.exe)
+        // A `makemkvcon` that hangs must not hold the caller for ever.
+        let run = Command::new(&self.exe)
             .arg("reg")
             .arg(key)
             .stdin(Stdio::null())
-            .output()
+            .kill_on_drop(true)
+            .output();
+        let output = timeout(REGISTER_TIMEOUT, run)
             .await
+            .map_err(|_| Error::Stalled(REGISTER_TIMEOUT))?
             .map_err(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound {
                     Error::NotFound(self.exe.clone())

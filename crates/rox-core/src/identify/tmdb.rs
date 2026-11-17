@@ -365,7 +365,12 @@ struct MovieDto {
 /// breaks, quotes or the "Bearer " prefix from TMDB's examples with them.
 pub fn clean_credential(raw: &str) -> String {
     let mut text: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
-    if text.len() > 6 && text[..6].eq_ignore_ascii_case("bearer") {
+    // `get` rather than slicing: a pasted non-ASCII character must not crash.
+    if text.len() > 6
+        && text
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("bearer"))
+    {
         text = text[6..].to_owned();
     }
     for prefix in ["api_key=", "Authorization:"] {
@@ -673,5 +678,10 @@ mod tests {
             "0123456789abcdef0123456789abcdef"
         );
         assert_eq!(clean_credential("   "), "");
+    }
+
+    #[test]
+    fn a_pasted_key_with_odd_characters_does_not_crash() {
+        assert_eq!(clean_credential("abcdeé123"), "abcdeé123");
     }
 }

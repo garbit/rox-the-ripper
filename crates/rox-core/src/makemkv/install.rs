@@ -120,7 +120,15 @@ fn hash_for(hashes: &str, file_name: &str) -> Option<String> {
 pub async fn latest_release() -> Result<Release, InstallError> {
     let client = client()?;
     let page = get_text(&client, DOWNLOAD_PAGE).await?;
-    let file_name = installer_name(&page).ok_or(InstallError::PageChanged)?;
+    let file_name = installer_name(&page)
+        // Read from a web page and joined to a folder path: a plain name only.
+        .filter(|name| {
+            !name.starts_with('.')
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        })
+        .ok_or(InstallError::PageChanged)?;
     let version = version_of(&file_name).ok_or(InstallError::PageChanged)?;
     let hash_file = link_ending(&page, "makemkv-sha-", ".txt").ok_or(InstallError::PageChanged)?;
     let hashes = get_text(&client, &format!("{SITE}/download/{hash_file}")).await?;

@@ -312,7 +312,9 @@ async fn evaluate(
                 only
             } else {
                 evaluation.doubt(TvDoubt::StartUnknown);
-                label.disc.map_or(1, |n| (n - 1) * episodes_on(disc) + 1)
+                label
+                    .disc
+                    .map_or(1, |n| n.saturating_sub(1) * episodes_on(disc) + 1)
             };
             map_disc(&mut evaluation, &season, disc, start);
         }
@@ -607,6 +609,12 @@ mod tests {
             [(9, None), (10, None), (11, None), (12, None)]
         );
         assert!(id.confident());
+    }
+
+    #[tokio::test]
+    async fn a_disc_numbered_zero_is_not_a_crash() {
+        let id = identify(&friends(), "FRIENDS_S2_D0", &[21.1, 21.3]).await;
+        assert!(!id.confident());
     }
 
     #[tokio::test]

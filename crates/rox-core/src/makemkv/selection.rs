@@ -92,6 +92,18 @@ const LANGUAGES: &[(&str, &[&str])] = &[
     ("sl", &["slv"]),
     ("sr", &["srp"]),
     ("sv", &["swe"]),
+    ("af", &["afr"]),
+    ("gu", &["guj"]),
+    ("hy", &["arm", "hye"]),
+    ("ka", &["geo", "kat"]),
+    ("kn", &["kan"]),
+    ("mk", &["mac", "mkd"]),
+    ("ml", &["mal"]),
+    ("mr", &["mar"]),
+    ("pa", &["pan"]),
+    ("sq", &["alb", "sqi"]),
+    ("sw", &["swa"]),
+    ("tl", &["tgl"]),
     ("ta", &["tam"]),
     ("te", &["tel"]),
     ("th", &["tha"]),
@@ -158,10 +170,13 @@ pub fn selection_rule<'a>(
         .chain(context.original.map(str::to_owned))
         .collect();
 
+    // An original language with no known disc code (`ml`, or TMDB's `xx`
+    // for "none") is as good as unknown: dropping tracks could lose it.
+    let original_known = context.original.is_some_and(|o| !disc_codes(o).is_empty());
     let audio = match policy.audio {
         AudioPolicy::All => None,
         // Without knowing the original language, nothing can safely be dropped.
-        AudioPolicy::PreferredPlusOriginal if context.original.is_none() => None,
+        AudioPolicy::PreferredPlusOriginal if !original_known => None,
         AudioPolicy::PreferredPlusOriginal => Some(on_disc("Audio", &with_original)),
         AudioPolicy::PreferredOnly => Some(on_disc("Audio", &preferred)),
     }
@@ -382,5 +397,20 @@ mod tests {
             serde_json::from_str::<TrackPolicy>("{}").unwrap(),
             TrackPolicy::default()
         );
+    }
+
+    #[test]
+    fn an_original_language_without_a_code_keeps_every_audio_track() {
+        let streams = [stream("Audio", Some("eng")), stream("Audio", Some("mal"))];
+        let preferred = ["en-GB".to_owned()];
+        let rule = selection_rule(
+            TrackPolicy::default(),
+            SelectionContext {
+                preferred: &preferred,
+                original: Some("xx"),
+            },
+            streams.iter(),
+        );
+        assert!(!rule.contains("audio&"), "{rule}");
     }
 }
