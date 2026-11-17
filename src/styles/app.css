@@ -1924,15 +1924,18 @@
 
 /* ---- Rip ---- */
 
+/* Equal, fixed-width tiles: their size depends on the space available,
+   never on the figures inside, so nothing shifts as the numbers change. */
 .stats {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
   gap: 8px;
+  max-width: 720px;
   margin: 14px 0 0;
 }
 
 .stats__tile {
-  min-width: 96px;
+  min-width: 0;
   padding: 8px 12px;
   border-radius: 10px;
   background: var(--well);
@@ -1948,9 +1951,11 @@
 
 .stats__tile dd {
   margin: 2px 0 0;
+  overflow: hidden;
   font-size: 15px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

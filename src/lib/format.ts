@@ -120,3 +120,10 @@ export function posterUrl(path: string | null | undefined, width: 154 | 342 = 34
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
+
+/** "3.7 of 6.6 GB": a size out of a total, naming the unit once when both share it. */
+export function sizeOf(done: number, total: number): string {
+  const [a, b] = [size(done), size(total)];
+  const unit = (text: string) => text.split(" ")[1];
+  return unit(a) === unit(b) ? `${a.split(" ")[0]} of ${b}` : `${a} of ${b}`;
+}

@@ -6,7 +6,7 @@ import { Icon } from "../components/Icon";
 import { JobRow, jobStatus } from "../components/JobRow";
 import { Banner, Chip, ConfirmButton, Page, Poster, ProgressBar, useAction } from "../components/ui";
 import { blockerCopy } from "../lib/copy";
-import { clockTime, dayLabel, jobName, percent, plural, size, speed, timeLeft, timeOfDay } from "../lib/format";
+import { clockTime, dayLabel, jobName, percent, plural, sizeOf, speed, timeLeft, timeOfDay } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
 import type { Job, MovieChoice, Progress } from "../lib/types";
 
@@ -320,7 +320,7 @@ function working(job: Job | undefined, progress: Progress | undefined, stop: Rea
     fraction != null
       ? [
           ["Copied", percent(fraction)],
-          ...(read ? ([["Read", `${size(read.done)} of ${size(read.total)}`]] as [string, string][]) : []),
+          ...(read ? ([["Read", sizeOf(read.done, read.total)]] as [string, string][]) : []),
           ["Speed", rate ? speed(rate) : "…"],
           ["Time left", timeLeft(progress?.eta_secs ?? null)?.replace(/ left$/, "") ?? "…"],
           ...titleOf,
