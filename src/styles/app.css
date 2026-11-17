@@ -1256,33 +1256,54 @@
   }
 }
 
-/* ---- Steps of the disc being ripped ---- */
+/* ---- Steps of the disc being ripped: a track along the foot of the panel ---- */
 
 .ripsteps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 18px;
-  margin: 12px 0 0;
-  padding: 0 4px;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: 4px -10px 0;
+  padding: 18px 0 0;
+  border-top: 1px solid var(--line);
   list-style: none;
 }
 
 .ripstep {
-  display: flex;
-  align-items: center;
+  position: relative;
+  display: grid;
+  justify-items: center;
   gap: 6px;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 12px;
+  text-align: center;
+}
+
+/* The line joining this step to the one before it. */
+.ripstep + .ripstep::before {
+  content: "";
+  position: absolute;
+  top: 9px;
+  right: calc(50% + 14px);
+  left: calc(-50% + 14px);
+  height: 2px;
+  border-radius: 1px;
+  background: var(--line-strong);
+}
+
+.ripstep--done::before,
+.ripstep--now::before {
+  background: var(--ok-solid) !important;
 }
 
 .ripstep__mark {
   display: grid;
   place-items: center;
-  width: 17px;
-  height: 17px;
+  width: 20px;
+  height: 20px;
   border: 1.5px solid var(--line-strong);
   border-radius: 50%;
-  font-size: 10px;
+  background: var(--panel);
+  font-size: 10.5px;
   font-weight: 600;
 }
 
@@ -1303,8 +1324,9 @@
 
 .ripstep--now .ripstep__mark {
   border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
 }
 
 /* ---- Naming a film while it rips ---- */

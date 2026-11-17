@@ -220,6 +220,18 @@ button {
   background: var(--err-soft);
 }
 
+.btn--danger-outline {
+  border-color: color-mix(in srgb, var(--err-solid) 55%, transparent);
+  background: transparent;
+  color: var(--err);
+  font-weight: 600;
+}
+
+.btn--danger-outline:hover:not(:disabled) {
+  border-color: var(--err-solid);
+  background: var(--err-soft);
+}
+
 .btn--sm {
   height: 26px;
   padding: 0 9px;

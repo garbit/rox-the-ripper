@@ -159,8 +159,9 @@ export function Rip() {
       case "working":
         return working(current, current ? progress[current.id] : undefined, (
           <ConfirmButton
-            label="Stop"
+            label="Stop ripping"
             icon="stop"
+            outlined
             confirmLabel="Stop and delete this rip"
             onConfirm={run(() => backend.cancelRip())}
           />
@@ -220,9 +221,9 @@ export function Rip() {
         {scene.poster?.choice && (
           <Poster path={scene.poster.choice.poster_path} title={scene.poster.choice.title} size="lg" />
         )}
+        {current && <RipSteps job={current} progress={progress[current.id]} />}
       </section>
 
-      {current && <RipSteps job={current} progress={progress[current.id]} />}
       {current && canNameNow(current) && <NameWhileRipping job={current} />}
 
       {status.paused && activity.kind === "working" && (

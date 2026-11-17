@@ -153,6 +153,7 @@ export function ConfirmButton({
   icon,
   disabled,
   danger = true,
+  outlined = false,
 }: {
   label: string;
   confirmLabel: string;
@@ -161,6 +162,8 @@ export function ConfirmButton({
   icon?: IconName;
   disabled?: boolean;
   danger?: boolean;
+  /** A bordered button rather than a quiet one, for the main action of a panel. */
+  outlined?: boolean;
 }) {
   const [armed, setArmed] = useState(false);
   useEffect(() => {
@@ -173,7 +176,7 @@ export function ConfirmButton({
     return (
       <button
         type="button"
-        className={`btn ${danger ? "btn--danger-quiet" : "btn--quiet"}`}
+        className={`btn ${outlined ? (danger ? "btn--danger-outline" : "") : danger ? "btn--danger-quiet" : "btn--quiet"}`}
         disabled={disabled}
         onClick={() => setArmed(true)}
       >
