@@ -22,24 +22,37 @@ pass() { echo "  ok    $*"; }
 fail() { echo "  FAIL  $*"; failures=$((failures + 1)); }
 need() { [ -s "$1" ] || { echo "error: missing or empty: $1" >&2; exit 1; }; }
 
-# Starts the app with a scratch configuration and waits for the window to
-# connect. Arguments: a label, then the command that starts the app. Only the
-# processes started here are stopped afterwards, never another copy of the app
-# that happens to be open on the same machine.
+# Starts the app twice, each time with a scratch configuration:
+#   1. as a fresh install: it must show the legal notice and start nothing;
+#   2. with the notice accepted (through rox-cli): the window must load and
+#      connect to the Rust side.
+# Arguments: a label, then the command that starts the app. Needs $cli (from
+# check_cli). Only the processes started here are stopped afterwards, never
+# another copy of the app that happens to be open on the same machine.
 launch() {
   local label=$1; shift
-  local log=$work/$label.log config=$work/$label-config
-  mkdir -p "$config"
-  ROX_CONFIG_DIR=$config ROX_NO_TRAY=1 ROX_MAKEMKV_SETTINGS_FILE=none \
-    "$@" > "$log" 2>&1 &
-  local pid=$! waited=0
-  while [ $waited -lt 120 ]; do
-    if grep -q -e "rox: window connected" -e "rox: window error" "$log"; then break; fi
-    if ! kill -0 $pid 2> /dev/null; then break; fi
-    sleep 1; waited=$((waited + 1))
-  done
-  if grep -q "rox: window connected" "$log" && ! grep -q "rox: window error" "$log"; then
-    pass "$label: window loaded and connected after ${waited}s"
+
+  mkdir -p "$work/$label-fresh-config"
+  start_app "$work/$label-fresh-config" "$work/$label-fresh.log" "$@"
+  wait_for "rox: legal notice shown"
+  # Give it a moment to prove nothing starts behind the notice.
+  sleep 3
+  if grep -q "rox: legal notice shown" "$log" && ! grep -q "rox: window connected" "$log"; then
+    pass "$label: a fresh install shows the legal notice and starts nothing ($((waited + 3))s)"
+  else
+    fail "$label: a fresh install did not stop at the legal notice; app output:"
+    sed 's/^/        /' "$log"
+  fi
+  stop_tree $pid
+  { wait $pid; } 2> /dev/null || true
+
+  local accepted_config=$work/$label-accepted-config
+  mkdir -p "$accepted_config"
+  "$cli" --settings "$accepted_config/settings.json" legal --accept > /dev/null
+  start_app "$accepted_config" "$work/$label-accepted.log" "$@"
+  wait_for "rox: window connected"
+  if grep -q "rox: window connected" "$log" && ! grep -q -e "rox: window error" -e "rox: legal notice shown" "$log"; then
+    pass "$label: once accepted, the window loaded and connected after ${waited}s"
   elif ! kill -0 $pid 2> /dev/null; then
     wait $pid; local status=$?
     fail "$label: app exited with status $status after ${waited}s; its output:"
@@ -50,6 +63,28 @@ launch() {
   fi
   stop_tree $pid
   { wait $pid; } 2> /dev/null || true
+}
+
+# Starts the app in the background. Arguments: its settings folder, its log
+# file, then the command. Sets $pid and $log.
+start_app() {
+  local config=$1
+  log=$2
+  shift 2
+  ROX_CONFIG_DIR=$config ROX_NO_TRAY=1 ROX_MAKEMKV_SETTINGS_FILE=none \
+    "$@" > "$log" 2>&1 &
+  pid=$!
+}
+
+# Waits up to two minutes for a line in $log, or for the app to exit or
+# report a window error. Sets $waited.
+wait_for() {
+  waited=0
+  while [ $waited -lt 120 ]; do
+    if grep -q -e "$1" -e "rox: window error" "$log"; then break; fi
+    if ! kill -0 $pid 2> /dev/null; then break; fi
+    sleep 1; waited=$((waited + 1))
+  done
 }
 
 # Stops a process and everything it started.
@@ -83,6 +118,20 @@ check_cli() {
     pass "rox-cli --version says $reported"
   else
     fail "rox-cli --version says '$reported', expected 'rox-cli $version'"
+  fi
+  local settings=$work/cli-config/settings.json
+  if "$binary" --settings "$settings" library show < /dev/null > "$work/cli-gate.txt" 2>&1; then
+    fail "rox-cli ran before the legal notice was accepted"
+  elif grep -q "has not been accepted" "$work/cli-gate.txt"; then
+    pass "rox-cli refuses to run until the legal notice is accepted"
+  else
+    fail "rox-cli failed for another reason:"; sed 's/^/        /' "$work/cli-gate.txt"
+  fi
+  "$binary" --settings "$settings" legal --accept > /dev/null
+  if "$binary" --settings "$settings" library show < /dev/null > "$work/cli-gate.txt" 2>&1; then
+    pass "rox-cli runs once the notice is accepted"
+  else
+    fail "rox-cli still refuses after acceptance:"; sed 's/^/        /' "$work/cli-gate.txt"
   fi
   for file in README.md LICENSE LEGAL.md; do
     [ -f "$work/cli/$name/$file" ] && pass "rox-cli archive has $file" || fail "rox-cli archive lacks $file"
@@ -123,6 +172,7 @@ case "$platform" in
       echo "  note  not notarised (no Apple Developer ID); users open it via Privacy & Security"
     fi
 
+    check_cli "$assets/rox-cli_${version}_macos-universal.tar.gz"
     launch "app-native" "$binary"
     if arch -x86_64 /usr/bin/true 2> /dev/null; then
       launch "app-intel" arch -x86_64 "$binary"
@@ -130,7 +180,6 @@ case "$platform" in
       echo "  note  Rosetta is not installed here, so the Intel half was not started"
     fi
 
-    check_cli "$assets/rox-cli_${version}_macos-universal.tar.gz"
     archs=$(lipo -archs "$cli")
     [[ $archs == *x86_64* && $archs == *arm64* ]] && pass "rox-cli is universal ($archs)" || fail "rox-cli is not universal: $archs"
     ;;
@@ -146,6 +195,7 @@ case "$platform" in
     [ -f "$binary" ] && pass "installer put the app in $dir" || { fail "no app at $binary"; ls -la "$dir" || true; exit 1; }
     file_version=$(powershell -NoProfile -Command "(Get-Item '$(cygpath -w "$binary")').VersionInfo.ProductVersion")
     [[ $file_version == $version* ]] && pass "app file version $file_version" || fail "app file version '$file_version'"
+    check_cli "$assets/rox-cli_${version}_windows-x64.zip"
     launch "app" "$binary"
     uninstaller="$dir/uninstall.exe"
     if [ -f "$uninstaller" ]; then
@@ -156,7 +206,6 @@ case "$platform" in
     else
       fail "no uninstaller at $uninstaller"
     fi
-    check_cli "$assets/rox-cli_${version}_windows-x64.zip"
     ;;
 
   linux-x86_64 | linux-aarch64)
@@ -172,6 +221,8 @@ case "$platform" in
     export WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1
     display=()
     [ -n "${DISPLAY:-}" ] || display=(xvfb-run -a)
+
+    check_cli "$assets/rox-cli_${version}_linux-$arch.tar.gz"
 
     deb_info_arch=$(dpkg-deb -f "$deb" Architecture)
     deb_info_version=$(dpkg-deb -f "$deb" Version)
@@ -200,8 +251,6 @@ case "$platform" in
     cp "$appimage" "$work/app.AppImage"
     chmod +x "$work/app.AppImage"
     APPIMAGE_EXTRACT_AND_RUN=1 launch "appimage" "${display[@]}" "$work/app.AppImage"
-
-    check_cli "$assets/rox-cli_${version}_linux-$arch.tar.gz"
     ;;
 
   *)

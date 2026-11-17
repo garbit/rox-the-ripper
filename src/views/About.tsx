@@ -1,13 +1,17 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
+import { Notice } from "../components/LegalGate";
+import type { LegalStatus } from "../lib/backend";
 import { Page } from "../components/ui";
 import { useApp } from "../lib/store";
 
 export function About() {
   const { backend } = useApp();
   const [version, setVersion] = useState<string | null>(null);
+  const [legal, setLegal] = useState<LegalStatus | null>(null);
   useEffect(() => {
     backend.appVersion().then(setVersion, () => undefined);
+    backend.legalStatus().then(setLegal, () => undefined);
   }, [backend]);
 
   const link = (label: string, url: string) => (
@@ -36,19 +40,42 @@ export function About() {
         <section>
           <h3>Copying discs and the law</h3>
           <p>
-            Rox is for copying discs you own, where the law where you live allows it. Copying a disc, even
-            one you own, is unlawful in some countries; checking that your use is lawful is your
-            responsibility.
+            Rox is for organising your own media library: making personal copies of discs you own, where the
+            law where you live allows it, and filing video files you already have. It must not be used to copy
+            discs you do not own, to share or distribute copies, or to infringe anyone's copyright.
           </p>
           <p>
-            Rox contains no code that decrypts discs or gets around copy protection. It drives your own
-            installation of {link("MakeMKV", "https://www.makemkv.com")}, separate software with its own
-            licence. Rox does not share or upload video.
+            Copying a disc, even one you own, or getting around its copy protection, is unlawful in some
+            countries, including the United Kingdom. Checking that your use is lawful where you live is your
+            responsibility alone. Nothing in this app is legal advice.
           </p>
           <p>
-            Rox comes as is, without warranty, and its authors accept no liability for how it is used.{" "}
-            {link("Full legal notice", "https://github.com/garbit/rox-the-ripper/blob/main/LEGAL.md")}
+            Rox contains no code that decrypts discs or gets around copy protection, and no decryption keys. It
+            drives your own installation of {link("MakeMKV", "https://www.makemkv.com")}, separate software
+            that you obtain and licence yourself. Rox does not include, download or install it, and it does not
+            share, upload or stream video.
           </p>
+          <p>
+            Rox is provided as is, without warranty of any kind. Its authors and contributors accept no
+            liability for how it is used or for any loss it causes.
+          </p>
+        </section>
+
+        <section>
+          <h3>Legal notice</h3>
+          <p>
+            {legal?.accepted_at
+              ? `You accepted this notice for version ${legal.version} on ${new Date(
+                  legal.accepted_at * 1000,
+                ).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })}.`
+              : "The full notice you accepted before using Rox."}{" "}
+            You will be asked to accept it again after each update.
+          </p>
+          {legal && (
+            <div className="legal__text about__legal" tabIndex={0} aria-label="Legal notice">
+              <Notice text={legal.notice} />
+            </div>
+          )}
         </section>
 
         <section>
@@ -62,7 +89,11 @@ export function About() {
 
         <section>
           <h3>Licence</h3>
-          <p>Rox the Ripper is open-source software under the MIT licence. It collects nothing about you or your discs.</p>
+          <p>
+            Rox the Ripper is open-source software under the MIT licence; the legal notice above adds to it.
+            It collects nothing about you or your discs. Rox is independent and is not affiliated with or
+            endorsed by MakeMKV, Jellyfin, TMDB or any film studio or rights holder.
+          </p>
         </section>
       </div>
     </Page>

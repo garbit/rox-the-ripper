@@ -19,7 +19,22 @@ import type {
   UndoReport,
 } from "./types";
 
+/** The legal notice, and whether this version's has been accepted. */
+export interface LegalStatus {
+  accepted: boolean;
+  /** When this version's notice was accepted, in seconds since 1970. */
+  accepted_at: number | null;
+  version: string;
+  notice: string;
+}
+
 export interface Backend {
+  legalStatus(): Promise<LegalStatus>;
+  /** Record acceptance of this version's notice; the engine starts then. */
+  acceptLegal(): Promise<void>;
+  /** The user declined the notice: close the app. */
+  declineLegal(): Promise<void>;
+
   /** Current state now, and every change from here on. */
   subscribe(onEvent: (event: AppEvent) => void): Promise<Snapshot>;
 
@@ -96,6 +111,9 @@ async function tauriBackend(): Promise<Backend> {
     })().catch(() => false));
 
   return {
+    legalStatus: () => invoke("legal_status"),
+    acceptLegal: () => invoke("accept_legal"),
+    declineLegal: () => invoke("decline_legal"),
     subscribe(onEvent) {
       const channel = new Channel<AppEvent>();
       channel.onmessage = onEvent;

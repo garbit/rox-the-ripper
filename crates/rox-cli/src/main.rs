@@ -14,6 +14,7 @@ use rox_core::identify::{
 use rox_core::jobs::pipeline::{
     DiscReport, FileProbe, Outcome, Pipeline, PipelineEvent, ReviewReason, Stage, SystemTray,
 };
+use rox_core::legal;
 use rox_core::library::{JournalEntry, SeriesName, UndoOutcome};
 use rox_core::library::{MovieName, check_library_root, mark_library_root};
 use rox_core::makemkv::{
@@ -112,6 +113,12 @@ enum Cmd {
         #[arg(long)]
         watch: bool,
     },
+    /// Show the legal notice, which must be accepted before anything else runs.
+    Legal {
+        /// Accept the notice for this version, without being asked.
+        #[arg(long)]
+        accept: bool,
+    },
     /// Set up the library folders rips are filed into.
     Library {
         #[command(subcommand)]
@@ -184,6 +191,11 @@ enum LibraryCmd {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let legal_path = legal::acceptance_path(&config_dir(&cli));
+    if let Cmd::Legal { accept } = cli.command {
+        return legal_command(&legal_path, accept);
+    }
+    require_legal_acceptance(&legal_path)?;
     let settings = load_settings(&cli)?;
     let cancel = CancellationToken::new();
     tokio::spawn({
@@ -274,6 +286,8 @@ async fn main() -> Result<()> {
             let ripper = Ripper::new(&settings, cli.verbose)?;
             watch(&ripper, *disc, &cancel, cli.json).await?;
         }
+        // Handled before anything else, above.
+        Cmd::Legal { .. } => {}
         Cmd::Library { action } => library(&cli, settings, action)?,
         Cmd::Organise { undo: true, .. } => {
             let journals = journal_dir(&cli)?;
@@ -880,6 +894,73 @@ impl Status {
     fn finish(&mut self) {
         self.clear();
     }
+}
+
+/// The folder holding the settings file, where the legal acceptance is kept
+/// too. The app uses the same one, so accepting in either counts for both.
+fn config_dir(cli: &Cli) -> PathBuf {
+    cli.settings
+        .clone()
+        .or_else(Settings::default_path)
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// `rox-cli legal`: print the notice, and record acceptance with `--accept`.
+fn legal_command(path: &Path, accept: bool) -> Result<()> {
+    println!("{}", legal::NOTICE);
+    if accept {
+        legal::accept(path).context("Could not record that you accepted the notice")?;
+        println!("Accepted for version {}.", legal::VERSION);
+    } else if legal::is_accepted(path) {
+        println!(
+            "You have accepted this notice for version {}.",
+            legal::VERSION
+        );
+    } else {
+        println!("Not yet accepted. To accept it: rox-cli legal --accept");
+    }
+    Ok(())
+}
+
+/// Nothing runs until this version's legal notice has been accepted. In a
+/// terminal the notice is shown and must be accepted by typing; anywhere
+/// else (a script) the command stops and says how to accept.
+fn require_legal_acceptance(path: &Path) -> Result<()> {
+    if legal::is_accepted(path) {
+        return Ok(());
+    }
+    let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    if !interactive {
+        bail!(
+            "The legal notice for version {} has not been accepted. Read it with \
+             `rox-cli legal`, then accept it with `rox-cli legal --accept`.",
+            legal::VERSION
+        );
+    }
+    let mut stderr = std::io::stderr();
+    writeln!(stderr, "{}", legal::NOTICE)?;
+    writeln!(
+        stderr,
+        "Rox the Ripper {} needs you to accept the notice above before it runs.",
+        legal::VERSION
+    )?;
+    write!(
+        stderr,
+        "Type \"I accept\" to confirm you have read and accept it, or anything else to stop: "
+    )?;
+    stderr.flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if !answer.trim().eq_ignore_ascii_case("i accept") {
+        bail!("Not accepted, so nothing was done.");
+    }
+    legal::accept(path).context("Could not record that you accepted the notice")?;
+    writeln!(
+        stderr,
+        "Accepted. You will be asked again after an update.\n"
+    )?;
+    Ok(())
 }
 
 /// Settings from the file, with command-line flags and the environment on top.

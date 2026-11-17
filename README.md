@@ -41,6 +41,10 @@ never stalls on one awkward label.
 
 ## Command-line tool
 
+The first time it runs, and after each update, `rox-cli` shows the
+[legal notice](LEGAL.md) and asks you to type `I accept`. In scripts, accept it
+beforehand with `rox-cli legal --accept`.
+
 Set it up once:
 
 ```sh
@@ -108,8 +112,10 @@ pnpm tauri build --bundles app    # a few minutes the first time, seconds after
 open "target/release/bundle/macos/Rox the Ripper.app"
 ```
 
-The first launch opens Setup, which walks you through MakeMKV, a TMDB key and
-your library folders. Nothing touches the drive until you click Start ripping.
+The first launch, and the first after each update, shows the
+[legal notice](LEGAL.md): read it to the end and tick the box to accept it, or
+quit. Nothing else starts until you do. Then Setup walks you through MakeMKV, a
+TMDB key and your library folders. Nothing touches the drive until you click Start ripping.
 
 To open it again later, run the `open` line above, or double-click
 **Rox the Ripper** in `target/release/bundle/macos/` in Finder. To keep it in

@@ -1,3 +1,4 @@
+import { LegalGate } from "./components/LegalGate";
 import { Sidebar } from "./components/Sidebar";
 import { AppProvider, useApp } from "./lib/store";
 import { About } from "./views/About";
@@ -33,11 +34,13 @@ function Screen() {
 
 export default function App() {
   return (
-    <AppProvider>
-      <div className="shell">
-        <Sidebar />
-        <Screen />
-      </div>
-    </AppProvider>
+    <LegalGate>
+      <AppProvider>
+        <div className="shell">
+          <Sidebar />
+          <Screen />
+        </div>
+      </AppProvider>
+    </LegalGate>
   );
 }

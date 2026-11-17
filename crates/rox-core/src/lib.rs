@@ -6,6 +6,7 @@
 pub mod classify;
 pub mod identify;
 pub mod jobs;
+pub mod legal;
 pub mod library;
 pub mod makemkv;
 pub mod media;

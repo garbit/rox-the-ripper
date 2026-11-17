@@ -14,6 +14,7 @@ use rox_core::jobs::{
     AppPaths, Engine, Event, Host, MovieChoice, Options, Preflight, Snapshot, SystemHost,
     ignore_dvd_autoplay, preflight,
 };
+use rox_core::legal;
 use rox_core::library::MovieName;
 use rox_core::library::catalogue::{
     self, Catalogue, DetailsCache, fetch_details, missing_details, scan_catalogue,
@@ -77,6 +78,67 @@ struct App {
     running: Mutex<Option<JoinHandle<()>>>,
     /// The "a disc is being ripped" question is on screen.
     asking_to_quit: AtomicBool,
+    /// Where the acceptance of the legal notice is recorded.
+    legal_path: PathBuf,
+}
+
+impl App {
+    /// Start the engine's loops (drive watching, ripping), once. Only after
+    /// the legal notice has been accepted.
+    fn start_engine(&self) {
+        let Ok(mut slot) = self.running.lock() else {
+            return;
+        };
+        if slot.is_none() {
+            let engine = self.engine.clone();
+            let host = self.host;
+            *slot = Some(tauri::async_runtime::spawn(async move {
+                engine.run(host).await
+            }));
+        }
+    }
+}
+
+/// The legal notice and whether this version's has been accepted.
+#[derive(Serialize)]
+struct LegalStatus {
+    accepted: bool,
+    /// When this version's notice was accepted, in seconds since 1970.
+    accepted_at: Option<u64>,
+    version: &'static str,
+    notice: &'static str,
+}
+
+#[tauri::command]
+fn legal_status(app: State<'_, App>) -> LegalStatus {
+    let record = legal::current_acceptance(&app.legal_path);
+    let accepted = record.is_some();
+    if !accepted {
+        eprintln!("rox: legal notice shown; waiting for it to be accepted");
+    }
+    LegalStatus {
+        accepted,
+        accepted_at: record.map(|record| record.accepted_at),
+        version: legal::VERSION,
+        notice: legal::NOTICE,
+    }
+}
+
+/// The user ticked the box and accepted the notice: record it, then start.
+#[tauri::command]
+fn accept_legal(app: State<'_, App>) -> CommandResult<()> {
+    legal::accept(&app.legal_path).map_err(text)?;
+    eprintln!("rox: legal notice accepted for version {}", legal::VERSION);
+    app.start_engine();
+    Ok(())
+}
+
+/// The user declined the legal notice. Nothing has started, so just leave.
+#[tauri::command]
+fn decline_legal(handle: AppHandle, app: State<'_, App>) {
+    if !legal::is_accepted(&app.legal_path) {
+        handle.exit(0);
+    }
 }
 
 /// Menu id of the app's own Quit item, which asks first during a rip.
@@ -602,6 +664,13 @@ pub fn run() {
     let host = AppHost {
         tray: std::env::var_os(ENV_NO_TRAY).is_none(),
     };
+    let legal_path = legal::acceptance_path(
+        engine
+            .paths()
+            .settings
+            .parent()
+            .unwrap_or_else(|| Path::new(".")),
+    );
 
     let app = tauri::Builder::default()
         // Two copies would mean two programs fighting over one drive.
@@ -620,6 +689,7 @@ pub fn run() {
             plan: Mutex::new(None),
             running: Mutex::new(None),
             asking_to_quit: AtomicBool::new(false),
+            legal_path,
         })
         .menu(menu)
         .on_menu_event(|app, event| {
@@ -634,17 +704,19 @@ pub fn run() {
                 quit_when_sure(window.app_handle());
             }
         })
-        .setup(move |app| {
-            let running = tauri::async_runtime::spawn({
-                let engine = engine.clone();
-                async move { engine.run(host).await }
-            });
-            if let Ok(mut slot) = app.state::<App>().running.lock() {
-                *slot = Some(running);
+        .setup(|app| {
+            // Nothing touches a drive until this version's legal notice has
+            // been accepted; until then the window shows only the notice.
+            let state = app.state::<App>();
+            if legal::is_accepted(&state.legal_path) {
+                state.start_engine();
             }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            legal_status,
+            accept_legal,
+            decline_legal,
             subscribe,
             report_window_error,
             get_settings,

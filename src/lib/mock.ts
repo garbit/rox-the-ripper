@@ -4,7 +4,7 @@
 //
 // Pick a starting point with `?scene=`:
 //   waiting (default), ripping, scanning, identifying, finished, paused,
-//   nodrive, expired, trouble, setup, empty
+//   nodrive, expired, trouble, setup, empty, legal (the notice not yet accepted)
 
 import type { Backend } from "./backend";
 import type {
@@ -229,6 +229,7 @@ const DRIVE = { name: "ASUS SDRW-08U9M-U", state: "empty_open" as const, disc_la
 
 export function mockBackend(): Backend {
   const scene = new URLSearchParams(window.location.search).get("scene") ?? "waiting";
+  let legalAccepted = scene !== "legal";
   const listeners = new Set<(event: AppEvent) => void>();
   const emit = (event: AppEvent) => listeners.forEach((listener) => listener(event));
   const later = <T>(value: T, ms = 120) =>
@@ -825,5 +826,16 @@ export function mockBackend(): Backend {
     openUrl: (url) => later(console.info("open", url)),
     notify: (title, body) => later(console.info("notify", title, body)),
     appVersion: () => later("0.1.0"),
+    legalStatus: async () => ({
+      accepted: legalAccepted,
+      accepted_at: legalAccepted ? NOW - 3 * DAY : null,
+      version: "0.1.0",
+      notice: (await import("../../LEGAL.md?raw")).default,
+    }),
+    async acceptLegal() {
+      legalAccepted = true;
+      await later(undefined);
+    },
+    declineLegal: () => later(console.info("declined the legal notice; the app would close")),
   };
 }
