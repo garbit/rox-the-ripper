@@ -97,19 +97,62 @@ identified, all audio is kept. Extras are not ripped. These are settings.
 
 ## Desktop app
 
+### Build it and open it (macOS)
+
+There is no downloadable release yet, so the app is built from this folder.
+You need Rust, Node 24 and [pnpm](https://pnpm.io). From the project folder:
+
+```sh
+pnpm install                      # once
+pnpm tauri build --bundles app    # a few minutes the first time, seconds after
+open "target/release/bundle/macos/Rox the Ripper.app"
+```
+
+The first launch opens Setup, which walks you through MakeMKV, a TMDB key and
+your library folders. Nothing touches the drive until you click Start ripping.
+
+To open it again later, run the `open` line above, or double-click
+**Rox the Ripper** in `target/release/bundle/macos/` in Finder. To keep it in
+the Dock while it is open: right-click its Dock icon, then Options → Keep in
+Dock.
+
+### Update it after the code changes
+
+The app only shows changes once it has been rebuilt:
+
+1. Wait until no disc is being ripped. Quitting mid-rip stops the rip, and that
+   disc has to be ripped again from the start.
+2. Quit the app (⌘Q).
+3. From the project folder:
+
+   ```sh
+   pnpm tauri build --bundles app && open "target/release/bundle/macos/Rox the Ripper.app"
+   ```
+
+Settings, the job history and your library are kept outside the app, in
+`~/Library/Application Support/rox-the-ripper/` and your library folders, so
+they carry over to each new build.
+
+Leave the app where the build puts it rather than dragging it into
+Applications: a copy there is not updated by a rebuild, so it quietly stays on
+the old version. The build is signed for this Mac only; on another Mac macOS
+will ask you to approve it in System Settings → Privacy & Security.
+
+### Working on the app
+
 The app is in `src-tauri` (a thin [Tauri](https://tauri.app) shell) and `src`
-(the window, in React). It needs Node 24 and [pnpm](https://pnpm.io) as well as
-Rust.
+(the window, in React).
 
 ```sh
 pnpm install
 pnpm tauri dev       # run the app, reloading as you edit
-pnpm tauri build     # build an installer for this system
+pnpm tauri build     # build the app and installers for this system
 pnpm dev             # just the window, in a browser, against scripted data
 ```
 
 `pnpm dev` needs no drive: open `http://localhost:1420/?scene=ripping` (or
-`waiting`, `setup`, `finished`, `paused`, `nodrive`, `expired`, `empty`) to see
+`scanning`, `unsure`, `waiting`, `setup`, `nomakemkv`, `finished`, `paused`,
+`nodrive`, `expired`, `empty`) to see
 a screen in that state, and add `&theme=light` to see it in light mode.
 
 To try the real app without touching your settings or your drive, start it with
