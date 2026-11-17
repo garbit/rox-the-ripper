@@ -40,8 +40,12 @@ pub enum Error {
     EvaluationExpired,
     #[error("this MakeMKV version is too old; install the current version")]
     VersionTooOld,
-    #[error("MakeMKV could not open the disc")]
-    OpenFailed,
+    #[error("MakeMKV could not open the disc{}", .0.as_ref().map(|d| format!(" ({d})")).unwrap_or_default())]
+    OpenFailed(Option<String>),
+    #[error(
+        "Another program is using the drive (another copy of RoxTheRipper, or MakeMKV itself). Close it and try again"
+    )]
+    DriveBusy,
     #[error("rip failed: {saved} saved, {failed} failed{}", .detail.as_ref().map(|d| format!(" ({d})")).unwrap_or_default())]
     RipFailed {
         saved: u32,
@@ -134,6 +138,76 @@ const REGISTER_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Taken while a rip's `makemkvcon` starts up (see [`MakeMkv::rip`]).
 static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The `makemkvcon` processes this program started and has not yet waited
+/// for. Any other one running belongs to someone else.
+static OURS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+/// Forgets a process in [`OURS`] when it has ended.
+struct Ours(Option<u32>);
+
+impl Ours {
+    fn new(pid: Option<u32>) -> Self {
+        if let Some(pid) = pid {
+            OURS.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
+        }
+        Self(pid)
+    }
+}
+
+impl Drop for Ours {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            OURS.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|p| *p != pid);
+        }
+    }
+}
+
+/// MakeMKV's processes: the command-line tool and the app (`MakeMKV` on
+/// macOS, `makemkv` on Linux).
+const MAKEMKV_PROCESSES: [&str; 3] = ["makemkvcon", "MakeMKV", "makemkv"];
+
+/// Whether a copy of MakeMKV this program did not start is running, and so
+/// may be holding the drive.
+async fn someone_else_has_makemkv() -> bool {
+    #[cfg(unix)]
+    {
+        let mut pids = Vec::new();
+        for name in MAKEMKV_PROCESSES {
+            let output = Command::new("pgrep")
+                .arg("-x")
+                .arg(name)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output();
+            if let Ok(Ok(output)) = timeout(Duration::from_secs(5), output).await {
+                pids.extend(
+                    String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .filter_map(|l| l.trim().parse::<u32>().ok()),
+                );
+            }
+        }
+        let ours = OURS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        pids.iter().any(|pid| !ours.contains(pid))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = MAKEMKV_PROCESSES;
+        false
+    }
+}
+
+/// The error for a disc MakeMKV could not open, naming the likely cause.
+async fn open_failed(detail: Option<String>) -> Error {
+    if someone_else_has_makemkv().await {
+        Error::DriveBusy
+    } else {
+        Error::OpenFailed(detail)
+    }
+}
 
 /// Handle on a `makemkvcon` executable.
 #[derive(Debug, Clone)]
@@ -240,7 +314,7 @@ impl MakeMkv {
         let mut scan = builder.finish(self.min_length_secs);
         scan.log = raw_log;
         if scan.titles.is_empty() && log.has(codes::OPEN_FAILED) {
-            return Err(Error::OpenFailed);
+            return Err(open_failed(log.open_failure_detail()).await);
         }
         Ok(scan)
     }
@@ -291,7 +365,10 @@ impl MakeMkv {
         })
         .await?;
 
-        let (saved, failed) = log.rip_result()?;
+        let (saved, failed) = match log.rip_result() {
+            Err(Error::OpenFailed(detail)) => return Err(open_failed(detail).await),
+            result => result?,
+        };
         Ok(RipSummary {
             saved,
             failed,
@@ -369,6 +446,7 @@ impl MakeMkv {
                 Error::Spawn(e)
             }
         })?;
+        let _ours = Ours::new(child.id());
         let stdout = child.stdout.take().expect("stdout was requested as piped");
         let mut reader = BufReader::new(stdout);
         let mut buf = Vec::new();
@@ -444,6 +522,10 @@ async fn mkv_files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
     Ok(files)
 }
 
+/// Messages that say nothing about why a disc could not be opened: the
+/// failure itself, "MakeMKV started", and "drive opened in OS access mode".
+const OPEN_FAILURE_NOISE: [u32; 3] = [codes::OPEN_FAILED, 1005, 2010];
+
 /// Collects `MSG` lines and decides what they mean.
 #[derive(Debug, Default)]
 pub(crate) struct MessageLog {
@@ -461,6 +543,17 @@ impl MessageLog {
 
     fn last(&self, code: u32) -> Option<&Message> {
         self.messages.iter().rev().find(|m| m.code == code)
+    }
+
+    /// What MakeMKV said last before giving up on opening a disc, if it said
+    /// more than its usual start-up lines.
+    fn open_failure_detail(&self) -> Option<String> {
+        self.messages
+            .iter()
+            .rev()
+            .find(|m| !OPEN_FAILURE_NOISE.contains(&m.code))
+            .map(|m| m.text.trim().trim_end_matches('.').to_owned())
+            .filter(|t| !t.is_empty())
     }
 
     /// Fail if MakeMKV said it cannot be used at all.
@@ -497,7 +590,9 @@ impl MessageLog {
                 failed,
                 detail: self.last(codes::TITLE_SAVE_FAILED).map(|m| m.text.clone()),
             }),
-            None if self.has(codes::OPEN_FAILED) => Err(Error::OpenFailed),
+            None if self.has(codes::OPEN_FAILED) => {
+                Err(Error::OpenFailed(self.open_failure_detail()))
+            }
             None => Err(Error::RipFailed {
                 saved: 0,
                 failed: 0,
@@ -567,7 +662,32 @@ mod tests {
     #[test]
     fn open_failure() {
         let log = log(&[r#"MSG:5010,0,0,"Failed to open disc","Failed to open disc""#]);
-        assert!(matches!(log.rip_result(), Err(Error::OpenFailed)));
+        assert!(matches!(log.rip_result(), Err(Error::OpenFailed(None))));
+    }
+
+    #[test]
+    fn open_failure_says_what_makemkv_said_before_it() {
+        let log = log(&[
+            r#"MSG:1005,0,1,"MakeMKV v2.0.0 started","%1 started","MakeMKV v2.0.0""#,
+            r#"MSG:2003,0,3,"Error 'Scsi error - NOT READY' occurred while reading","x","y""#,
+            r#"MSG:2010,0,1,"Optical drive opened in OS access mode.","x","y""#,
+            r#"MSG:5010,0,0,"Failed to open disc","Failed to open disc""#,
+        ]);
+        let Err(Error::OpenFailed(Some(detail))) = log.rip_result() else {
+            panic!("expected the earlier message as the detail");
+        };
+        assert_eq!(
+            detail,
+            "Error 'Scsi error - NOT READY' occurred while reading"
+        );
+    }
+
+    #[test]
+    fn our_own_makemkv_is_not_someone_else() {
+        let ours = Ours::new(Some(u32::MAX));
+        assert!(OURS.lock().unwrap().contains(&u32::MAX));
+        drop(ours);
+        assert!(!OURS.lock().unwrap().contains(&u32::MAX));
     }
 
     #[test]
