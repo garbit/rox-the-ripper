@@ -3,10 +3,10 @@ import { Disc, type DiscMode } from "../components/Disc";
 import { FilmPicker } from "../components/FilmPicker";
 import type { IconName } from "../components/Icon";
 import { Icon } from "../components/Icon";
-import { JobRow } from "../components/JobRow";
-import { Banner, ConfirmButton, Page, Poster, ProgressBar, useAction } from "../components/ui";
+import { JobRow, jobStatus } from "../components/JobRow";
+import { Banner, Chip, ConfirmButton, Page, Poster, ProgressBar, useAction } from "../components/ui";
 import { blockerCopy } from "../lib/copy";
-import { clockTime, jobName, percent, plural, size, speed, timeLeft } from "../lib/format";
+import { clockTime, dayLabel, jobName, percent, plural, size, speed, timeLeft, timeOfDay } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
 import type { Job, MovieChoice, Progress } from "../lib/types";
 
@@ -19,6 +19,8 @@ interface Scene {
   eyebrow?: string;
   headline: string;
   detail?: ReactNode;
+  /** Figures shown as tiles, label then value. */
+  stats?: [string, string][];
   bar?: number | null;
   actions?: ReactNode;
   poster?: Job;
@@ -167,12 +169,14 @@ export function Rip() {
   })();
 
   const queue = reviewQueue(jobs);
+  const wide = useWide();
   const recent = jobs.filter((job) => job.id !== current?.id).slice(0, 8);
   const canPause = activity.kind !== "blocked" && activity.kind !== "starting";
 
   return (
     <Page
       title="Rip"
+      pane={<RecentDiscs jobs={recent} queue={queue.length} compact />}
       actions={
         canPause &&
         !status.paused && (
@@ -192,14 +196,23 @@ export function Rip() {
         )
       }
     >
-      <div className="ripgrid">
-        <div className="ripgrid__main">
+      <div className={`rip rip--${activity.kind === "working" ? "working" : "idle"}`}>
       <section className={`stage stage--${scene.disc}`} aria-live="polite">
-        <Disc mode={scene.disc} glyph={scene.glyph} fraction={scene.fraction} />
+        <Disc mode={scene.disc} glyph={scene.glyph} fraction={scene.fraction} size={wide ? 232 : 176} />
         <div className="stage__text">
           {scene.eyebrow && <div className="stage__eyebrow">{scene.eyebrow}</div>}
           <h2 className="stage__headline">{scene.headline}</h2>
           {scene.detail && <p className="stage__detail">{scene.detail}</p>}
+          {scene.stats && (
+            <dl className="stats">
+              {scene.stats.map(([label, value]) => (
+                <div className="stats__tile" key={label}>
+                  <dt>{label}</dt>
+                  <dd>{value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
           {scene.bar !== undefined && <ProgressBar fraction={scene.bar} />}
           {action.error && <p className="stage__error">{action.error}</p>}
           {scene.actions && <div className="stage__actions">{scene.actions}</div>}
@@ -222,36 +235,9 @@ export function Rip() {
         </p>
       )}
 
-      {queue.length > 0 && (
-        <button type="button" className="callout" onClick={() => go("review")}>
-          <Icon name="inbox" size={18} />
-          <span className="callout__text">
-            <strong>
-              {plural(queue.length, "rip")} {queue.length === 1 ? "needs" : "need"} a look
-            </strong>
-            <span>Ripped, but Rox couldn't name {queue.length === 1 ? "it" : "them"} with confidence.</span>
-          </span>
-          <Icon name="chevron" size={16} />
-        </button>
-      )}
 
-        </div>
-        <div className="ripgrid__side">
-      {recent.length > 0 && (
-        <section className="section">
-          <div className="section__head">
-            <h2>Recent discs</h2>
-            <button type="button" className="link" onClick={() => go("history")}>
-              All history
-            </button>
-          </div>
-          <ul className="list">
-            {recent.map((job) => (
-              <JobRow key={job.id} job={job} />
-            ))}
-          </ul>
-        </section>
-      )}
+        <div className="rip__inline">
+          <RecentDiscs jobs={recent} queue={queue.length} compact={false} />
         </div>
       </div>
     </Page>
@@ -303,13 +289,10 @@ function working(job: Job | undefined, progress: Progress | undefined, stop: Rea
       fraction: null,
       eyebrow: "Reading the disc",
       headline: name,
-      detail: (
-        <>
-          <span className="stage__facts">
-            {[preparing(progress), elapsed != null ? clockTime(elapsed) : null].filter(Boolean).join(" · ")}
-          </span>
-        </>
-      ),
+      stats: [
+        ["Now", preparing(progress)],
+        ["Time so far", elapsed != null ? clockTime(elapsed) : "0:00"],
+      ],
       bar: phase,
     };
   }
@@ -331,32 +314,24 @@ function working(job: Job | undefined, progress: Progress | undefined, stop: Rea
   const active = progress?.active_secs ?? null;
   const rate = read && active && active >= 10 ? read.done / active : null;
 
-  const facts =
+  const titleOf: [string, string][] = many ? [["Title", `${progress.title_index} of ${progress.title_count}`]] : [];
+  const stats: [string, string][] =
     fraction != null
       ? [
-          percent(fraction),
-          read ? `${size(read.done)} of ${size(read.total)}` : null,
-          rate ? speed(rate) : null,
-          timeLeft(progress?.eta_secs ?? null),
-          many ? `title ${progress.title_index} of ${progress.title_count}` : null,
+          ["Copied", percent(fraction)],
+          ...(read ? ([["Read", `${size(read.done)} of ${size(read.total)}`]] as [string, string][]) : []),
+          ["Speed", rate ? speed(rate) : "…"],
+          ["Time left", timeLeft(progress?.eta_secs ?? null)?.replace(/ left$/, "") ?? "…"],
+          ...titleOf,
         ]
-      : [
-          preparing(progress),
-          elapsed != null ? clockTime(elapsed) : null,
-          many ? `title ${progress.title_index} of ${progress.title_count}` : null,
-        ];
+      : [["Now", preparing(progress)], ["Time so far", elapsed != null ? clockTime(elapsed) : "0:00"], ...titleOf];
 
   return {
     ...base,
     fraction,
     eyebrow: "Copying",
     headline: name,
-    detail: (
-      <>
-        <span className="stage__facts">{facts.filter(Boolean).join(" · ")}</span>
-
-      </>
-    ),
+    stats,
     bar: fraction ?? phase,
     poster: job,
   };
@@ -417,4 +392,82 @@ function NameWhileRipping({ job }: { job: Job }) {
       />
     </section>
   );
+}
+
+/** True when the window is wide enough for the roomy layout. */
+function useWide(): boolean {
+  const query = "(min-width: 1181px)";
+  const [wide, setWide] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const list = window.matchMedia(query);
+    const change = () => setWide(list.matches);
+    list.addEventListener("change", change);
+    return () => list.removeEventListener("change", change);
+  }, []);
+  return wide;
+}
+
+/** Recent discs: a compact list in the side pane, full rows under the panel on narrow windows. */
+function RecentDiscs({ jobs, queue, compact }: { jobs: Job[]; queue: number; compact: boolean }) {
+  const { go } = useApp();
+  return (
+    <section className={compact ? "recent recent--compact" : "section"}>
+      {queue > 0 && (
+        <button type="button" className="callout" onClick={() => go("review")}>
+          <Icon name="inbox" size={18} />
+          <span className="callout__text">
+            <strong>
+              {plural(queue, "rip")} {queue === 1 ? "needs" : "need"} a look
+            </strong>
+            {!compact && <span>Ripped, but Rox couldn't name {queue === 1 ? "it" : "them"} with confidence.</span>}
+          </span>
+          <Icon name="chevron" size={16} />
+        </button>
+      )}
+      <div className="section__head">
+        <h2>Recent discs</h2>
+        <button type="button" className="link" onClick={() => go("history")}>
+          All history
+        </button>
+      </div>
+      {jobs.length === 0 ? (
+        <p className="muted">Discs you rip appear here.</p>
+      ) : compact ? (
+        <ul className="recent__list">
+          {jobs.map((job) => {
+            const status = jobStatus(job);
+            return (
+              <li key={job.id}>
+                <button
+                  type="button"
+                  className="recent__row"
+                  onClick={() => go(job.state === "needs_review" ? "review" : "history", job.id)}
+                >
+                  <Poster path={job.choice?.poster_path ?? null} title={jobName(job)} size="sm" />
+                  <span className="recent__name">{jobName(job)}</span>
+                  <span className="recent__meta">
+                    <Chip tone={status.tone} icon={status.icon}>
+                      {status.label}
+                    </Chip>
+                    <span className="muted">{dayOrTime(job.created_at)}</span>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <ul className="list">
+          {jobs.map((job) => (
+            <JobRow key={job.id} job={job} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function dayOrTime(unix: number): string {
+  const day = dayLabel(unix);
+  return day === "Today" ? timeOfDay(unix) : day;
 }

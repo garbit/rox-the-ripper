@@ -1900,28 +1900,136 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* ---- Rip: the disc beside the recent discs on a wide window ---- */
+/* ---- Rip ---- */
 
-.ripgrid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 24px;
-  align-items: start;
+.stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 0;
 }
 
-.ripgrid__main,
-.ripgrid__side {
-  min-width: 0;
+.stats__tile {
+  min-width: 96px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--well);
 }
 
-.ripgrid__side > .section {
-  margin-top: 0;
+.stats__tile dt {
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
-@media (min-width: 1280px) {
-  .ripgrid {
-    grid-template-columns: minmax(0, 3fr) minmax(360px, 2fr);
+.stats__tile dd {
+  margin: 2px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Recent discs: in the side pane on wide windows, under the panel otherwise. */
+.rip__inline {
+  margin-top: 22px;
+}
+
+@media (min-width: 1181px) {
+  .rip__inline {
+    display: none;
   }
+
+  .stage {
+    gap: 40px;
+    min-height: 300px;
+    padding: 36px 40px;
+  }
+
+  .stage__headline {
+    font-size: 30px;
+  }
+
+  .stage .poster--lg {
+    width: 168px;
+  }
+
+  .stage .bar {
+    max-width: 640px;
+  }
+
+  /* With nothing to do, the invitation fills more of the window. */
+  .rip--idle .stage {
+    grid-template-columns: auto auto;
+    justify-content: center;
+    min-height: min(56vh, 520px);
+  }
+}
+
+.recent {
+  display: grid;
+  gap: 12px;
+  padding-top: 18px;
+}
+
+.recent .section__head {
+  margin: 0;
+}
+
+.recent .callout {
+  margin: 0;
+}
+
+.recent__list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.recent__row {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: 10px;
+  row-gap: 3px;
+  align-items: center;
+  width: 100%;
+  padding: 6px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.recent__row:hover {
+  background: var(--hover);
+}
+
+.recent__row .poster--sm {
+  grid-row: span 2;
+  width: 34px;
+}
+
+.recent__name {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
 }
 
 /* Title choices sit in columns when there is room. */
