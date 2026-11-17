@@ -221,7 +221,11 @@ async fn choose(
             (*first, clear)
         }
     };
-    if best_score < ACCEPT_TITLE_SCORE || !clear {
+    // A less well-named series wins only by elimination: if the best-named
+    // one was not ruled out but merely undecided (its season could not be
+    // told), it may still be the right one.
+    let best_undecided = chosen != 0 && evaluations[0].doubts.contains(&TvDoubt::SeasonUnknown);
+    if best_score < ACCEPT_TITLE_SCORE || !clear || best_undecided {
         result.doubt(TvDoubt::SeriesUnclear);
     }
 
@@ -244,7 +248,8 @@ async fn evaluate(
 ) -> Result<Evaluation, MetadataError> {
     let mut evaluation = Evaluation::default();
 
-    // Season: stated by the file name or label, or the only one the series has.
+    // Season: stated by the file name or label, or the only one the series
+    // has, or, for a disc, the only one whose running times fit.
     let stated = match kind {
         Kind::File(file) => Some(file.season),
         Kind::Disc(_) => label.season,
@@ -253,9 +258,17 @@ async fn evaluate(
         Some(season) => season,
         None => {
             let details = meta.series(series_id).await?;
-            let mut regular = details.seasons.iter().filter(|s| s.number > 0);
-            match (regular.next(), regular.next()) {
-                (Some(only), None) => only.number,
+            let regular: Vec<u32> = details
+                .seasons
+                .iter()
+                .map(|s| s.number)
+                .filter(|n| *n > 0)
+                .collect();
+            match (regular.as_slice(), kind) {
+                ([only], _) => *only,
+                ([_, _, ..], Kind::Disc(disc)) => {
+                    return infer_season(meta, disc, label, series_id, &regular).await;
+                }
                 _ => {
                     evaluation.doubt(TvDoubt::SeasonUnknown);
                     return Ok(evaluation);
@@ -264,50 +277,22 @@ async fn evaluate(
         }
     };
     evaluation.season = Some(season_number);
-    // A season the series does not have is a mismatch, not a failure.
-    let season = match meta.season(series_id, season_number).await {
-        Ok(season) => season,
-        Err(MetadataError::Http(404)) => Season {
-            number: season_number,
-            episodes: Vec::new(),
-        },
-        Err(other) => return Err(other),
-    };
+    let season = fetch_season(meta, series_id, season_number).await?;
 
     match kind {
         Kind::Disc(disc) => {
             // Disc 1 starts the season; later discs carry on from what is
             // already filed. Otherwise guess that every disc holds as many
             // episodes as this one.
-            let on_this_disc: u32 = disc.titles.iter().map(episodes_in).sum();
             let start = if label.disc == Some(1) {
                 1
             } else if let Some(last) = (disc.last_filed)(series_id, season_number) {
                 last + 1
             } else {
                 evaluation.doubt(TvDoubt::StartUnknown);
-                label.disc.map_or(1, |n| (n - 1) * on_this_disc + 1)
+                label.disc.map_or(1, |n| (n - 1) * episodes_on(disc) + 1)
             };
-
-            let mut next = start;
-            let mut any_checked = false;
-            for title in disc.titles {
-                let first = next;
-                let last = next + episodes_in(title) - 1;
-                next = last + 1;
-                let checked = assign(
-                    &mut evaluation,
-                    &season,
-                    title.id,
-                    first..=last,
-                    Some(title.duration_secs),
-                    disc.frame_rate,
-                );
-                any_checked |= checked;
-            }
-            if !disc.titles.is_empty() && !any_checked {
-                evaluation.doubt(TvDoubt::RuntimesUnknown);
-            }
+            map_disc(&mut evaluation, &season, disc, start);
         }
         Kind::File(file) => {
             assign(
@@ -321,6 +306,94 @@ async fn evaluate(
         }
     }
     Ok(evaluation)
+}
+
+/// A season's listing. A season the series does not have is a mismatch, not
+/// a failure, so it comes back empty.
+async fn fetch_season(
+    meta: &impl TvMetadata,
+    series_id: u64,
+    number: u32,
+) -> Result<Season, MetadataError> {
+    match meta.season(series_id, number).await {
+        Ok(season) => Ok(season),
+        Err(MetadataError::Http(404)) => Ok(Season {
+            number,
+            episodes: Vec::new(),
+        }),
+        Err(other) => Err(other),
+    }
+}
+
+/// The disc's label names no season and the series has several. Try the disc
+/// at every place it could sit in every regular season (specials are left
+/// out), and accept a season only when exactly one placement fits every
+/// title's running time. Many series have episodes of the same length all
+/// the way through, so several placements fitting is common; that stays a
+/// question for a person.
+async fn infer_season(
+    meta: &impl TvMetadata,
+    disc: &TvEvidence<'_>,
+    label: &LabelInfo,
+    series_id: u64,
+    seasons: &[u32],
+) -> Result<Evaluation, MetadataError> {
+    let on_disc = episodes_on(disc);
+    let mut fitting: Vec<Evaluation> = Vec::new();
+    for &number in seasons {
+        let season = fetch_season(meta, series_id, number).await?;
+        let starts: Vec<u32> = if label.disc == Some(1) {
+            vec![1]
+        } else if let Some(last) = (disc.last_filed)(series_id, number) {
+            vec![last + 1]
+        } else {
+            let listed = season.episodes.len() as u32;
+            (1..=(listed + 1).saturating_sub(on_disc)).collect()
+        };
+        for start in starts {
+            let mut placed = Evaluation {
+                season: Some(number),
+                ..Evaluation::default()
+            };
+            map_disc(&mut placed, &season, disc, start);
+            if placed.doubts.is_empty() && !placed.assignments.is_empty() {
+                fitting.push(placed);
+            }
+        }
+    }
+    if fitting.len() == 1 {
+        return Ok(fitting.remove(0));
+    }
+    let mut evaluation = Evaluation::default();
+    evaluation.doubt(TvDoubt::SeasonUnknown);
+    Ok(evaluation)
+}
+
+/// Lay the disc's titles over the season from episode `start` on, checking
+/// each title's length against the listing.
+fn map_disc(evaluation: &mut Evaluation, season: &Season, disc: &TvEvidence<'_>, start: u32) {
+    let mut next = start;
+    let mut any_checked = false;
+    for title in disc.titles {
+        let first = next;
+        let last = next + episodes_in(title) - 1;
+        next = last + 1;
+        any_checked |= assign(
+            evaluation,
+            season,
+            title.id,
+            first..=last,
+            Some(title.duration_secs),
+            disc.frame_rate,
+        );
+    }
+    if !disc.titles.is_empty() && !any_checked {
+        evaluation.doubt(TvDoubt::RuntimesUnknown);
+    }
+}
+
+fn episodes_on(disc: &TvEvidence<'_>) -> u32 {
+    disc.titles.iter().map(episodes_in).sum()
 }
 
 /// Record one title as the given episodes and check its length against the
@@ -529,6 +602,74 @@ mod tests {
         let id = identify(&meta, "FIREFLY_DISC_1", &[42.3, 42.1, 42.4]).await;
         assert_eq!(id.season, Some(1));
         assert!(id.confident(), "{:?}", id.doubts);
+    }
+
+    /// Blackadder as TMDB lists it (2026-11-17): four series of six
+    /// episodes, the first distinctly longer, plus specials of all lengths.
+    fn blackadder() -> FakeTv {
+        FakeTv::default()
+            .series(7246, "Blackadder", 1983)
+            .season(
+                7246,
+                0,
+                &[Some(32), Some(43), Some(33), Some(29), Some(16), None],
+            )
+            .season(7246, 1, &[34, 34, 33, 34, 30, 31].map(Some))
+            .season(7246, 2, &[30, 27, 30, 30, 29, 29].map(Some))
+            .season(7246, 3, &[29, 29, 30, 27, 30, 30].map(Some))
+            .season(7246, 4, &[29, 29, 29, 29, 28, 30].map(Some))
+            .series(321969, "Blackadder the Third", 1987)
+            .season(321969, 1, &[29, 29, 30, 27, 30, 30].map(Some))
+    }
+
+    #[tokio::test]
+    async fn the_season_is_found_from_running_times_when_the_label_has_none() {
+        // The real BLACKADDER disc: Series 1, at PAL speed.
+        let id = identify(
+            &blackadder(),
+            "BLACKADDER",
+            &[33.47, 33.48, 32.58, 33.78, 30.1, 31.02],
+        )
+        .await;
+        assert_eq!(id.series().unwrap().id, 7246);
+        assert_eq!(id.season, Some(1));
+        assert_eq!(
+            numbers(&id),
+            [
+                (1, None),
+                (2, None),
+                (3, None),
+                (4, None),
+                (5, None),
+                (6, None)
+            ]
+        );
+        assert!(id.confident(), "{:?}", id.doubts);
+    }
+
+    #[tokio::test]
+    async fn running_times_that_fit_several_seasons_stay_a_question() {
+        // Series 2, 3 and 4 all run about 29 minutes an episode, and TMDB
+        // also lists "Blackadder the Third" on its own. With or without a
+        // disc number, nothing may be filed without a person.
+        for label in ["BLACKADDER", "BLACKADDER_D1"] {
+            let id = identify(&blackadder(), label, &[28.0, 28.1, 27.9, 28.2, 27.5, 28.6]).await;
+            assert!(!id.confident(), "{label}: {:?}", id.doubts);
+            assert!(
+                id.doubts.contains(&TvDoubt::SeriesUnclear),
+                "{label}: {:?}",
+                id.doubts
+            );
+        }
+
+        // Without the namesake, the season simply stays unknown.
+        let meta = FakeTv::default()
+            .series(7246, "Blackadder", 1983)
+            .season(7246, 2, &[30, 27, 30, 30, 29, 29].map(Some))
+            .season(7246, 3, &[29, 29, 30, 27, 30, 30].map(Some));
+        let id = identify(&meta, "BLACKADDER", &[28.0, 28.1, 27.9, 28.2, 27.5, 28.6]).await;
+        assert_eq!(id.season, None);
+        assert_eq!(id.doubts, [TvDoubt::SeasonUnknown]);
     }
 
     #[tokio::test]
