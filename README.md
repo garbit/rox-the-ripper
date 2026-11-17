@@ -123,6 +123,29 @@ When a disc goes to review, Rox keeps MakeMKV's description of it. Once you
 know what it is, the Review screen offers to add it to TheDiscDB, which needs
 a free account there.
 
+### Jellyfin and notifications
+
+Settings → **Telling other apps** has two optional addresses, also usable by
+`rox-cli` through the settings file:
+
+- **Jellyfin server** (`jellyfin_url`, `jellyfin_api_key`): after filing, Rox
+  asks the server to scan its libraries, so a disc shows up within a minute
+  or so. Make the key in Jellyfin under Dashboard → API Keys. The whole
+  library is scanned rather than the new folders, because the server often
+  sees them under other names (a share that is `/Volumes/Media` here may be
+  `/media` there); Jellyfin's scan only reads what changed.
+- **Webhook** (`webhook_url`): every notification (a disc filed, needing
+  review, failed or waiting for its library) is also sent as JSON:
+
+  ```json
+  {"app": "Rox the Ripper", "kind": "done", "title": "Filed: Heat (1995)",
+   "body": "Saved in Movies.", "job_id": "1794917861-heat",
+   "content": "Filed: Heat (1995): Saved in Movies.", "text": "…the same…"}
+  ```
+
+  `content` and `text` carry the message in the fields Discord and Slack read,
+  so their webhook addresses work as they are.
+
 ## Desktop app
 
 ### Build it and open it (macOS)

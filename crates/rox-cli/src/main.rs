@@ -27,6 +27,7 @@ use rox_core::organise::{
     Applied, ApplyReport, Libraries, OrganisePlan, Proposal, ProposalStatus, apply_plan,
     plan_folder, undo_last,
 };
+use rox_core::outbound::Jellyfin;
 use rox_core::platform;
 use rox_core::settings::Settings;
 use rox_core::source::{scan_folder, title_facts};
@@ -284,6 +285,9 @@ async fn main() -> Result<()> {
             } else {
                 print_report(&report);
             }
+            if matches!(report.outcome, Outcome::Filed { .. }) {
+                refresh_jellyfin(&settings).await;
+            }
         }
         Cmd::Run { disc, watch: true } => {
             let ripper = Ripper::new(&settings, cli.verbose)?;
@@ -341,6 +345,9 @@ async fn main() -> Result<()> {
                     print_json(&report)?;
                 } else {
                     print_applied(&report);
+                }
+                if report.journal.is_some() {
+                    refresh_jellyfin(&settings).await;
                 }
             }
         }
@@ -412,6 +419,9 @@ async fn main() -> Result<()> {
                 apply_plan(&plan, libraries, &journals, &mut |_, _, _| {})
             })
             .await??;
+            if report.journal.is_some() {
+                refresh_jellyfin(&settings).await;
+            }
             if cli.json {
                 print_json(&report)?;
             } else {
@@ -643,6 +653,9 @@ async fn watch(
                 } else {
                     print_report(&report);
                 }
+                if matches!(report.outcome, Outcome::Filed { .. }) {
+                    refresh_jellyfin(ripper.settings).await;
+                }
             }
             Err(_) if cancel.is_cancelled() => break,
             Err(error) => eprintln!("This disc could not be processed: {error:#}"),
@@ -651,6 +664,21 @@ async fn watch(
     }
     eprintln!("\nStopped. {done} disc(s) processed.");
     Ok(())
+}
+
+/// Ask the Jellyfin server in the settings, if there is one, to look for
+/// new files. Says what happened on stderr, so `--json` output stays clean.
+async fn refresh_jellyfin(settings: &Settings) {
+    let Some(server) = Jellyfin::from_settings(
+        settings.jellyfin_url.as_deref(),
+        settings.jellyfin_api_key.as_deref(),
+    ) else {
+        return;
+    };
+    match server.refresh_libraries().await {
+        Ok(()) => eprintln!("Asked Jellyfin to look for the new files."),
+        Err(error) => eprintln!("Could not ask Jellyfin to look for the new files: {error}"),
+    }
 }
 
 fn print_report(report: &DiscReport) {

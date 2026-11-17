@@ -34,6 +34,7 @@ use crate::library::{
     MoveError, MoveOutcome, MovieName, check_library_root, mark_library_root, move_into_library,
 };
 use crate::makemkv::{self, Drive, DriveState, MakeMkv, ProgressEvent, codes, config_file};
+use crate::outbound::{self, Jellyfin};
 use crate::platform::{self, EjectError};
 use crate::settings::{Settings, SettingsError};
 
@@ -635,6 +636,39 @@ impl Engine {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Tell every user interface, and the webhook if one is set.
+    fn notify(&self, notice: Notice) {
+        let url = self
+            .settings()
+            .webhook_url
+            .filter(|url| !url.trim().is_empty());
+        if let (Some(url), Ok(runtime)) = (url, tokio::runtime::Handle::try_current()) {
+            let notice = notice.clone();
+            runtime.spawn(async move {
+                if let Err(error) = outbound::send_webhook(&url, &notice).await {
+                    eprintln!("rox: webhook: {error}");
+                }
+            });
+        }
+        self.emit(Event::Notice(notice));
+    }
+
+    /// Ask the Jellyfin server, if one is set, to look for the new files.
+    fn refresh_jellyfin(&self) {
+        let settings = self.settings();
+        let server = Jellyfin::from_settings(
+            settings.jellyfin_url.as_deref(),
+            settings.jellyfin_api_key.as_deref(),
+        );
+        if let (Some(server), Ok(runtime)) = (server, tokio::runtime::Handle::try_current()) {
+            runtime.spawn(async move {
+                if let Err(error) = server.refresh_libraries().await {
+                    eprintln!("rox: Jellyfin: {error}");
+                }
+            });
+        }
+    }
+
     fn emit(&self, event: Event) {
         // No receivers is normal: the window may not have connected yet.
         let _ = self.inner.events.send(event);
@@ -953,7 +987,7 @@ impl Engine {
             }
         });
         if let Some(notice) = notice {
-            self.emit(Event::Notice(notice));
+            self.notify(notice);
         }
     }
 
@@ -1249,12 +1283,12 @@ impl Engine {
         if state == JobState::Moving {
             self.inner.filing.notify_one();
         } else if let Some(job) = self.job(id) {
-            self.emit(Event::Notice(Notice {
+            self.notify(Notice {
                 kind: NoticeKind::NeedsReview,
                 title: format!("Needs review: {}", job.display_name()),
                 body: "It is ripped and waiting for you to say what it is.".to_owned(),
                 job_id: Some(id.to_owned()),
-            }));
+            });
         }
 
         // The disc is done with, as after any rip.
@@ -1277,11 +1311,17 @@ impl Engine {
         let shutdown = &self.inner.shutdown;
         loop {
             self.promote_waiting().await;
+            let mut filed = false;
             while let Some(id) = self.next_to_file() {
                 if shutdown.is_cancelled() {
                     return;
                 }
                 self.file_job(&id).await;
+                filed |= self.job(&id).is_some_and(|job| job.state == JobState::Done);
+            }
+            // Once per batch, so a run of discs does not start a scan each.
+            if filed {
+                self.refresh_jellyfin();
             }
             tokio::select! {
                 () = shutdown.cancelled() => return,
@@ -1466,7 +1506,7 @@ impl Engine {
             };
             // Anything but success ends the job's turn in the queue.
             if let Some(notice) = notice {
-                self.emit(Event::Notice(notice));
+                self.notify(notice);
             }
             return;
         }
@@ -1491,12 +1531,12 @@ impl Engine {
                 job.note = None;
             }
         });
-        self.emit(Event::Notice(Notice {
+        self.notify(Notice {
             kind: NoticeKind::Done,
             title: format!("Filed: {name}"),
             body: format!("Saved in {folder}."),
             job_id: Some(id.to_owned()),
-        }));
+        });
     }
 }
 

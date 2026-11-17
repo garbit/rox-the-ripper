@@ -11,6 +11,7 @@ pub mod library;
 pub mod makemkv;
 pub mod media;
 pub mod organise;
+pub mod outbound;
 pub mod platform;
 pub mod settings;
 pub mod source;

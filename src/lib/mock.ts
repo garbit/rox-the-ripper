@@ -599,6 +599,18 @@ export function mockBackend(): Backend {
         ? new Promise((_, reject) => setTimeout(() => reject("TMDB rejected the API key"), 500))
         : later(undefined, 500);
     },
+    testJellyfin(url, apiKey) {
+      return !/^https?:\/\//.test(url.trim())
+        ? Promise.reject("the address must start with http:// or https://")
+        : apiKey.includes("bad")
+          ? new Promise((_, reject) => setTimeout(() => reject("the server refused the API key"), 500))
+          : later("Living Room", 500);
+    },
+    testWebhook(url) {
+      return /^https?:\/\//.test(url.trim())
+        ? later(undefined, 400)
+        : Promise.reject("the address must start with http:// or https://");
+    },
     useMoviesFolder(path) {
       moviesReady = true;
       settings = { ...settings, movies_dir: path };

@@ -2233,3 +2233,29 @@
     align-items: start;
   }
 }
+
+/* Settings: an address (and key) with a test button. */
+.connect {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+}
+
+.connect__test {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.test {
+  font-size: 12px;
+}
+
+.test--ok {
+  color: var(--ok);
+}
+
+.test--err {
+  color: var(--err);
+}

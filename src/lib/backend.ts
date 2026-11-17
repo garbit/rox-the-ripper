@@ -43,6 +43,10 @@ export interface Backend {
   preflight(): Promise<Preflight>;
   /** Rejects with a readable message if TMDB refuses the key. */
   testTmdb(credential: string): Promise<void>;
+  /** Check a Jellyfin address and API key; resolves to the server's name. */
+  testJellyfin(url: string, apiKey: string): Promise<string>;
+  /** Send a sample notification to a webhook address. */
+  testWebhook(url: string): Promise<void>;
   /** Mark a folder as the films library, creating it first if asked. */
   useMoviesFolder(path: string, create: boolean): Promise<Settings>;
   /** macOS: stop the system opening a player when a DVD goes in. */
@@ -123,6 +127,8 @@ async function tauriBackend(): Promise<Backend> {
     saveSettings: (settings) => invoke("save_settings", { settings }),
     preflight: () => invoke("preflight"),
     testTmdb: (credential) => invoke("test_tmdb", { credential }),
+    testJellyfin: (url, apiKey) => invoke("test_jellyfin", { url, apiKey }),
+    testWebhook: (url) => invoke("test_webhook", { url }),
     useMoviesFolder: (path, create) => invoke("use_movies_folder", { path, create }),
     disableAutoplay: () => invoke("disable_autoplay"),
     installMakemkv(onStep) {

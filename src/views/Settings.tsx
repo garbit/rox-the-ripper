@@ -240,6 +240,11 @@ export function Settings() {
         </Row>
       </Group>
 
+      <Group title="Telling other apps">
+        <Jellyfin />
+        <Webhook />
+      </Group>
+
       <Group title="MakeMKV">
         <Row
           label="Program"
@@ -265,5 +270,136 @@ export function Settings() {
         </Row>
       </Group>
     </Page>
+  );
+}
+
+/** What a test of a connection found. */
+type Tested = { ok: true; message: string } | { ok: false; message: string } | null;
+
+function TestResult({ tested }: { tested: Tested }) {
+  if (!tested) return null;
+  return <span className={tested.ok ? "test test--ok" : "test test--err"}>{tested.message}</span>;
+}
+
+/** Text that is saved when you leave the box, so half-typed values are never stored. */
+function useDraft(saved: string | null): [string, (value: string) => void, string | null] {
+  const [draft, setDraft] = useState(saved ?? "");
+  useEffect(() => setDraft(saved ?? ""), [saved]);
+  const value = draft.trim();
+  return [draft, setDraft, value === "" ? null : value];
+}
+
+function Jellyfin() {
+  const { state, backend, saveSettings } = useApp();
+  const { settings } = state;
+  const [url, setUrl, urlValue] = useDraft(settings.jellyfin_url);
+  const [key, setKey, keyValue] = useDraft(settings.jellyfin_api_key);
+  const [tested, setTested] = useState<Tested>(null);
+  const testing = useAction();
+
+  const commit = () => {
+    setTested(null);
+    if (urlValue !== settings.jellyfin_url || keyValue !== settings.jellyfin_api_key) {
+      void saveSettings({ jellyfin_url: urlValue, jellyfin_api_key: keyValue });
+    }
+  };
+  const test = () =>
+    void testing.run(async () => {
+      setTested(null);
+      try {
+        const name = await backend.testJellyfin(urlValue ?? "", keyValue ?? "");
+        setTested({ ok: true, message: name ? `Connected to ${name}.` : "Connected." });
+      } catch (e) {
+        setTested({ ok: false, message: `Couldn't connect: ${String(e)}.` });
+      }
+    });
+
+  return (
+    <Row
+      label="Jellyfin server"
+      help="Rox asks Jellyfin to look for new files as soon as a disc is filed, so it shows up without waiting for the next scan. Make an API key in Jellyfin under Dashboard → API Keys."
+      stacked
+    >
+      <div className="connect">
+        <input
+          className="input"
+          value={url}
+          placeholder="http://192.168.1.10:8096"
+          onChange={(e) => setUrl(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+          aria-label="Jellyfin server address"
+          spellCheck={false}
+        />
+        <input
+          className="input"
+          type="password"
+          value={key}
+          placeholder="API key"
+          onChange={(e) => setKey(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+          aria-label="Jellyfin API key"
+          spellCheck={false}
+          autoComplete="off"
+        />
+        <div className="connect__test">
+          <button type="button" className="btn btn--sm" disabled={!urlValue || !keyValue || testing.busy} onClick={test}>
+            {testing.busy ? "Testing…" : "Test"}
+          </button>
+          <TestResult tested={tested} />
+        </div>
+      </div>
+    </Row>
+  );
+}
+
+function Webhook() {
+  const { state, backend, saveSettings } = useApp();
+  const { settings } = state;
+  const [url, setUrl, urlValue] = useDraft(settings.webhook_url);
+  const [tested, setTested] = useState<Tested>(null);
+  const testing = useAction();
+
+  const commit = () => {
+    setTested(null);
+    if (urlValue !== settings.webhook_url) void saveSettings({ webhook_url: urlValue });
+  };
+  const test = () =>
+    void testing.run(async () => {
+      setTested(null);
+      try {
+        await backend.testWebhook(urlValue ?? "");
+        setTested({ ok: true, message: "Sent a test message." });
+      } catch (e) {
+        setTested({ ok: false, message: `Couldn't send it: ${String(e)}.` });
+      }
+    });
+
+  return (
+    <Row
+      label="Webhook"
+      help="Each notification (a disc filed, needing a look, or failing) is also sent here as JSON. Works with Home Assistant, n8n, and Discord or Slack webhook addresses."
+      stacked
+    >
+      <div className="connect">
+        <input
+          className="input"
+          value={url}
+          placeholder="https://"
+          onChange={(e) => setUrl(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+          aria-label="Webhook address"
+          spellCheck={false}
+        />
+        <div className="connect__test">
+          <button type="button" className="btn btn--sm" disabled={!urlValue || testing.busy} onClick={test}>
+            {testing.busy ? "Sending…" : "Send a test"}
+          </button>
+          <TestResult tested={tested} />
+        </div>
+      </div>
+    </Row>
   );
 }

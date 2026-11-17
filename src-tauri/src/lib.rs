@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use rox_core::identify::{Metadata, MetadataError, MovieSummary};
 use rox_core::jobs::{
-    AppPaths, Engine, Event, Host, MovieChoice, Options, Preflight, Snapshot, SystemHost,
-    ignore_dvd_autoplay, preflight,
+    AppPaths, Engine, Event, Host, MovieChoice, Notice, NoticeKind, Options, Preflight, Snapshot,
+    SystemHost, ignore_dvd_autoplay, preflight,
 };
 use rox_core::legal;
 use rox_core::library::MovieName;
@@ -24,6 +24,7 @@ use rox_core::media::probe;
 use rox_core::organise::{
     ApplyReport, Libraries, OrganisePlan, Proposal, apply_plan, plan_folder, undo_last,
 };
+use rox_core::outbound::{Jellyfin, send_webhook};
 use rox_core::platform::EjectError;
 use rox_core::settings::Settings;
 use rox_core::source::scan_folder;
@@ -284,6 +285,25 @@ async fn test_tmdb(app: State<'_, App>, credential: String) -> CommandResult<()>
         .await
         .map(|_| ())
         .map_err(text)
+}
+
+/// Check a Jellyfin address and API key. Returns the server's name.
+#[tauri::command]
+async fn test_jellyfin(url: String, api_key: String) -> CommandResult<String> {
+    let server = Jellyfin::new(&url, &api_key).map_err(text)?;
+    server.check().await.map_err(text)
+}
+
+/// Send a sample notification to a webhook address.
+#[tauri::command]
+async fn test_webhook(url: String) -> CommandResult<()> {
+    let notice = Notice {
+        kind: NoticeKind::Done,
+        title: "Rox the Ripper test".to_owned(),
+        body: "Your webhook works. You'll hear from Rox when a disc is done.".to_owned(),
+        job_id: None,
+    };
+    send_webhook(&url, &notice).await.map_err(text)
 }
 
 #[tauri::command]
@@ -571,7 +591,7 @@ async fn organise_apply(app: State<'_, App>) -> CommandResult<ApplyReport> {
         .ok_or("Read the folder again first: the preview is out of date.")?;
     let settings = app.engine.settings();
     let journals = journal_dir(app.engine.paths());
-    tauri::async_runtime::spawn_blocking(move || {
+    let report = tauri::async_runtime::spawn_blocking(move || {
         apply_plan(
             &plan,
             Libraries {
@@ -584,7 +604,22 @@ async fn organise_apply(app: State<'_, App>) -> CommandResult<ApplyReport> {
     })
     .await
     .map_err(text)?
-    .map_err(text)
+    .map_err(text)?;
+    // A journal is only written when something moved.
+    if report.journal.is_some() {
+        let settings = app.engine.settings();
+        if let Some(server) = Jellyfin::from_settings(
+            settings.jellyfin_url.as_deref(),
+            settings.jellyfin_api_key.as_deref(),
+        ) {
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = server.refresh_libraries().await {
+                    eprintln!("rox: Jellyfin: {error}");
+                }
+            });
+        }
+    }
+    Ok(report)
 }
 
 /// What undoing the last organise did.
@@ -723,6 +758,8 @@ pub fn run() {
             save_settings,
             run_preflight,
             test_tmdb,
+            test_jellyfin,
+            test_webhook,
             use_movies_folder,
             disable_autoplay,
             set_paused,
