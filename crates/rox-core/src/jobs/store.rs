@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::model::Job;
+use crate::fsutil::{Access, write_atomic};
 
 const VERSION: u32 = 1;
 
@@ -60,17 +61,13 @@ pub fn load(path: &Path) -> Result<Vec<Job>, StoreError> {
 /// Save the job list, replacing the file in one step.
 pub fn save(path: &Path, jobs: &[Job]) -> Result<(), StoreError> {
     let write = || -> io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let temp = path.with_extension("json.tmp");
         let file = JobsFile {
             version: VERSION,
             jobs: jobs.to_vec(),
         };
         let json = serde_json::to_string_pretty(&file).map_err(io::Error::other)?;
-        fs::write(&temp, json)?;
-        fs::rename(&temp, path)
+        // A torn job list would forget every rip waiting in staging.
+        write_atomic(path, json.as_bytes(), Access::Normal)
     };
     write().map_err(|source| StoreError::Write {
         path: path.to_owned(),

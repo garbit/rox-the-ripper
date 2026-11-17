@@ -492,15 +492,8 @@ pub fn load_cache(path: &Path) -> DetailsCache {
 }
 
 pub fn save_cache(path: &Path, cache: &DetailsCache) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temp = path.with_extension("json.tmp");
-    fs::write(
-        &temp,
-        serde_json::to_string(cache).map_err(std::io::Error::other)?,
-    )?;
-    fs::rename(temp, path)
+    let json = serde_json::to_string(cache).map_err(std::io::Error::other)?;
+    crate::fsutil::write_atomic(path, json.as_bytes(), crate::fsutil::Access::Normal)
 }
 
 /// Keys in the catalogue that the cache has no details for.

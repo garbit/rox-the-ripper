@@ -90,19 +90,29 @@ pub trait DiscReader: Send + Sync {
 
     /// TheDiscDB's fingerprint of the disc in `drive`, read from the mounted
     /// disc's files. `None` when the disc is not mounted.
-    fn fingerprint(&self, drive: &Drive) -> impl Future<Output = Option<String>> + Send {
-        let device = drive.device.clone();
-        async move {
-            let root = platform::disc_mount_point(device.as_deref()?).await?;
-            tokio::task::spawn_blocking(move || discdb::content_hash(&root).ok().flatten())
-                .await
-                .ok()
-                .flatten()
-        }
+    fn fingerprint(&self, _drive: &Drive) -> impl Future<Output = Option<String>> + Send {
+        async { None }
     }
 }
 
+/// TheDiscDB's fingerprint of the disc mounted from `device`, read from its
+/// files. `None` when it is not mounted.
+pub async fn disc_fingerprint(device: Option<&str>) -> Option<String> {
+    let root = platform::disc_mount_point(device?).await?;
+    tokio::task::spawn_blocking(move || discdb::content_hash(&root).ok().flatten())
+        .await
+        .ok()
+        .flatten()
+}
+
 impl DiscReader for MakeMkv {
+    async fn fingerprint(&self, drive: &Drive) -> Option<String> {
+        if !self.reads_disc_files() {
+            return None;
+        }
+        disc_fingerprint(drive.device.as_deref()).await
+    }
+
     async fn scan(
         &self,
         drive: u32,

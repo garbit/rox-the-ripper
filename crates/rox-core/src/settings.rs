@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::fsutil::{Access, write_atomic};
 use crate::makemkv::{DEFAULT_MIN_LENGTH_SECS, TrackPolicy};
 
 const APP_DIR: &str = "rox-the-ripper";
@@ -146,32 +147,15 @@ impl Settings {
     /// it half-written.
     pub fn save(&self, path: &Path) -> Result<(), SettingsError> {
         let write = || -> io::Result<()> {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let temp = path.with_extension("json.tmp");
             let json = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
-            fs::write(&temp, json)?;
-            restrict_to_owner(&temp)?;
-            fs::rename(&temp, path)
+            // It holds API keys: private from the moment it is created.
+            write_atomic(path, json.as_bytes(), Access::Private)
         };
         write().map_err(|source| SettingsError::Write {
             path: path.to_owned(),
             source,
         })
     }
-}
-
-/// The settings file holds an API key; keep other users out of it.
-#[cfg(unix)]
-fn restrict_to_owner(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-}
-
-#[cfg(not(unix))]
-fn restrict_to_owner(_path: &Path) -> io::Result<()> {
-    Ok(())
 }
 
 /// The user's language as an IETF tag such as `en-GB`.

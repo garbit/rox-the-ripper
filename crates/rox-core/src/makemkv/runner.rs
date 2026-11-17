@@ -139,6 +139,9 @@ pub struct MakeMkv {
     min_length_secs: u32,
     /// MakeMKV's own settings file, through which track selection is set.
     settings_file: Option<PathBuf>,
+    /// Whether the mounted disc's own files may be read (for its
+    /// fingerprint). Off in tests, whose drives are not real.
+    read_disc_files: bool,
 }
 
 impl MakeMkv {
@@ -147,7 +150,19 @@ impl MakeMkv {
             exe: exe.into(),
             min_length_secs: DEFAULT_MIN_LENGTH_SECS,
             settings_file: config_file::default_path(),
+            read_disc_files: true,
         }
+    }
+
+    /// Allow or forbid reading the mounted disc's own files.
+    #[must_use]
+    pub fn with_disc_files(mut self, read: bool) -> Self {
+        self.read_disc_files = read;
+        self
+    }
+
+    pub fn reads_disc_files(&self) -> bool {
+        self.read_disc_files
     }
 
     /// Use a different MakeMKV settings file (for tests).

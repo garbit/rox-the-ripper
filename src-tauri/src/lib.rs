@@ -353,6 +353,11 @@ fn use_movies_folder(app: State<'_, App>, path: PathBuf, create: bool) -> Comman
 }
 
 #[tauri::command]
+fn use_shows_folder(app: State<'_, App>, path: PathBuf, create: bool) -> CommandResult<Settings> {
+    app.engine.use_shows_folder(&path, create).map_err(text)
+}
+
+#[tauri::command]
 async fn disable_autoplay() -> CommandResult<()> {
     tauri::async_runtime::spawn_blocking(ignore_dvd_autoplay)
         .await
@@ -925,6 +930,7 @@ pub fn run() {
             test_jellyfin,
             test_webhook,
             use_movies_folder,
+            use_shows_folder,
             disable_autoplay,
             set_paused,
             cancel_rip,

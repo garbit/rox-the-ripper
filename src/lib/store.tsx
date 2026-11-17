@@ -80,6 +80,7 @@ interface App {
   saveSettings(patch: Partial<Settings>): Promise<void>;
   /** Make `path` the films folder, creating it first if asked. */
   useMoviesFolder(path: string, create: boolean): Promise<void>;
+  useShowsFolder(path: string, create: boolean): Promise<void>;
   refreshPreflight(): Promise<void>;
 }
 
@@ -205,6 +206,15 @@ function Ready({
     [backend, refreshPreflight],
   );
 
+  const useShowsFolder = useCallback(
+    async (path: string, create: boolean) => {
+      const saved = await backend.useShowsFolder(path, create);
+      dispatch({ type: "settings", settings: saved });
+      await refreshPreflight();
+    },
+    [backend, refreshPreflight],
+  );
+
   // Coming back from installing MakeMKV or plugging a drive in: look again.
   useEffect(() => {
     const onFocus = () => {
@@ -224,9 +234,10 @@ function Ready({
       go,
       saveSettings,
       useMoviesFolder,
+      useShowsFolder,
       refreshPreflight,
     }),
-    [state, backend, view, focusJob, go, saveSettings, useMoviesFolder, refreshPreflight],
+    [state, backend, view, focusJob, go, saveSettings, useMoviesFolder, useShowsFolder, refreshPreflight],
   );
   return <AppContext.Provider value={app}>{children}</AppContext.Provider>;
 }

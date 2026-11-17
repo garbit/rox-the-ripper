@@ -74,14 +74,10 @@ impl Journal {
 
     /// Write the journal into `dir`, replacing its previous version in one step.
     pub fn save(&self, dir: &Path) -> io::Result<PathBuf> {
-        fs::create_dir_all(dir)?;
         let path = self.file_in(dir);
-        let temp = path.with_extension("json.tmp");
-        fs::write(
-            &temp,
-            serde_json::to_string_pretty(self).map_err(io::Error::other)?,
-        )?;
-        fs::rename(&temp, &path)?;
+        let json = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
+        // A lost journal is a lost undo.
+        crate::fsutil::write_atomic(&path, json.as_bytes(), crate::fsutil::Access::Normal)?;
         Ok(path)
     }
 

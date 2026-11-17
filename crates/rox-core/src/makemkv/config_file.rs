@@ -40,16 +40,12 @@ pub fn set(path: &Path, key: &str, value: Option<&str>) -> io::Result<()> {
         lines.push(format!("{key} = \"{}\"", escape(value)));
     }
 
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temp = path.with_extension("conf.rox-tmp");
     let mut text = lines.join("\n");
     if !text.is_empty() {
         text.push('\n');
     }
-    fs::write(&temp, text)?;
-    fs::rename(&temp, path)
+    // MakeMKV's file holds its registration key: keep its permissions.
+    crate::fsutil::write_atomic(path, text.as_bytes(), crate::fsutil::Access::LikeExisting)
 }
 
 fn read(path: &Path) -> io::Result<Vec<String>> {
@@ -120,12 +116,16 @@ impl SelectionOverride {
         if let Some(held) = originals.iter_mut().find(|o| o.path == path) {
             held.holders += 1;
         } else {
-            originals.push(Original {
+            let original = Original {
                 path: path.to_owned(),
                 previous: get(path, SELECTION_KEY)?,
                 file_existed: path.exists(),
                 holders: 1,
-            });
+            };
+            // Written down before the change, so a crash mid-rip can be
+            // undone when the app next starts (see `recover`).
+            save_original(&original)?;
+            originals.push(original);
         }
         if let Err(error) = set(path, SELECTION_KEY, Some(rule)) {
             release(&mut originals, path);
@@ -148,13 +148,63 @@ fn release(originals: &mut Vec<Original>, path: &Path) {
         return;
     }
     let held = originals.remove(at);
-    // Nothing useful can be done with a failure here; the next rip sets the
-    // rule again anyway.
-    if held.file_existed {
-        let _ = set(&held.path, SELECTION_KEY, held.previous.as_deref());
+    restore(&held);
+}
+
+/// Put the file back as it was. Nothing useful can be done with a failure
+/// here; the record of the original stays, and is tried again next start.
+fn restore(held: &Original) {
+    let restored = if held.file_existed {
+        set(&held.path, SELECTION_KEY, held.previous.as_deref())
     } else {
-        let _ = fs::remove_file(&held.path);
+        fs::remove_file(&held.path).or_else(|e| match e.kind() {
+            io::ErrorKind::NotFound => Ok(()),
+            _ => Err(e),
+        })
+    };
+    if restored.is_ok() {
+        let _ = fs::remove_file(original_record(&held.path));
     }
+}
+
+/// Where the user's own rule is written down while an override is in place.
+fn original_record(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".rox-original");
+    path.with_file_name(name)
+}
+
+fn save_original(original: &Original) -> io::Result<()> {
+    let record = serde_json::json!({
+        "file_existed": original.file_existed,
+        "previous": original.previous,
+    });
+    crate::fsutil::write_atomic(
+        &original_record(&original.path),
+        record.to_string().as_bytes(),
+        crate::fsutil::Access::Private,
+    )
+}
+
+/// Undo an override left in place when the app was stopped mid-rip (a crash,
+/// or being force-quit): the user's own rule is put back. Call at start-up,
+/// before any rip.
+pub fn recover(path: &Path) {
+    if originals().iter().any(|o| o.path == path) {
+        return;
+    }
+    let Ok(text) = fs::read_to_string(original_record(path)) else {
+        return;
+    };
+    let Ok(record) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    restore(&Original {
+        path: path.to_owned(),
+        previous: record["previous"].as_str().map(str::to_owned),
+        file_existed: record["file_existed"].as_bool().unwrap_or(true),
+        holders: 0,
+    });
 }
 
 impl Drop for SelectionOverride {
@@ -283,6 +333,30 @@ mod tests {
             Some("-sel:all,+sel:video")
         );
         drop(second);
+        assert_eq!(
+            get(&path, SELECTION_KEY).unwrap().as_deref(),
+            Some("+sel:all")
+        );
+    }
+
+    #[test]
+    fn a_rule_left_by_a_crash_is_undone_at_the_next_start() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("settings.conf");
+        fs::write(&path, "app_DefaultSelectionString = \"+sel:all\"\n").unwrap();
+        let guard = SelectionOverride::apply(&path, RULE).unwrap();
+        // The app dies mid-rip: the override is never dropped.
+        std::mem::forget(guard);
+        originals().retain(|o| o.path != path);
+
+        recover(&path);
+        assert_eq!(
+            get(&path, SELECTION_KEY).unwrap().as_deref(),
+            Some("+sel:all")
+        );
+        assert!(!original_record(&path).exists());
+        // Nothing to do the second time.
+        recover(&path);
         assert_eq!(
             get(&path, SELECTION_KEY).unwrap().as_deref(),
             Some("+sel:all")

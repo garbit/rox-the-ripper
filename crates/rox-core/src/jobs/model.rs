@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::from_discdb::DiscDbFinding;
-use crate::identify::{MovieCandidate, TvIdentification};
+use crate::identify::{MovieCandidate, MovieSummary, SeriesSummary, TvIdentification};
 use crate::makemkv::DriveState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +87,25 @@ pub struct MovieChoice {
     pub poster_path: Option<String>,
 }
 
+impl From<&MovieSummary> for MovieChoice {
+    fn from(movie: &MovieSummary) -> Self {
+        Self {
+            tmdb_id: movie.id,
+            title: movie.title.clone(),
+            year: movie.year,
+            poster_path: movie.poster_path.clone(),
+        }
+    }
+}
+
+/// How a job matched to a season is described: `Friends (1994), season 2`.
+pub fn season_note(series: &SeriesSummary, season: u32) -> String {
+    match series.year {
+        Some(year) => format!("{} ({year}), season {season}", series.name),
+        None => format!("{}, season {season}", series.name),
+    }
+}
+
 /// A title chosen for ripping. `file` is set once it is on disk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RippedTitle {
@@ -153,6 +172,10 @@ pub struct Job {
     /// so the rip can be looked up later.
     #[serde(default)]
     pub disc_hash: Option<String>,
+    /// The library folder the titles' targets were worked out under, so
+    /// they follow if that folder is changed before they are filed.
+    #[serde(default)]
+    pub library_root: Option<PathBuf>,
 }
 
 impl Job {
@@ -181,6 +204,7 @@ impl Job {
             device: None,
             tv: None,
             disc_hash: None,
+            library_root: None,
         }
     }
 

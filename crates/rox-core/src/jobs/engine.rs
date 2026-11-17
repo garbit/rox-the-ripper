@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use super::from_discdb;
 use super::model::{
     Activity, Blocker, DriveInfo, DriveStatus, Event, Job, JobKind, JobState, MovieChoice, Notice,
-    NoticeKind, Progress, ReviewReason, RippedTitle, Snapshot, Stage, Status,
+    NoticeKind, Progress, ReviewReason, RippedTitle, Snapshot, Stage, Status, season_note,
 };
 use super::pipeline::{
     self, FileProbe, FilingPlan, Library, Pipeline, PipelineError, PipelineEvent, SCAN_LOG_FILE,
@@ -135,6 +135,10 @@ pub struct Options {
     /// rip to choose audio and subtitle tracks. `None` leaves it alone, and
     /// every track is then kept.
     pub makemkv_settings_file: Option<PathBuf>,
+    /// Whether a disc's own files are read once it is mounted (for its
+    /// TheDiscDB fingerprint). Tests turn it off: their drives are made up,
+    /// and must never lead to a real disc in this computer's drive.
+    pub read_disc_files: bool,
 }
 
 impl Default for Options {
@@ -145,6 +149,7 @@ impl Default for Options {
             library_retry: Duration::from_secs(15),
             eject_retry: Duration::from_secs(2),
             makemkv_settings_file: config_file::default_path(),
+            read_disc_files: true,
         }
     }
 }
@@ -209,6 +214,10 @@ struct Shared {
     seen: BTreeSet<u32>,
     /// How many drives the last listing found.
     drive_count: usize,
+    /// Counts discs finished with. A drive listing started before the
+    /// latest one finished may still show that disc in its drive (the tray
+    /// opened while MakeMKV was looking), so it is not acted on.
+    finished_discs: u64,
 }
 
 /// One drive as last seen.
@@ -368,6 +377,7 @@ impl Engine {
                     drives: BTreeMap::new(),
                     seen: BTreeSet::new(),
                     drive_count: 0,
+                    finished_discs: 0,
                 }),
                 save_lock: Mutex::new(()),
                 events,
@@ -390,6 +400,11 @@ impl Engine {
 
     /// Run until [`Engine::shutdown`] is called.
     pub async fn run<H: Host>(&self, host: H) {
+        // A rip cut short last time may have left its track rule in
+        // MakeMKV's settings; put the user's own back first.
+        if let Some(path) = &self.inner.options.makemkv_settings_file {
+            config_file::recover(path);
+        }
         // Shared with the task ripping each drive's disc.
         let host = Arc::new(host);
         tokio::join!(
@@ -452,6 +467,29 @@ impl Engine {
         mark_library_root(path)?;
         let mut settings = self.settings();
         settings.movies_dir = path.to_owned();
+        // Episodes need a library folder too, and nothing else in the app
+        // sets one up: unless one was chosen, use a Shows folder beside the
+        // films, so a library on a network share keeps TV on it too.
+        if check_library_root(&settings.shows_dir).is_err()
+            && let Some(parent) = path.parent()
+        {
+            let shows = parent.join("Shows");
+            if fs::create_dir_all(&shows).is_ok() && mark_library_root(&shows).is_ok() {
+                settings.shows_dir = shows;
+            }
+        }
+        self.save_settings(settings)
+    }
+
+    /// Use `path` as the shows library, as [`Engine::use_movies_folder`]
+    /// does for films.
+    pub fn use_shows_folder(&self, path: &Path, create: bool) -> Result<Settings, CommandError> {
+        if create {
+            fs::create_dir_all(path)?;
+        }
+        mark_library_root(path)?;
+        let mut settings = self.settings();
+        settings.shows_dir = path.to_owned();
         self.save_settings(settings)
     }
 
@@ -631,11 +669,7 @@ impl Engine {
                                 (a.title_id, path)
                             })
                             .collect();
-                        let note = format!(
-                            "{}{}, season {season}",
-                            series.name,
-                            series.year.map_or(String::new(), |y| format!(" ({y})"))
-                        );
+                        let note = season_note(series, season);
                         // Something already there is a question for a person.
                         (!targets
                             .iter()
@@ -647,8 +681,12 @@ impl Engine {
                 self.update_job(job_id, |job| job.tv = Some(found));
                 match filing {
                     Some((targets, note)) => {
-                        self.file_as(job_id, &targets, |job| job.note = Some(note));
-                        Ok(true)
+                        let shows = settings.shows_dir.as_path();
+                        if self.file_as(job_id, shows, &targets, |job| job.note = Some(note)) {
+                            Ok(true)
+                        } else {
+                            Err(CommandError::WrongState)
+                        }
                     }
                     None => Ok(false),
                 }
@@ -671,12 +709,7 @@ impl Engine {
                 let best = found
                     .best()
                     .filter(|_| found.confident)
-                    .map(|best| MovieChoice {
-                        tmdb_id: best.movie.id,
-                        title: best.movie.title.clone(),
-                        year: best.movie.year,
-                        poster_path: best.movie.poster_path.clone(),
-                    });
+                    .map(|best| MovieChoice::from(&best.movie));
                 // Several feature-length titles stay a question either way.
                 let one_feature = ripped.len() == 1;
                 self.update_job(job_id, |job| job.candidates.clone_from(&found.candidates));
@@ -736,7 +769,11 @@ impl Engine {
             .cloned()
             .collect();
         let main = plan.main[0].0;
-        self.file_as(&job.id, &targets, |job| match plan.library {
+        let root = match plan.library {
+            Library::Movies => &settings.movies_dir,
+            Library::Shows => &settings.shows_dir,
+        };
+        let filed = self.file_as(&job.id, root, &targets, |job| match plan.library {
             Library::Movies => {
                 job.kind = Some(JobKind::Movie);
                 job.main_title = Some(main);
@@ -744,12 +781,7 @@ impl Engine {
                     .identification
                     .as_ref()
                     .and_then(|found| found.best())
-                    .map(|best| MovieChoice {
-                        tmdb_id: best.movie.id,
-                        title: best.movie.title.clone(),
-                        year: best.movie.year,
-                        poster_path: best.movie.poster_path.clone(),
-                    });
+                    .map(|best| MovieChoice::from(&best.movie));
                 if let Some(found) = &plan.identification {
                     job.candidates.clone_from(&found.candidates);
                 }
@@ -759,23 +791,33 @@ impl Engine {
                 job.main_title = None;
                 job.note = plan.tv.as_ref().and_then(|found| {
                     let (series, season) = (found.series()?, found.season?);
-                    Some(format!(
-                        "{}{}, season {season}",
-                        series.name,
-                        series.year.map_or(String::new(), |y| format!(" ({y})"))
-                    ))
+                    Some(season_note(series, season))
                 });
                 job.tv.clone_from(&plan.tv);
             }
         });
-        Some(true)
+        Some(filed)
     }
 
     /// Send a job in review to be filed: each title in `targets` goes where
     /// it says, and every other ripped title is deleted.
-    fn file_as(&self, job_id: &str, targets: &[(u32, PathBuf)], change: impl FnOnce(&mut Job)) {
+    ///
+    /// Does nothing unless the job is still waiting in review: a lookup can
+    /// take a while, and meanwhile someone may have named or discarded it.
+    fn file_as(
+        &self,
+        job_id: &str,
+        library_root: &Path,
+        targets: &[(u32, PathBuf)],
+        change: impl FnOnce(&mut Job),
+    ) -> bool {
         let mut leftovers = Vec::new();
+        let mut applied = false;
         self.update_job(job_id, |job| {
+            if job.state != JobState::NeedsReview || job.review == Some(ReviewReason::Conflict) {
+                return;
+            }
+            applied = true;
             for title in &mut job.titles {
                 title.target = targets
                     .iter()
@@ -786,6 +828,7 @@ impl Engine {
                 }
             }
             job.titles.retain(|t| t.target.is_some());
+            job.library_root = Some(library_root.to_owned());
             change(job);
             job.review = None;
             job.error = None;
@@ -794,7 +837,10 @@ impl Engine {
         for file in leftovers {
             let _ = fs::remove_file(file);
         }
-        self.inner.filing.notify_one();
+        if applied {
+            self.inner.filing.notify_one();
+        }
+        applied
     }
 
     /// Say which film a disc is while it is still ripping, or take that back
@@ -958,7 +1004,13 @@ impl Engine {
         let job = {
             let mut shared = self.lock();
             let job = find_job(&mut shared.jobs, job_id)?;
-            let can_file = job.choice.is_some() && job.main_file().is_some_and(|f| f.is_file());
+            // A named film still on disk, or a rip (episodes) whose every
+            // remaining file already knows where it goes.
+            let film = job.choice.is_some() && job.main_file().is_some();
+            let ripped: Vec<&RippedTitle> =
+                job.titles.iter().filter(|t| t.file.is_some()).collect();
+            let targeted = !ripped.is_empty() && ripped.iter().all(|t| t.target.is_some());
+            let can_file = film || targeted;
             let retryable = matches!(job.state, JobState::WaitingForLibrary | JobState::Failed);
             if !(retryable && can_file) {
                 return Err(CommandError::WrongState);
@@ -1157,7 +1209,8 @@ impl Engine {
         }
         Ok(MakeMkv::new(exe)
             .with_min_length(settings.min_length_secs)
-            .with_settings_file(self.inner.options.makemkv_settings_file.clone()))
+            .with_settings_file(self.inner.options.makemkv_settings_file.clone())
+            .with_disc_files(self.inner.options.read_disc_files))
     }
 
     async fn drive_loop<H: Host>(&self, host: &Arc<H>) {
@@ -1190,12 +1243,18 @@ impl Engine {
                 continue;
             }
 
+            let finished_before = self.lock().finished_discs;
             let drives = tokio::select! {
                 () = shutdown.cancelled() => break,
                 drives = makemkv.list_drives() => drives,
             };
             if self.lock().status.paused {
                 // Paused while MakeMKV was listing drives.
+                continue;
+            }
+            if self.lock().finished_discs != finished_before {
+                // A disc was finished with (and maybe ejected) while MakeMKV
+                // was looking: what it saw may be out of date. Look again.
                 continue;
             }
             match drives {
@@ -1275,6 +1334,12 @@ impl Engine {
                         let (makemkv, settings, drive) =
                             (makemkv.clone(), settings.clone(), drive.clone());
                         discs.spawn(async move {
+                            // Frees the drive even if the task panics.
+                            let _release = ReleaseDrive {
+                                engine: engine.clone(),
+                                drive: drive.index,
+                                job_id: id.clone(),
+                            };
                             engine
                                 .process_disc(&*host, &makemkv, &settings, &drive, &id, &cancel)
                                 .await;
@@ -1361,9 +1426,11 @@ impl Engine {
             .rip_disc(host, makemkv, settings, drive, &id, cancel)
             .await;
 
-        if self.inner.shutdown.is_cancelled() {
-            // The app is closing. Leave the tray alone; the disc is ripped
-            // afresh next time.
+        let closing = self.inner.shutdown.is_cancelled();
+        if closing && result.is_err() {
+            // The app is closing mid-rip. Leave the tray alone; the disc is
+            // ripped afresh next time. A rip that had just finished is kept
+            // and dealt with below like any other.
             self.end_without_files(&id, JobState::Interrupted, None);
             self.lock().busy.remove(&drive.index);
             return;
@@ -1421,7 +1488,8 @@ impl Engine {
             }
         }
 
-        let ejected = settings.auto_eject && self.eject(host, drive.device.as_deref()).await;
+        let ejected =
+            settings.auto_eject && !closing && self.eject(host, drive.device.as_deref()).await;
         let info = DriveInfo {
             index: drive.index,
             name: drive.drive_name.clone(),
@@ -1446,6 +1514,7 @@ impl Engine {
         {
             let mut shared = self.lock();
             shared.busy.remove(&drive.index);
+            shared.finished_discs += 1;
             if ejected {
                 shared.handled.remove(&drive.index);
             } else {
@@ -1507,6 +1576,17 @@ impl Engine {
             FilingPlan::File { targets, .. } => targets.iter().cloned().map(Some).collect(),
             _ => vec![None; prepared.titles.len()],
         };
+        let library_root = match &prepared.plan {
+            FilingPlan::File {
+                library: Library::Movies,
+                ..
+            } => Some(settings.movies_dir.clone()),
+            FilingPlan::File {
+                library: Library::Shows,
+                ..
+            } => Some(settings.shows_dir.clone()),
+            _ => None,
+        };
         // The film is only recorded as chosen when it will be filed unseen.
         let choice = match &prepared.plan {
             FilingPlan::File {
@@ -1518,12 +1598,7 @@ impl Engine {
                 .as_ref()
                 .filter(|found| found.confident)
                 .and_then(|found| found.best())
-                .map(|best| MovieChoice {
-                    tmdb_id: best.movie.id,
-                    title: best.movie.title.clone(),
-                    year: best.movie.year,
-                    poster_path: best.movie.poster_path.clone(),
-                }),
+                .map(|best| MovieChoice::from(&best.movie)),
             FilingPlan::File { .. } | FilingPlan::Review { .. } => None,
         };
         // For episodes there is no film to show, so say what they were matched to.
@@ -1532,13 +1607,7 @@ impl Engine {
             .as_ref()
             .filter(|found| found.confident())
             .and_then(|found| Some((found.series()?, found.season?)))
-            .map(|(series, season)| {
-                format!(
-                    "{}{}, season {season}",
-                    series.name,
-                    series.year.map_or(String::new(), |y| format!(" ({y})"))
-                )
-            });
+            .map(|(series, season)| season_note(series, season));
         self.update_job(id, |job| {
             job.disc_name.clone_from(&scan.name);
             job.kind = Some(kind);
@@ -1567,6 +1636,7 @@ impl Engine {
             job.note = note;
             job.discdb.clone_from(&prepared.discdb);
             job.disc_hash.clone_from(&prepared.content_hash);
+            job.library_root = library_root;
             job.tv.clone_from(&prepared.tv);
         });
 
@@ -1865,10 +1935,24 @@ impl Engine {
 
         // Titles identified before the rip carry their own destinations. A
         // film named in review has none, and is filed from that choice.
+        // Targets worked out under a library folder that has since been
+        // changed in Settings go to the same place in the current one.
+        let rebase = |target: PathBuf| -> PathBuf {
+            match job
+                .library_root
+                .as_deref()
+                .map(|old| target.strip_prefix(old))
+            {
+                Some(Ok(rel)) if job.library_root.as_deref() != Some(root.as_path()) => {
+                    root.join(rel)
+                }
+                _ => target,
+            }
+        };
         let mut moves: Vec<(u32, PathBuf, PathBuf)> = job
             .titles
             .iter()
-            .filter_map(|t| Some((t.title_id, t.file.clone()?, t.target.clone()?)))
+            .filter_map(|t| Some((t.title_id, t.file.clone()?, rebase(t.target.clone()?))))
             .collect();
         if moves.is_empty()
             && let (Some(choice), Some(source)) = (&job.choice, job.main_file())
@@ -2336,6 +2420,30 @@ fn eta(elapsed: Duration, fraction: f32) -> Option<u32> {
     }
     let total = elapsed.as_secs_f32() / fraction.min(1.0);
     Some((total - elapsed.as_secs_f32()).max(0.0).round() as u32)
+}
+
+/// Marks a drive free when its disc's task ends, however it ends, so a
+/// panic cannot leave the drive busy for good. Only for the job it was made
+/// for: by then the drive may already be reading the next disc.
+struct ReleaseDrive {
+    engine: Engine,
+    drive: u32,
+    job_id: String,
+}
+
+impl Drop for ReleaseDrive {
+    fn drop(&mut self) {
+        let mut shared = self.engine.lock();
+        if shared
+            .busy
+            .get(&self.drive)
+            .is_some_and(|(id, _)| *id == self.job_id)
+        {
+            shared.busy.remove(&self.drive);
+            drop(shared);
+            self.engine.inner.wake.notify_one();
+        }
+    }
 }
 
 /// How much a drive's activity matters to someone glancing at the app:
@@ -2912,6 +3020,7 @@ fi
                         library_retry: quick,
                         eject_retry: quick,
                         makemkv_settings_file: None,
+                        read_disc_files: false,
                     },
                 );
                 let (_, events) = engine.subscribe();
@@ -3560,6 +3669,7 @@ fi
                 Options {
                     blocked_interval: Duration::from_millis(10),
                     makemkv_settings_file: None,
+                    read_disc_files: false,
                     ..Options::default()
                 },
             );

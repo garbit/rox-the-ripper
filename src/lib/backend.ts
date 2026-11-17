@@ -52,6 +52,8 @@ export interface Backend {
   testWebhook(url: string): Promise<void>;
   /** Mark a folder as the films library, creating it first if asked. */
   useMoviesFolder(path: string, create: boolean): Promise<Settings>;
+  /** Mark a folder as the shows library, creating it first if asked. */
+  useShowsFolder(path: string, create: boolean): Promise<Settings>;
   /** macOS: stop the system opening a player when a DVD goes in. */
   disableAutoplay(): Promise<void>;
   /** macOS: download MakeMKV, check it, install it. Resolves to where it went. */
@@ -143,6 +145,7 @@ async function tauriBackend(): Promise<Backend> {
     testJellyfin: (url, apiKey) => invoke("test_jellyfin", { url, apiKey }),
     testWebhook: (url) => invoke("test_webhook", { url }),
     useMoviesFolder: (path, create) => invoke("use_movies_folder", { path, create }),
+    useShowsFolder: (path, create) => invoke("use_shows_folder", { path, create }),
     disableAutoplay: () => invoke("disable_autoplay"),
     installMakemkv(onStep) {
       const channel = new Channel<InstallStep>();

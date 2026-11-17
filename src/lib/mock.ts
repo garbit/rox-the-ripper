@@ -640,6 +640,10 @@ export function mockBackend(): Backend {
         ? later(undefined, 400)
         : Promise.reject("the address must start with http:// or https://");
     },
+    useShowsFolder(path) {
+      settings = { ...settings, shows_dir: path };
+      return later(settings);
+    },
     useMoviesFolder(path) {
       moviesReady = true;
       settings = { ...settings, movies_dir: path };

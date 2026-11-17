@@ -55,7 +55,7 @@ const SUBTITLES: { value: SubtitlePolicy; label: string }[] = [
 const LANGUAGE_TAG = /^[a-z]{2,3}(-[A-Z]{2})?$/;
 
 export function Settings() {
-  const { state, backend, saveSettings, useMoviesFolder } = useApp();
+  const { state, backend, saveSettings, useMoviesFolder, useShowsFolder } = useApp();
   const action = useAction();
   const { settings, preflight } = state;
   const [changingKey, setChangingKey] = useState(false);
@@ -86,6 +86,12 @@ export function Settings() {
     if (secs !== settings.min_length_secs) save({ min_length_secs: secs });
   };
 
+  const chooseShows = () =>
+    void action.run(async () => {
+      const picked = await backend.pickFolder("Choose the folder for TV shows", settings.shows_dir);
+      if (picked) await useShowsFolder(picked, false);
+    });
+
   const chooseMovies = () =>
     void action.run(async () => {
       const picked = await backend.pickFolder("Choose the folder for films", settings.movies_dir);
@@ -112,6 +118,11 @@ export function Settings() {
       <Group title="Folders">
         <Row label="Films" help="Finished films are filed here, one folder per film." path={settings.movies_dir}>
           <button type="button" className="btn btn--sm" onClick={chooseMovies}>
+            Change…
+          </button>
+        </Row>
+        <Row label="TV shows" help="Episodes are filed here, one folder per series." path={settings.shows_dir}>
+          <button type="button" className="btn btn--sm" onClick={chooseShows}>
             Change…
           </button>
         </Row>

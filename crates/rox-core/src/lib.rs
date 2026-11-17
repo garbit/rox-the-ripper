@@ -4,6 +4,7 @@
 //! and the `rox-cli` tool share one implementation.
 
 pub mod classify;
+pub mod fsutil;
 pub mod identify;
 pub mod jobs;
 pub mod legal;
