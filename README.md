@@ -23,37 +23,31 @@ never stalls on one awkward label.
 > TheDiscDB fingerprints and Jellyfin refresh. Windows and Linux build but are
 > untested. Expect rough edges.
 
-## Install (macOS)
+## Install
 
-There is no download yet, so you build the app from this folder. It takes one
-command once the tools are in place.
+Download the latest version from the
+[Releases page](https://github.com/garbit/rox-the-ripper/releases/latest):
 
-1. **Get the build tools** (once). In Terminal:
+| System | File |
+|---|---|
+| macOS (Apple silicon and Intel) | `RoxTheRipper_<version>_macos-universal.dmg` |
+| Windows 10 and 11 (64-bit) | `RoxTheRipper_<version>_windows-x64-setup.exe` |
+| Ubuntu, Debian, Mint | `RoxTheRipper_<version>_linux-amd64.deb` (`arm64` for ARM) |
+| Fedora, openSUSE | `RoxTheRipper_<version>_linux-x86_64.rpm` (`aarch64` for ARM) |
+| Any other Linux | `RoxTheRipper_<version>_linux-x86_64.AppImage` (`aarch64` for ARM) |
 
-   ```sh
-   xcode-select --install                  # Apple's command-line tools
-   curl https://sh.rustup.rs -sSf | sh     # Rust; then open a new Terminal window
-   ```
+- **macOS**: open the DMG and drag RoxTheRipper into Applications. The app is
+  not notarised by Apple yet, so the first time you open it macOS says it
+  cannot check it. Click **Done**, then open **System Settings → Privacy &
+  Security**, scroll down and click **Open Anyway** next to RoxTheRipper. You
+  only do this once.
+- **Windows**: run the installer. It is not signed yet, so Windows may show
+  "Windows protected your PC": click **More info**, then **Run anyway**.
+- **Linux**: install the `.deb` or `.rpm` with your package manager, or make
+  the AppImage executable (`chmod +x`) and run it.
 
-   Install **Node.js 24 or later** from [nodejs.org](https://nodejs.org), then
-   turn on pnpm, which comes with it:
-
-   ```sh
-   corepack enable
-   ```
-
-2. **Build and install RoxTheRipper.** From this folder:
-
-   ```sh
-   scripts/install-macos.sh
-   ```
-
-   It checks the tools above, builds the app (a few minutes the first time),
-   copies it into Applications and opens it. If something is missing, it says
-   what and how to get it.
-
-The build is signed for your Mac only. If you copy it to another Mac, macOS
-asks you to approve it once in System Settings → Privacy & Security.
+Windows and Linux are untested so far. `SHA256SUMS` on the Releases page
+lists each file's checksum.
 
 ### First run
 
@@ -64,10 +58,11 @@ The app walks you through everything else:
 2. **Setup**, three things to do once:
    - **MakeMKV**, the free program that reads discs. On a Mac, **Install
      MakeMKV for me** downloads it from makemkv.com, checks it against the
-     checksum MakeMKV publishes and puts it in Applications. Installing it
-     means accepting MakeMKV's own licence. MakeMKV is free while in beta,
-     using the key MakeMKV posts on its forum (the app links to it), or you
-     can buy a licence.
+     checksum MakeMKV publishes and puts it in Applications; on Windows and
+     Linux the app opens MakeMKV's download page. Installing it means
+     accepting MakeMKV's own licence. MakeMKV is free while in beta, using
+     the key MakeMKV posts on its forum (the app links to it), or you can buy
+     a licence.
    - **A TMDB key**, which RoxTheRipper uses to name discs. Make a free
      account at [themoviedb.org](https://www.themoviedb.org/signup), then
      Settings → API → request an API key, and paste it in. About five minutes.
@@ -76,8 +71,8 @@ The app walks you through everything else:
      and a staging folder on a disk inside the computer where rips land first
      (allow 5 to 8 GB per disc).
 
-   Setup also offers to stop DVD Player opening by itself when a disc goes
-   in, so nothing competes for the drive.
+   On a Mac, Setup also offers to stop DVD Player opening by itself when a
+   disc goes in, so nothing competes for the drive.
 3. Click **Start ripping** and put a disc in. Nothing touches the drive before
    this.
 
@@ -86,28 +81,41 @@ while RoxTheRipper is running.
 
 ### Update
 
+RoxTheRipper does not update itself yet. To move to a new version:
+
 1. Wait until no disc is being ripped. Quitting mid-rip stops the rip (the app
    asks first), and that disc has to be ripped again from the start.
-2. Quit the app (⌘Q).
-3. Get the new code (`git pull`) and run `scripts/install-macos.sh` again.
+2. Quit the app.
+3. Download the new version from the
+   [Releases page](https://github.com/garbit/rox-the-ripper/releases/latest)
+   and install it over the old one (on a Mac, drag it into Applications and
+   choose **Replace**).
 
-Settings, the job history and your library are kept outside the app, in
-`~/Library/Application Support/rox-the-ripper/` and your library folders, so
-they carry over.
+Settings, the job history and your library are kept outside the app, so they
+carry over. Settings live in a `rox-the-ripper` folder in
+`~/Library/Application Support/` on macOS, `%APPDATA%` on Windows and
+`~/.config/` on Linux.
 
-The script refuses to run while the app is open, so it cannot cut a rip
-short. Always open the copy in Applications. A copy started from anywhere
-else, such as `target/release/bundle/macos/`, is not updated by the script
-and quietly stays on the old version.
+### Build from source
 
-### Other systems
+Only needed to try changes that are not in a release yet.
 
-Windows and Linux are untested. To try them, install Rust, Node.js 24 and
-pnpm as above (on Linux, also the
-[Tauri system packages](https://tauri.app/start/prerequisites/)), then run
-`pnpm install` and `pnpm tauri build` from this folder. The installers are
-written to `target/release/bundle/`. On these systems the app links to
-MakeMKV's download page instead of installing MakeMKV for you.
+On a Mac, install Apple's command-line tools (`xcode-select --install`),
+[Rust](https://rustup.rs) and [Node.js 24 or later](https://nodejs.org), run
+`corepack enable` to turn on pnpm, then from this folder:
+
+```sh
+scripts/install-macos.sh
+```
+
+It checks those tools, builds the app, replaces the copy in Applications
+(including a downloaded one) and opens it. It refuses to run while the app is
+open, so it cannot cut a rip short. Run it again after pulling new code.
+
+On Windows and Linux (on Linux, also install the
+[Tauri system packages](https://tauri.app/start/prerequisites/)), run
+`pnpm install` and `pnpm tauri build`; the installers are written to
+`target/release/bundle/`.
 
 ## Using it
 
@@ -208,17 +216,22 @@ disc ripped again.
 
 - Optional compression after ripping (the setting exists but does nothing
   yet).
-- Downloadable releases, and testing on Windows and Linux.
+- Updating itself, and signed, notarised downloads.
+- Testing on Windows and Linux.
 
 ## Command-line tool
 
 `rox-cli` does what the app does, from a terminal. It shares the app's
-settings file, so if you have set up the app it is ready to go. Install it
-with Rust (see [Install](#install-macos)):
+settings file, so if you have set up the app it is ready to go.
 
-```sh
-cargo install --path crates/rox-cli
-```
+To install it, download the `rox-cli_<version>_<system>` archive for your
+system from the
+[Releases page](https://github.com/garbit/rox-the-ripper/releases/latest),
+unpack it and put `rox-cli` somewhere on your `PATH` (such as
+`/usr/local/bin`). On a Mac, the first run is blocked because it is not
+notarised; allow it once with `xattr -d com.apple.quarantine rox-cli`. To
+build it from source instead, install Rust and run
+`cargo install --path crates/rox-cli` from this folder.
 
 The first time it runs, and after each update, it shows the
 [legal notice](LEGAL.md) and asks you to type `I accept`. In scripts, accept it
