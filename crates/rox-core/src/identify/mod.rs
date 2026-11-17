@@ -1,5 +1,6 @@
 //! Working out what a disc or file is.
 
+pub mod discdb;
 pub mod label;
 pub mod movie;
 #[cfg(test)]

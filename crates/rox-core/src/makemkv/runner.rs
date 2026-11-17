@@ -176,10 +176,15 @@ impl MakeMkv {
         let mut drives = Vec::new();
         let mut log = MessageLog::default();
         let args = vec!["--cache=1".into(), "info".into(), "disc:9999".into()];
-        self.run(args, DRIVE_LIST_STALL, &CancellationToken::new(), |line| {
-            drives.extend(Drive::from_line(&line));
-            log.push(&line);
-        })
+        self.run(
+            args,
+            DRIVE_LIST_STALL,
+            &CancellationToken::new(),
+            |line, _| {
+                drives.extend(Drive::from_line(&line));
+                log.push(&line);
+            },
+        )
         .await?;
         log.check_usable()?;
         drives.retain(|d| d.state != DriveState::NoDrive);
@@ -202,14 +207,17 @@ impl MakeMkv {
             "info".into(),
             source.to_arg(),
         ];
-        self.run(args, SCAN_STALL, cancel, |line| {
+        let mut raw_log = Vec::new();
+        self.run(args, SCAN_STALL, cancel, |line, raw| {
+            raw_log.push(raw.trim_end().to_owned());
             builder.push(&line);
             log.push(&line);
             forward(line, &mut on_event);
         })
         .await?;
         log.check_usable()?;
-        let scan = builder.finish(self.min_length_secs);
+        let mut scan = builder.finish(self.min_length_secs);
+        scan.log = raw_log;
         if scan.titles.is_empty() && log.has(codes::OPEN_FAILED) {
             return Err(Error::OpenFailed);
         }
@@ -251,7 +259,7 @@ impl MakeMkv {
         ];
 
         let mut log = MessageLog::default();
-        self.run(args, RIP_STALL, cancel, |line| {
+        self.run(args, RIP_STALL, cancel, |line, _| {
             log.push(&line);
             forward(line, &mut on_event);
         })
@@ -301,7 +309,8 @@ impl MakeMkv {
         format!("--minlength={}", self.min_length_secs).into()
     }
 
-    /// Run `makemkvcon --robot <args>`, feeding each output line to `on_line`.
+    /// Run `makemkvcon --robot <args>`, feeding each output line to `on_line`,
+    /// parsed and as written.
     ///
     /// The process is killed if `cancel` fires or if it prints nothing for
     /// `stall` (a damaged disc can leave MakeMKV retrying indefinitely).
@@ -310,7 +319,7 @@ impl MakeMkv {
         args: Vec<OsString>,
         stall: Duration,
         cancel: &CancellationToken,
-        mut on_line: impl FnMut(RobotLine),
+        mut on_line: impl FnMut(RobotLine, &str),
     ) -> Result<(), Error> {
         let mut command = Command::new(&self.exe);
         command
@@ -348,7 +357,10 @@ impl MakeMkv {
                     }
                     Ok(Err(e)) => return Err(Error::Io(e)),
                     Ok(Ok(0)) => break,
-                    Ok(Ok(_)) => on_line(parse_line(&String::from_utf8_lossy(&buf))),
+                    Ok(Ok(_)) => {
+                        let raw = String::from_utf8_lossy(&buf);
+                        on_line(parse_line(&raw), &raw);
+                    }
                 },
             }
         }

@@ -153,7 +153,15 @@ function done(id: string, ago: number, f: Film, extra: Partial<Job> = {}): Job {
 
 function history(): Job[] {
   return [
-    done("h-fisher", 40 * 60, FILMS.fisherKing, { label: "DVD_VIDEO" }),
+    done("h-fisher", 40 * 60, FILMS.fisherKing, {
+      label: "DVD_VIDEO",
+      discdb: {
+        content_hash: "76D0457408AAC02877621AF15F11BD41",
+        record: { title: "The Fisher King", year: 1991, release: "Criterion DVD", disc: "Disc 1" },
+        used: true,
+        skipped: null,
+      },
+    }),
     job("r-alien", 2 * HOUR, {
       state: "needs_review",
       review: "not_confident",
@@ -173,6 +181,8 @@ function history(): Job[] {
       disc_name: "Blade Runner",
       titles: ripped("r-blade", [117.6, 112.9]),
       candidates: [candidate(FILMS.bladeRunner, 0.93, 0.4)],
+      discdb: { content_hash: "6EA135E733DB603765376D13F02A2D9D", record: null, used: false, skipped: null },
+      scan_log: `${STAGING}/r-blade/makemkv-info.txt`,
     }),
     job("r-friends", 5 * HOUR, {
       state: "needs_review",
@@ -246,6 +256,11 @@ export function mockBackend(): Backend {
     tracks: { audio: "preferred_plus_original", subtitles: "preferred_only" },
     auto_eject: true,
     open_tray_when_idle: true,
+    extras: false,
+    discdb: true,
+    jellyfin_url: null,
+    jellyfin_api_key: null,
+    webhook_url: null,
     setup_done: true,
   };
   let moviesReady = true;

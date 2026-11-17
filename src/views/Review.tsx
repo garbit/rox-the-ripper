@@ -4,7 +4,9 @@ import { Banner, ConfirmButton, Empty, Page, PathText, RevealButton, useAction }
 import { reviewExplanation, reviewHeadline } from "../lib/copy";
 import { dayLabel, filmName, jobName, plural, runtime, size, timeOfDay } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
-import type { Job, MovieChoice } from "../lib/types";
+import type { DiscDbFinding, Job, MovieChoice } from "../lib/types";
+
+const DISCDB_CONTRIBUTE = "https://thediscdb.com/contribute";
 
 export function Review() {
   const { state, focusJob } = useApp();
@@ -148,6 +150,8 @@ function ReviewDetail({ job }: { job: Job }) {
         />
       </section>
 
+      <DiscDbNote job={job} />
+
       <footer className="review__foot">
         <div className="review__target">
           {picked ? (
@@ -181,5 +185,50 @@ function ReviewDetail({ job }: { job: Job }) {
         </div>
       </footer>
     </article>
+  );
+}
+
+/** Why TheDiscDB's record for a disc was not used, in a few words. */
+function setAside(found: DiscDbFinding): string {
+  switch (found.skipped?.reason) {
+    case "titles_differ":
+      return "its record is for a different pressing";
+    case "tmdb_disagrees":
+      return "TMDB does not agree with its record";
+    case "several_films":
+      return "its record lists several different films";
+    case "several_seasons":
+      return "its record spans several seasons";
+    default:
+      return "its record does not say enough to file it";
+  }
+}
+
+/**
+ * An offer to add a disc TheDiscDB does not know to it, so it is recognised
+ * next time. Only shown when Rox asked TheDiscDB and kept MakeMKV's
+ * description of the disc, which is what TheDiscDB asks for.
+ */
+function DiscDbNote({ job }: { job: Job }) {
+  const { backend } = useApp();
+  const found = job.discdb;
+  if (!found || !job.scan_log || found.used || found.skipped?.reason === "lookup_failed") return null;
+  return (
+    <section className="review__block">
+      <h3>Help Rox recognise this disc next time</h3>
+      <p className="muted">
+        {found.record
+          ? `TheDiscDB knows this disc as ${found.record.title}, but ${setAside(found)}.`
+          : "TheDiscDB doesn't know this disc yet."}{" "}
+        Once you know what each title is, you can add the disc there with a free account. It asks
+        for MakeMKV's description of the disc, which Rox has saved for you.
+      </p>
+      <div className="review__discdb">
+        <RevealButton path={job.scan_log} label="Show MakeMKV's description" />
+        <button type="button" className="btn btn--quiet btn--sm" onClick={() => void backend.openUrl(DISCDB_CONTRIBUTE)}>
+          Open TheDiscDB
+        </button>
+      </div>
+    </section>
   );
 }

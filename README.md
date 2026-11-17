@@ -99,6 +99,30 @@ By default a rip keeps audio in your language plus the film's original
 language, and subtitles in your language only. If the film cannot be
 identified, all audio is kept. Extras are not ripped. These are settings.
 
+With extras turned on, a film's bonus features are filed beside it in the
+folders Jellyfin uses for each kind (`featurettes`, `deleted scenes`,
+`trailers` and so on) when TheDiscDB says what they are, and in `extras`
+otherwise. Trailers for other films and "play all" titles are left out.
+
+### TheDiscDB
+
+[TheDiscDB](https://thediscdb.com) is a community record of what each title on
+a disc is. With **Look discs up on TheDiscDB** turned on in Settings (or
+`"discdb": true` in the settings file, for `rox-cli`), Rox reads a fingerprint
+of the disc's files, made from their sizes, and asks TheDiscDB about it. It is
+off by default, because the fingerprint tells TheDiscDB which disc you have.
+
+A record is only used when TMDB agrees with it: the film must run about as
+long as the disc's main title, and episodes must exist with matching names.
+It can then name a disc with a useless label, number a season's episodes,
+sort bonus features by kind, and file two cuts of a film as versions
+(`… [tmdbid-634] - Extended Cut.mkv`). Otherwise the disc is identified as
+usual.
+
+When a disc goes to review, Rox keeps MakeMKV's description of it. Once you
+know what it is, the Review screen offers to add it to TheDiscDB, which needs
+a free account there.
+
 ## Desktop app
 
 ### Build it and open it (macOS)
@@ -239,7 +263,8 @@ video files you already have.
   no decryption keys. Copying needs MakeMKV, separate software you obtain and
   licence yourself; Rox the Ripper does not include, download or install it.
 - It does not share, upload or distribute video, and collects no data about
-  you.
+  you. It sends search terms to TMDB, and only if you turn them on, a disc
+  fingerprint to TheDiscDB and messages to your Jellyfin server or webhook.
 - Copying discs, even ones you own, is unlawful in some countries (the United
   Kingdom, for example, has no private-copying exception). Checking that your
   use is lawful is your responsibility; nothing here is legal advice.
@@ -250,8 +275,8 @@ Read the full [legal notice](LEGAL.md) before using it. By installing or
 using Rox the Ripper you accept it.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB. Rox
-the Ripper is not affiliated with MakeMKV, Jellyfin, TMDB or any rights
-holder.
+the Ripper is not affiliated with MakeMKV, Jellyfin, TMDB, TheDiscDB or any
+rights holder.
 
 ## Licence
 

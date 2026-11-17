@@ -4,12 +4,14 @@
 //! [`Engine::subscribe`] and sends commands through the other methods.
 
 pub mod engine;
+pub mod from_discdb;
 pub mod model;
 pub mod pipeline;
 pub mod preflight;
 pub mod store;
 
 pub use engine::{AppPaths, CommandError, Engine, Host, Options, SystemHost};
+pub use from_discdb::{DiscDbFinding, DiscDbSkip, RecordSummary};
 pub use model::{
     Activity, Blocker, DriveInfo, Event, Job, JobKind, JobState, MovieChoice, Notice, NoticeKind,
     Progress, ReviewReason, RippedTitle, Snapshot, Stage, Status,

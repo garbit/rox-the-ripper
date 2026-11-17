@@ -7,13 +7,16 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use rox_core::classify::{Classification, DiscKind, classify};
+use rox_core::identify::discdb::DiscDb;
 use rox_core::identify::{
     Metadata, MovieEvidence, MovieIdentification, Tmdb, TvDoubt, TvMetadata, best_label,
     identify_movie,
 };
 use rox_core::jobs::pipeline::{
-    DiscReport, FileProbe, Outcome, Pipeline, PipelineEvent, ReviewReason, Stage, SystemTray,
+    DiscReport, FileProbe, Outcome, Pipeline, PipelineEvent, ReviewReason, SCAN_LOG_FILE, Stage,
+    SystemTray,
 };
+use rox_core::jobs::{DiscDbFinding, DiscDbSkip};
 use rox_core::legal;
 use rox_core::library::{JournalEntry, SeriesName, UndoOutcome};
 use rox_core::library::{MovieName, check_library_root, mark_library_root};
@@ -510,11 +513,13 @@ impl<'a> Ripper<'a> {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs())
         );
+        let discdb = self.settings.discdb.then(|| DiscDb::new().ok()).flatten();
         let pipeline = Pipeline {
             reader: &self.makemkv,
             meta: &self.tmdb,
             tray: &SystemTray,
             probe: &FileProbe,
+            discdb: &discdb,
             settings: self.settings,
         };
         let report = pipeline
@@ -700,11 +705,42 @@ fn print_report(report: &DiscReport) {
                 println!("  {}", file.display());
             }
             println!("Details: {}", report.job_dir.join("job.json").display());
+            let log = report.job_dir.join(SCAN_LOG_FILE);
+            if report.discdb.as_ref().is_some_and(|found| !found.used) && log.is_file() {
+                println!(
+                    "To add this disc to TheDiscDB ({}), give it MakeMKV's description:\n  {}",
+                    DiscDb::CONTRIBUTE_URL,
+                    log.display()
+                );
+            }
         }
+    }
+    if let Some(found) = &report.discdb {
+        println!("{}", describe_discdb(found));
     }
     if let Some(error) = &report.eject_error {
         println!("The tray did not open: {error}");
     }
+}
+
+/// One line on what TheDiscDB said about the disc.
+fn describe_discdb(found: &DiscDbFinding) -> String {
+    let Some(record) = &found.record else {
+        return "TheDiscDB does not know this disc.".to_owned();
+    };
+    if found.used {
+        return format!("Named by TheDiscDB: {}.", record.title);
+    }
+    let why = match &found.skipped {
+        Some(DiscDbSkip::TitlesDiffer) => "its record is for a different pressing".to_owned(),
+        Some(DiscDbSkip::TmdbDisagrees) => "TMDB does not agree with its record".to_owned(),
+        Some(DiscDbSkip::SeveralFilms) => "its record lists several different films".to_owned(),
+        Some(DiscDbSkip::SeveralSeasons) => "its record spans several seasons".to_owned(),
+        Some(DiscDbSkip::LookupFailed { detail }) => format!("the lookup failed ({detail})"),
+        Some(DiscDbSkip::NoTmdbId | DiscDbSkip::NothingDescribed | DiscDbSkip::NotFilmOrSeries)
+        | None => "its record does not say enough to file it".to_owned(),
+    };
+    format!("TheDiscDB knows this disc as {}, but {why}.", record.title)
 }
 
 fn explain_tv_doubt(doubt: TvDoubt) -> &'static str {

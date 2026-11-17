@@ -46,7 +46,8 @@ function detail(job: Job, moviesDir: string): string {
   switch (job.state) {
     case "done": {
       const where = job.target ? tidyPath(relativeTo(job.target, moviesDir)) : "";
-      return job.note ? `${job.note} ${where}` : where;
+      const text = job.note ? `${job.note} ${where}` : where;
+      return job.discdb?.used ? `${text} · Named by TheDiscDB` : text;
     }
     case "failed":
       return job.error ?? "Something went wrong.";

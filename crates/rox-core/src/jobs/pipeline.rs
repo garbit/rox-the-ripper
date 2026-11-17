@@ -16,13 +16,14 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
-use crate::classify::{Classification, DiscKind, classify};
+use crate::classify::{Classification, DiscKind, DropReason, classify};
+use crate::identify::discdb::{self, DiscDatabase};
 use crate::identify::{
     EpisodeTitle, Metadata, MovieEvidence, MovieIdentification, TvDoubt, TvEvidence,
     TvIdentification, TvMetadata, best_label, identify_movie, identify_tv,
 };
 use crate::library::{
-    MoveError, MoveOutcome, MovieName, SeriesName, last_filed_episode, move_into_library,
+    ExtraKind, MoveError, MoveOutcome, MovieName, SeriesName, last_filed_episode, move_into_library,
 };
 use crate::makemkv::{
     self, DiscScan, Drive, MakeMkv, ProgressEvent, RipSummary, SelectionContext, Source, Title,
@@ -32,6 +33,8 @@ use crate::media::{MediaInfo, ProbeError};
 use crate::platform::{self, EjectError};
 use crate::settings::Settings;
 use crate::source::title_facts;
+
+use super::from_discdb::{self, DiscDbFinding, DiscDbSkip, RecordSummary};
 
 /// How far a ripped file's length may differ from the scan, as a fraction.
 const DURATION_TOLERANCE: f64 = 0.02;
@@ -47,6 +50,12 @@ const SLOW_DRIVE_BYTES_PER_SEC: f64 = 3_000_000.0;
 /// The folder a one-run rip writes every title into, before each wanted
 /// file is moved to its own title folder.
 pub const ALL_TITLES_DIR: &str = "all";
+/// MakeMKV's description of a disc kept for review, in the form TheDiscDB
+/// accepts when the disc is added there.
+pub const SCAN_LOG_FILE: &str = "makemkv-info.txt";
+/// Without TheDiscDB, a set-aside title must run this long to be kept as an
+/// extra; anything shorter is a logo, a warning or a menu loop.
+const MIN_EXTRA_SECS: u32 = 60;
 
 /// Reads discs. Implemented by [`MakeMkv`]; faked in tests.
 pub trait DiscReader: Send + Sync {
@@ -77,6 +86,19 @@ pub trait DiscReader: Send + Sync {
         cancel: &CancellationToken,
         on_event: &mut (dyn FnMut(ProgressEvent) + Send),
     ) -> impl Future<Output = Result<RipSummary, makemkv::Error>> + Send;
+
+    /// TheDiscDB's fingerprint of the disc in `drive`, read from the mounted
+    /// disc's files. `None` when the disc is not mounted.
+    fn fingerprint(&self, drive: &Drive) -> impl Future<Output = Option<String>> + Send {
+        let device = drive.device.clone();
+        async move {
+            let root = platform::disc_mount_point(device.as_deref()?).await?;
+            tokio::task::spawn_blocking(move || discdb::content_hash(&root).ok().flatten())
+                .await
+                .ok()
+                .flatten()
+        }
+    }
 }
 
 impl DiscReader for MakeMkv {
@@ -304,6 +326,8 @@ pub struct Prepared {
     /// The track selection rule for the rip.
     pub selection_rule: String,
     pub plan: FilingPlan,
+    /// What TheDiscDB said, when it was asked.
+    pub discdb: Option<DiscDbFinding>,
 }
 
 /// Everything that happened to one disc.
@@ -321,6 +345,7 @@ pub struct DiscReport {
     pub outcome: Outcome,
     /// Set if the tray would not open; the rip itself is unaffected.
     pub eject_error: Option<String>,
+    pub discdb: Option<DiscDbFinding>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -345,15 +370,19 @@ pub enum PipelineError {
 
 type Events<'a> = &'a mut (dyn FnMut(PipelineEvent) + Send);
 
-pub struct Pipeline<'a, R, M, T, P> {
+pub struct Pipeline<'a, R, M, T, P, D> {
     pub reader: &'a R,
     pub meta: &'a M,
     pub tray: &'a T,
     pub probe: &'a P,
+    /// Asked only when [`Settings::discdb`] is on.
+    pub discdb: &'a D,
     pub settings: &'a Settings,
 }
 
-impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe> Pipeline<'_, R, M, T, P> {
+impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDatabase>
+    Pipeline<'_, R, M, T, P, D>
+{
     /// Process the disc in `drive` from start to finish. `job_id` names the
     /// staging folder.
     pub async fn process(
@@ -382,6 +411,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe> Pipeline<'
             identification,
             tv,
             selection_rule,
+            discdb,
             ..
         } = prepared;
         let report = DiscReport {
@@ -395,6 +425,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe> Pipeline<'
             selection_rule,
             outcome,
             eject_error,
+            discdb,
         };
         match &report.outcome {
             Outcome::Filed { .. } => remove_empty_dirs(&job_dir),
@@ -423,25 +454,184 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe> Pipeline<'
             .scan(drive.index, cancel, &mut forward(on_event))
             .await
             .map_err(PipelineError::Scan)?;
-        let classification = classify(&title_facts(&scan));
+        let mut classification = classify(&title_facts(&scan));
         on_event(PipelineEvent::Scanned {
             disc_name: scan.name.clone(),
             volume_name: scan.volume_name.clone(),
             classification: classification.clone(),
         });
-        let (titles, mut review) = titles_to_rip(&scan, &classification)?;
 
         on_event(PipelineEvent::Stage(Stage::Identifying));
+        let (discdb, from_record) = self.ask_discdb(drive, &scan).await;
+        let decided = match from_record {
+            // The record says which titles are what, and TMDB agrees.
+            Some(plan) => {
+                classification.kind = plan.kind;
+                if let Some(found) = &plan.identification {
+                    on_event(PipelineEvent::Identified {
+                        identification: found.clone(),
+                    });
+                }
+                if let Some(found) = &plan.tv {
+                    on_event(PipelineEvent::IdentifiedTv {
+                        identification: found.clone(),
+                    });
+                }
+                Decided {
+                    titles: plan.main.iter().map(|(id, _)| *id).collect(),
+                    identification: plan.identification,
+                    tv: plan.tv,
+                    review: None,
+                    filing: Some(Destinations {
+                        library: plan.library,
+                        main: plan.main,
+                        extras: plan.extras,
+                    }),
+                    original_language: plan.original_language,
+                }
+            }
+            None => self.identify(&scan, &classification, on_event).await?,
+        };
+
+        let (titles, plan) = match (decided.review, decided.filing) {
+            (Some(reason), _) => (decided.titles, FilingPlan::Review { reason }),
+            (
+                None,
+                Some(Destinations {
+                    library,
+                    main,
+                    extras,
+                }),
+            ) => {
+                let main_ids: Vec<u32> = main.iter().map(|(id, _)| *id).collect();
+                let present: Vec<&PathBuf> = main
+                    .iter()
+                    .map(|(_, target)| target)
+                    .filter(|target| target.exists())
+                    .collect();
+                if present.len() == main.len() {
+                    // Ripping would only produce a file with nowhere to go.
+                    let path = main[0].1.clone();
+                    (main_ids, FilingPlan::AlreadyInLibrary { path })
+                } else if let Some(first) = present.first() {
+                    // Part of the disc is filed and part is not: do not guess.
+                    let path = (*first).clone();
+                    (
+                        main_ids,
+                        FilingPlan::Review {
+                            reason: ReviewReason::DestinationExists { path },
+                        },
+                    )
+                } else {
+                    // An extra already filed is simply not ripped again.
+                    let wanted: Vec<(u32, PathBuf)> = main
+                        .into_iter()
+                        .chain(extras.into_iter().filter(|(_, target)| !target.exists()))
+                        .collect();
+                    (
+                        wanted.iter().map(|(id, _)| *id).collect(),
+                        FilingPlan::File {
+                            library,
+                            targets: wanted.into_iter().map(|(_, target)| target).collect(),
+                        },
+                    )
+                }
+            }
+            (None, None) => (
+                decided.titles,
+                FilingPlan::Review {
+                    reason: ReviewReason::NoMatch,
+                },
+            ),
+        };
+
+        let preferred = [self.settings.language.clone()];
+        let rule = selection_rule(
+            self.settings.tracks,
+            SelectionContext {
+                preferred: &preferred,
+                original: decided.original_language.as_deref(),
+            },
+            titles
+                .iter()
+                .filter_map(|id| find_title(&scan, *id))
+                .flat_map(|t| t.streams.iter()),
+        );
+
+        Ok(Prepared {
+            titles,
+            scan,
+            classification,
+            identification: decided.identification,
+            tv: decided.tv,
+            selection_rule: rule,
+            plan,
+            discdb,
+        })
+    }
+
+    /// Look the disc up on TheDiscDB, when the settings allow, and work out
+    /// its filing from the record if TMDB agrees with it.
+    async fn ask_discdb(
+        &self,
+        drive: &Drive,
+        scan: &DiscScan,
+    ) -> (Option<DiscDbFinding>, Option<from_discdb::DbPlan>) {
+        if !self.settings.discdb {
+            return (None, None);
+        }
+        let Some(content_hash) = self.reader.fingerprint(drive).await else {
+            return (None, None);
+        };
+        let finding = |record: Option<RecordSummary>, used: bool, skipped: Option<DiscDbSkip>| {
+            DiscDbFinding {
+                content_hash: content_hash.clone(),
+                record,
+                used,
+                skipped,
+            }
+        };
+        match self.discdb.lookup(&content_hash).await {
+            Ok(None) => (Some(finding(None, false, None)), None),
+            Err(error) => {
+                let detail = error.to_string();
+                (
+                    Some(finding(
+                        None,
+                        false,
+                        Some(DiscDbSkip::LookupFailed { detail }),
+                    )),
+                    None,
+                )
+            }
+            Ok(Some(record)) => {
+                let summary = Some(RecordSummary::from(&record));
+                match from_discdb::plan(self.meta, &record, scan, self.settings).await {
+                    Ok(plan) => (Some(finding(summary, true, None)), Some(plan)),
+                    Err(skip) => (Some(finding(summary, false, Some(skip))), None),
+                }
+            }
+        }
+    }
+
+    /// Identify the disc from its names and running times.
+    async fn identify(
+        &self,
+        scan: &DiscScan,
+        classification: &Classification,
+        on_event: Events<'_>,
+    ) -> Result<Decided, PipelineError> {
+        let (titles, mut review) = titles_to_rip(scan, classification)?;
         let label = best_label(scan.labels());
         let mut identification = None;
         let mut tv = None;
-        let mut filing: Option<(Library, Vec<PathBuf>)> = None;
+        let mut filing: Option<Destinations> = None;
         // Only trusted from a confident match; without it all audio is kept.
         let mut original_language: Option<String> = None;
 
         match &classification.kind {
             DiscKind::Movie { main, .. } => {
-                let main = find_title(&scan, *main);
+                let main = find_title(scan, *main);
                 let evidence = MovieEvidence {
                     label: &label,
                     duration_secs: main.and_then(|t| t.duration_secs),
@@ -452,22 +642,40 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe> Pipeline<'
                         on_event(PipelineEvent::Identified {
                             identification: found.clone(),
                         });
-                        match found.best().filter(|_| found.confident) {
-                            Some(film) => {
+                        match (found.best().filter(|_| found.confident), main) {
+                            (Some(film), Some(main)) => {
                                 original_language.clone_from(&film.movie.original_language);
-                                let target = MovieName {
+                                let name = MovieName {
                                     title: &film.movie.title,
                                     year: film.movie.year,
                                     tmdb_id: film.movie.id,
-                                }
-                                .file_path(
-                                    &self.settings.movies_dir,
-                                    None,
-                                    "mkv",
-                                );
-                                filing = Some((Library::Movies, vec![target]));
+                                };
+                                let target = name.file_path(&self.settings.movies_dir, None, "mkv");
+                                let extras = if self.settings.extras {
+                                    unnamed_extras(scan, classification)
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(i, id)| {
+                                            let extra = format!("Extra {}", i + 1);
+                                            let path = name.extra_path(
+                                                &self.settings.movies_dir,
+                                                ExtraKind::Extras,
+                                                &extra,
+                                                "mkv",
+                                            );
+                                            (id, path)
+                                        })
+                                        .collect()
+                                } else {
+                                    Vec::new()
+                                };
+                                filing = Some(Destinations {
+                                    library: Library::Movies,
+                                    main: vec![(main.id, target)],
+                                    extras,
+                                });
                             }
-                            None => {
+                            _ => {
                                 review.get_or_insert(if found.candidates.is_empty() {
                                     ReviewReason::NoMatch
                                 } else {
@@ -514,20 +722,25 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe> Pipeline<'
                                     year: series.year,
                                     tmdb_id: series.id,
                                 };
-                                let targets = found
+                                let main = found
                                     .assignments
                                     .iter()
                                     .map(|a| {
-                                        name.episode_path(
+                                        let path = name.episode_path(
                                             shows,
                                             season,
                                             a.episode,
                                             a.last_episode,
                                             "mkv",
-                                        )
+                                        );
+                                        (a.title_id, path)
                                     })
                                     .collect();
-                                filing = Some((Library::Shows, targets));
+                                filing = Some(Destinations {
+                                    library: Library::Shows,
+                                    main,
+                                    extras: Vec::new(),
+                                });
                             }
                             _ => {
                                 review.get_or_insert(ReviewReason::TvUncertain {
@@ -547,49 +760,13 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe> Pipeline<'
             DiscKind::Unknown => {}
         }
 
-        let preferred = [self.settings.language.clone()];
-        let rule = selection_rule(
-            self.settings.tracks,
-            SelectionContext {
-                preferred: &preferred,
-                original: original_language.as_deref(),
-            },
-            titles.iter().flat_map(|t| t.streams.iter()),
-        );
-
-        let plan = match (review, filing) {
-            (Some(reason), _) => FilingPlan::Review { reason },
-            (None, Some((library, targets))) => {
-                let present: Vec<&PathBuf> = targets.iter().filter(|t| t.exists()).collect();
-                if present.len() == targets.len() {
-                    // Ripping would only produce a file with nowhere to go.
-                    FilingPlan::AlreadyInLibrary {
-                        path: targets[0].clone(),
-                    }
-                } else if let Some(first) = present.first() {
-                    // Part of the disc is filed and part is not: do not guess.
-                    FilingPlan::Review {
-                        reason: ReviewReason::DestinationExists {
-                            path: (*first).clone(),
-                        },
-                    }
-                } else {
-                    FilingPlan::File { library, targets }
-                }
-            }
-            (None, None) => FilingPlan::Review {
-                reason: ReviewReason::NoMatch,
-            },
-        };
-
-        Ok(Prepared {
+        Ok(Decided {
             titles: titles.iter().map(|t| t.id).collect(),
-            scan,
-            classification,
             identification,
             tv,
-            selection_rule: rule,
-            plan,
+            review,
+            filing,
+            original_language,
         })
     }
 
@@ -614,6 +791,15 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe> Pipeline<'
             .iter()
             .filter_map(|id| find_title(&prepared.scan, *id))
             .collect();
+
+        // A disc for review keeps MakeMKV's description of it, ready to add
+        // to TheDiscDB once a person has said what it is.
+        if matches!(prepared.plan, FilingPlan::Review { .. }) && !prepared.scan.log.is_empty() {
+            std::fs::create_dir_all(job_dir)?;
+            let mut log = prepared.scan.log.join("\n");
+            log.push('\n');
+            std::fs::write(job_dir.join(SCAN_LOG_FILE), log)?;
+        }
 
         let mut done: Vec<Option<PathBuf>> = vec![None; titles.len()];
         if rip_in_one_run(&prepared.scan, &prepared.titles) {
@@ -829,6 +1015,39 @@ enum Moved {
     Conflict(PathBuf),
 }
 
+/// What identification settled, before checking the library.
+struct Decided {
+    /// The titles to rip if the disc goes to review.
+    titles: Vec<u32>,
+    identification: Option<MovieIdentification>,
+    tv: Option<TvIdentification>,
+    review: Option<ReviewReason>,
+    filing: Option<Destinations>,
+    original_language: Option<String>,
+}
+
+/// Where each title goes: the film or episodes, then any bonus features.
+struct Destinations {
+    library: Library,
+    main: Vec<(u32, PathBuf)>,
+    extras: Vec<(u32, PathBuf)>,
+}
+
+/// Titles set aside as too short or unlike the film that are still long
+/// enough to be bonus features, in the disc's own order. Without TheDiscDB
+/// nothing more is known about them.
+fn unnamed_extras(scan: &DiscScan, classification: &Classification) -> Vec<u32> {
+    let mut extras: Vec<&Title> = classification
+        .dropped
+        .iter()
+        .filter(|(_, reason)| *reason == DropReason::Extra)
+        .filter_map(|(id, _)| find_title(scan, *id))
+        .filter(|t| t.duration_secs.is_some_and(|secs| secs >= MIN_EXTRA_SECS))
+        .collect();
+    extras.sort_by_key(|t| t.original_title_id.unwrap_or(t.id));
+    extras.into_iter().map(|t| t.id).collect()
+}
+
 /// Which titles to rip, and a reason for review if the disc's shape alone
 /// rules out filing it unseen.
 fn titles_to_rip<'s>(
@@ -1003,6 +1222,8 @@ mod tests {
         ripped_all: Mutex<Vec<String>>,
         /// A title a one-run rip fails to save (a one-title rip still works).
         all_misses: Option<u32>,
+        /// TheDiscDB fingerprint of the disc, if it is mounted.
+        fingerprint: Option<String>,
     }
 
     impl FakeReader {
@@ -1013,6 +1234,7 @@ mod tests {
                 ripped: Mutex::new(Vec::new()),
                 ripped_all: Mutex::new(Vec::new()),
                 all_misses: None,
+                fingerprint: None,
             }
         }
 
@@ -1040,6 +1262,10 @@ mod tests {
     }
 
     impl DiscReader for FakeReader {
+        async fn fingerprint(&self, _drive: &Drive) -> Option<String> {
+            self.fingerprint.clone()
+        }
+
         async fn scan(
             &self,
             _drive: u32,
@@ -1211,6 +1437,7 @@ mod tests {
                 })
                 .collect(),
             messages: Vec::new(),
+            log: Vec::new(),
         }
     }
 
@@ -1223,10 +1450,32 @@ mod tests {
         .with_original_language(9500, "fr")
     }
 
+    /// TheDiscDB with at most one record, for the fingerprint `HASH`.
+    #[derive(Default)]
+    struct FakeDb {
+        record: Option<discdb::DiscRecord>,
+        down: bool,
+    }
+
+    const HASH: &str = "0123456789ABCDEF0123456789ABCDEF";
+
+    impl DiscDatabase for FakeDb {
+        async fn lookup(
+            &self,
+            content_hash: &str,
+        ) -> Result<Option<discdb::DiscRecord>, discdb::DiscDbError> {
+            if self.down {
+                return Err(discdb::DiscDbError::Http(503));
+            }
+            Ok(self.record.clone().filter(|_| content_hash == HASH))
+        }
+    }
+
     struct World {
         _dir: TempDir,
         settings: Settings,
         drive: Drive,
+        discdb: FakeDb,
     }
 
     fn world() -> World {
@@ -1254,6 +1503,7 @@ mod tests {
                 disc_name: "DISC".into(),
                 device: Some("/dev/rdisk9".into()),
             },
+            discdb: FakeDb::default(),
         }
     }
 
@@ -1283,6 +1533,7 @@ mod tests {
             meta,
             tray: &tray,
             probe: &probe,
+            discdb: &world.discdb,
             settings: &world.settings,
         }
         .process(&world.drive, "job-1", &CancellationToken::new(), &mut |e| {
@@ -1782,6 +2033,7 @@ mod tests {
             meta: &meta,
             tray: &tray,
             probe: &probe,
+            discdb: &w.discdb,
             settings: &w.settings,
         };
         let cancel = CancellationToken::new();
@@ -1880,5 +2132,363 @@ mod tests {
         let run = run(&w, disc("EMPTY", "EMPTY", &[])).await;
         assert!(matches!(run.result, Err(PipelineError::NothingToRip)));
         assert!(run.reader.ripped_titles().is_empty());
+    }
+
+    // ---- TheDiscDB ------------------------------------------------------
+
+    use crate::identify::discdb::{
+        DiscRecord, ItemKind, MediaKind, RecordItem, RecordMedia, RecordTitle,
+    };
+
+    /// One described title: the DVD title number, its length in minutes
+    /// (as `disc()` makes them), what it is and what it is called.
+    struct Described<'a> {
+        source: u32,
+        minutes: f64,
+        kind: ItemKind,
+        title: &'a str,
+        episodes: Option<(u32, u32)>,
+    }
+
+    fn described(source: u32, minutes: f64, kind: ItemKind, title: &str) -> Described<'_> {
+        Described {
+            source,
+            minutes,
+            kind,
+            title,
+            episodes: None,
+        }
+    }
+
+    fn episode(source: u32, minutes: f64, title: &str, number: u32) -> Described<'_> {
+        Described {
+            episodes: Some((number, number)),
+            ..described(source, minutes, ItemKind::Episode, title)
+        }
+    }
+
+    fn record(kind: MediaKind, title: &str, tmdb_id: u64, titles: &[Described<'_>]) -> DiscRecord {
+        DiscRecord {
+            content_hash: HASH.to_owned(),
+            media: RecordMedia {
+                title: title.to_owned(),
+                year: None,
+                kind,
+                tmdb_id: Some(tmdb_id),
+            },
+            release: Some("Special Edition".to_owned()),
+            disc: Some("Disc 1".to_owned()),
+            titles: titles
+                .iter()
+                .enumerate()
+                .map(|(i, d)| RecordTitle {
+                    index: i as u32,
+                    source_file: Some(format!("{:02}", d.source)),
+                    duration_secs: Some((d.minutes * 60.0) as u32),
+                    size_bytes: None,
+                    item: Some(RecordItem {
+                        title: d.title.to_owned(),
+                        kind: d.kind,
+                        season: d.episodes.map(|_| 2),
+                        episodes: d.episodes,
+                    }),
+                })
+                .collect(),
+        }
+    }
+
+    /// A world with TheDiscDB turned on and holding `record`.
+    fn world_with(record: DiscRecord) -> World {
+        let mut w = world();
+        w.settings.discdb = true;
+        w.discdb.record = Some(record);
+        w
+    }
+
+    async fn run_mounted(world: &World, scan: DiscScan) -> Run {
+        run_with(world, scan, &meta(), |reader, _, _| {
+            reader.fingerprint = Some(HASH.to_owned());
+        })
+        .await
+    }
+
+    fn bridget_record(titles: &[Described<'_>]) -> DiscRecord {
+        record(MediaKind::Movie, "Bridget Jones's Diary", 634, titles)
+    }
+
+    fn filed(report: &DiscReport) -> Vec<String> {
+        let Outcome::Filed { paths } = &report.outcome else {
+            panic!("not filed: {:?}", report.outcome);
+        };
+        paths
+            .iter()
+            .map(|p| p.components().rev().take(2).collect::<Vec<_>>())
+            .map(|parts| {
+                parts
+                    .iter()
+                    .rev()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_disc_named_by_the_disc_db_is_filed_even_with_a_useless_label() {
+        let w = world_with(bridget_record(&[described(
+            1,
+            93.1,
+            ItemKind::MainMovie,
+            "Bridget Jones's Diary",
+        )]));
+        let run = run_mounted(&w, disc("DVD_VIDEO", "DVD_VIDEO", &[93.1, 12.0, 4.0])).await;
+        let report = run.result.unwrap();
+        assert_eq!(
+            filed(&report),
+            [
+                "Bridget Jones's Diary (2001) [tmdbid-634]/Bridget Jones's Diary (2001) [tmdbid-634].mkv"
+            ]
+        );
+        let finding = report.discdb.unwrap();
+        assert!(finding.used);
+        assert_eq!(finding.content_hash, HASH);
+        assert_eq!(
+            finding.record.unwrap().release.as_deref(),
+            Some("Special Edition")
+        );
+        assert_eq!(run.reader.ripped_titles(), [0]);
+    }
+
+    #[tokio::test]
+    async fn the_record_is_ignored_when_the_setting_is_off() {
+        let mut w = world_with(bridget_record(&[described(
+            1,
+            93.1,
+            ItemKind::MainMovie,
+            "Bridget Jones's Diary",
+        )]));
+        w.settings.discdb = false;
+        let run = run_mounted(&w, disc("DVD_VIDEO", "DVD_VIDEO", &[93.1])).await;
+        let report = run.result.unwrap();
+        assert_eq!(report.discdb, None);
+        assert!(matches!(report.outcome, Outcome::NeedsReview { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_record_tmdb_disagrees_with_is_set_aside_for_the_label() {
+        // The record points at the sequel, which runs 108 minutes.
+        let w = world_with(record(
+            MediaKind::Movie,
+            "Bridget Jones: The Edge of Reason",
+            9001,
+            &[described(1, 93.1, ItemKind::MainMovie, "Edge of Reason")],
+        ));
+        let run = run_mounted(&w, bridget()).await;
+        let report = run.result.unwrap();
+        let finding = report.discdb.clone().unwrap();
+        assert!(!finding.used);
+        assert_eq!(finding.skipped, Some(DiscDbSkip::TmdbDisagrees));
+        // The label still identifies it.
+        assert_eq!(
+            filed(&report),
+            [
+                "Bridget Jones's Diary (2001) [tmdbid-634]/Bridget Jones's Diary (2001) [tmdbid-634].mkv"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_record_for_another_pressing_is_set_aside() {
+        let w = world_with(bridget_record(&[described(
+            1,
+            99.0,
+            ItemKind::MainMovie,
+            "Bridget Jones's Diary",
+        )]));
+        let report = run_mounted(&w, bridget()).await.result.unwrap();
+        assert_eq!(
+            report.discdb.unwrap().skipped,
+            Some(DiscDbSkip::TitlesDiffer)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_disc_db_being_down_does_not_stop_the_disc() {
+        let mut w = world_with(bridget_record(&[]));
+        w.discdb.down = true;
+        let report = run_mounted(&w, bridget()).await.result.unwrap();
+        assert!(matches!(
+            report.discdb.unwrap().skipped,
+            Some(DiscDbSkip::LookupFailed { .. })
+        ));
+        assert!(matches!(report.outcome, Outcome::Filed { .. }));
+    }
+
+    #[tokio::test]
+    async fn cuts_of_a_film_are_filed_as_versions() {
+        let w = world_with(bridget_record(&[
+            described(
+                1,
+                110.0,
+                ItemKind::MainMovie,
+                "Bridget Jones's Diary (Extended Cut)",
+            ),
+            described(2, 93.1, ItemKind::MainMovie, "Bridget Jones's Diary"),
+        ]));
+        let run = run_mounted(&w, disc("DVD_VIDEO", "DVD_VIDEO", &[110.0, 93.1])).await;
+        let report = run.result.unwrap();
+        // The one matching TMDB's running time is the film itself.
+        assert_eq!(
+            filed(&report),
+            [
+                "Bridget Jones's Diary (2001) [tmdbid-634]/Bridget Jones's Diary (2001) [tmdbid-634].mkv",
+                "Bridget Jones's Diary (2001) [tmdbid-634]/Bridget Jones's Diary (2001) [tmdbid-634] - Extended Cut.mkv",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn two_different_films_on_one_disc_go_to_review() {
+        let w = world_with(bridget_record(&[
+            described(1, 93.1, ItemKind::MainMovie, "Bridget Jones's Diary"),
+            described(2, 117.0, ItemKind::MainMovie, "Amélie"),
+        ]));
+        let report = run_mounted(&w, disc("DVD_VIDEO", "DVD_VIDEO", &[93.1, 117.0]))
+            .await
+            .result
+            .unwrap();
+        assert_eq!(
+            report.discdb.unwrap().skipped,
+            Some(DiscDbSkip::SeveralFilms)
+        );
+        assert!(matches!(report.outcome, Outcome::NeedsReview { .. }));
+    }
+
+    #[tokio::test]
+    async fn extras_are_filed_by_kind_when_wanted() {
+        let mut w = world_with(bridget_record(&[
+            described(1, 93.1, ItemKind::MainMovie, "Bridget Jones's Diary"),
+            described(2, 12.0, ItemKind::Featurette, "The Making Of"),
+            described(3, 4.0, ItemKind::Trailer, "Theatrical Trailer"),
+            described(4, 2.5, ItemKind::Trailer, "Amélie"),
+            described(5, 9.0, ItemKind::DeletedScene, "Deleted Scenes - Play All"),
+            described(6, 3.0, ItemKind::DeletedScene, "Daniel's Office"),
+            described(7, 2.0, ItemKind::Other, "Studio Logo"),
+        ]));
+        w.settings.extras = true;
+        let run = run_mounted(
+            &w,
+            disc(
+                "DVD_VIDEO",
+                "DVD_VIDEO",
+                &[93.1, 12.0, 4.0, 2.5, 9.0, 3.0, 2.0],
+            ),
+        )
+        .await;
+        let report = run.result.unwrap();
+        assert_eq!(
+            filed(&report),
+            [
+                "Bridget Jones's Diary (2001) [tmdbid-634]/Bridget Jones's Diary (2001) [tmdbid-634].mkv",
+                "featurettes/The Making Of.mkv",
+                "trailers/Theatrical Trailer.mkv",
+                "deleted scenes/Daniel's Office.mkv",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn without_the_disc_db_extras_are_filed_as_plain_extras() {
+        let mut w = world();
+        w.settings.extras = true;
+        let run = run(&w, bridget()).await;
+        assert_eq!(
+            filed(&run.result.unwrap()),
+            [
+                "Bridget Jones's Diary (2001) [tmdbid-634]/Bridget Jones's Diary (2001) [tmdbid-634].mkv",
+                "extras/Extra 1.mkv",
+                "extras/Extra 2.mkv",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_extra_already_filed_is_not_ripped_again() {
+        let mut w = world();
+        w.settings.extras = true;
+        let folder = w
+            .settings
+            .movies_dir
+            .join("Bridget Jones's Diary (2001) [tmdbid-634]/extras");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Extra 1.mkv"), "old").unwrap();
+        let report = run(&w, bridget()).await.result.unwrap();
+        assert_eq!(
+            filed(&report),
+            [
+                "Bridget Jones's Diary (2001) [tmdbid-634]/Bridget Jones's Diary (2001) [tmdbid-634].mkv",
+                "extras/Extra 2.mkv",
+            ]
+        );
+    }
+
+    fn friends_record(names: &[&str]) -> DiscRecord {
+        let titles: Vec<Described> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| episode(i as u32 + 1, 22.0, name, i as u32 + 1))
+            .collect();
+        record(MediaKind::Series, "Friends", 100, &titles)
+    }
+
+    #[tokio::test]
+    async fn episodes_named_by_the_disc_db_are_filed() {
+        let w = world_with(friends_record(&["Episode 1", "Episode 2", "Episode 3"]));
+        let report = run_mounted(&w, disc("DVD_VIDEO", "DVD_VIDEO", &[22.0, 22.0, 22.0]))
+            .await
+            .result
+            .unwrap();
+        assert_eq!(
+            filed(&report),
+            [
+                "Season 02/Friends (1994) S02E01.mkv",
+                "Season 02/Friends (1994) S02E02.mkv",
+                "Season 02/Friends (1994) S02E03.mkv",
+            ]
+        );
+        assert!(report.discdb.unwrap().used);
+    }
+
+    #[tokio::test]
+    async fn a_compilation_filed_under_the_wrong_series_is_caught_by_episode_names() {
+        // Episodes of another show, recorded under Friends' TMDB id.
+        let w = world_with(friends_record(&[
+            "Puppy Ciao",
+            "Cruisin'",
+            "Day of the Flecko",
+        ]));
+        let report = run_mounted(&w, disc("DVD_VIDEO", "DVD_VIDEO", &[22.0, 22.0, 22.0]))
+            .await
+            .result
+            .unwrap();
+        assert_eq!(
+            report.discdb.unwrap().skipped,
+            Some(DiscDbSkip::TmdbDisagrees)
+        );
+        assert!(matches!(report.outcome, Outcome::NeedsReview { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_disc_for_review_keeps_makemkvs_description_for_the_disc_db() {
+        let w = world();
+        let mut scan = disc("DVD_VIDEO", "DVD_VIDEO", &[93.1]);
+        scan.log = vec!["CINFO:2,0,\"DVD_VIDEO\"".to_owned(), "TCOUNT:1".to_owned()];
+        let report = run(&w, scan).await.result.unwrap();
+        assert!(matches!(report.outcome, Outcome::NeedsReview { .. }));
+        assert_eq!(
+            std::fs::read_to_string(report.job_dir.join(SCAN_LOG_FILE)).unwrap(),
+            "CINFO:2,0,\"DVD_VIDEO\"\nTCOUNT:1\n"
+        );
     }
 }

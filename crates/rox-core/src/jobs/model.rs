@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use super::from_discdb::DiscDbFinding;
 use crate::identify::MovieCandidate;
 use crate::makemkv::DriveState;
 
@@ -131,6 +132,13 @@ pub struct Job {
     /// the rip is filed as soon as it is done instead of waiting in review.
     #[serde(default)]
     pub chosen_during_rip: bool,
+    /// What TheDiscDB said about the disc, when it was asked.
+    #[serde(default)]
+    pub discdb: Option<DiscDbFinding>,
+    /// MakeMKV's description of the disc, kept while it waits for review so
+    /// it can be added to TheDiscDB.
+    #[serde(default)]
+    pub scan_log: Option<PathBuf>,
 }
 
 impl Job {
@@ -153,6 +161,8 @@ impl Job {
             target: None,
             note: None,
             chosen_during_rip: false,
+            discdb: None,
+            scan_log: None,
         }
     }
 

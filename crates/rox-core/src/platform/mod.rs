@@ -115,6 +115,87 @@ async fn eject_impl(_device: Option<&str>) -> Result<(), EjectError> {
     Err(EjectError::Unsupported)
 }
 
+/// Where the disc in the drive `device` (as reported by MakeMKV) is mounted,
+/// so its files can be read. `None` when it is not mounted, as when Linux
+/// has not been set up to mount discs by itself.
+pub async fn disc_mount_point(device: &str) -> Option<PathBuf> {
+    mount_point_impl(device).await
+}
+
+#[cfg(target_os = "macos")]
+async fn mount_point_impl(device: &str) -> Option<PathBuf> {
+    let output = Command::new("mount").output().await.ok()?;
+    // MakeMKV reports the raw node (/dev/rdiskN); the mount table has /dev/diskN.
+    let device = device.replace("/dev/rdisk", "/dev/disk");
+    find_mount(&String::from_utf8_lossy(&output.stdout), &device)
+}
+
+#[cfg(target_os = "linux")]
+async fn mount_point_impl(device: &str) -> Option<PathBuf> {
+    let table = tokio::fs::read_to_string("/proc/self/mounts").await.ok()?;
+    // A symlink such as /dev/cdrom names the same drive as /dev/sr0.
+    let real = std::fs::canonicalize(device)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| device.to_owned());
+    table.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let (source, target) = (fields.next()?, fields.next()?);
+        (source == device || source == real).then(|| PathBuf::from(unescape_mount_path(target)))
+    })
+}
+
+/// MakeMKV names a Windows drive by its letter (`D:`).
+#[cfg(windows)]
+async fn mount_point_impl(device: &str) -> Option<PathBuf> {
+    let letter = device.trim().trim_end_matches('\\');
+    let is_letter = letter.len() == 2
+        && letter.ends_with(':')
+        && letter
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic());
+    is_letter.then(|| PathBuf::from(format!("{letter}\\")))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+async fn mount_point_impl(_device: &str) -> Option<PathBuf> {
+    None
+}
+
+/// Find `device` in macOS's `mount` output, whose lines read
+/// `/dev/disk5 on /Volumes/NAME (udf, local, read-only)`.
+#[cfg(any(target_os = "macos", test))]
+fn find_mount(table: &str, device: &str) -> Option<PathBuf> {
+    table.lines().find_map(|line| {
+        let (source, rest) = line.split_once(" on ")?;
+        // A volume name may itself hold " (", so cut at the last one.
+        let (target, _) = rest.rsplit_once(" (")?;
+        (source == device).then(|| PathBuf::from(target))
+    })
+}
+
+/// `/proc/mounts` writes spaces and some other characters as octal escapes.
+#[cfg(any(target_os = "linux", test))]
+fn unescape_mount_path(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\'
+            && let Some(digits) = bytes.get(i + 1..i + 4)
+            && let Ok(digits) = std::str::from_utf8(digits)
+            && let Ok(code) = u8::from_str_radix(digits, 8)
+        {
+            out.push(code);
+            i += 4;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// True while a `makemkvcon` is writing into `dir`: one left running when the
 /// app closed in the middle of a rip. Found by the folder in its arguments.
 pub async fn makemkv_writing_into(dir: &Path) -> bool {
@@ -177,6 +258,30 @@ async fn run(tool: &'static str, args: &[&str]) -> Result<(), EjectError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn disc_is_found_in_the_macos_mount_table() {
+        use super::find_mount;
+        let table = "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\n\
+                     /dev/disk5 on /Volumes/BLACK ADDER (II) (udf, local, nodev, read-only)\n\
+                     /dev/disk50 on /Volumes/OTHER (udf, local)\n";
+        assert_eq!(
+            find_mount(table, "/dev/disk5"),
+            Some(std::path::PathBuf::from("/Volumes/BLACK ADDER (II)"))
+        );
+        assert_eq!(find_mount(table, "/dev/disk6"), None);
+    }
+
+    #[test]
+    fn linux_mount_paths_are_unescaped() {
+        use super::unescape_mount_path;
+        assert_eq!(
+            unescape_mount_path("/media/me/MY\\040DISC"),
+            "/media/me/MY DISC"
+        );
+        assert_eq!(unescape_mount_path("/media/odd\\"), "/media/odd\\");
+        assert_eq!(unescape_mount_path("/média/x"), "/média/x");
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn only_makemkvcon_itself_counts_as_a_leftover_rip() {

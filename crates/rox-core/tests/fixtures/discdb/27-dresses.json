@@ -1,0 +1,310 @@
+{
+ "global_disc_id": "54C28F2241D5BF681BE172D5DA936D23",
+ "format": "DVD",
+ "content_hash": "B9979DCC94B95869B2B200084393F6AA",
+ "media": {
+  "title": "27 Dresses",
+  "full_title": "27 Dresses",
+  "year": 2008,
+  "type": "Movie",
+  "external_ids": {
+   "tmdb": "6557",
+   "imdb": "tt0988595"
+  }
+ },
+ "release": {
+  "slug": "2008-widescreen-dvd",
+  "title": "Widescreen DVD",
+  "year": 2008,
+  "region_code": "1",
+  "locale": "en-us",
+  "upc": "024543506591"
+ },
+ "disc": {
+  "slug": "dvd",
+  "name": "DVD",
+  "index": 1
+ },
+ "titles": [
+  {
+   "index": 0,
+   "source_file": "01",
+   "segment_map": "1-25,26-36,37",
+   "duration": "1:50:27",
+   "display_size": "5.6 GB",
+   "size": 6092357632,
+   "file_name": "27 Dresses (2008) [480p].mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "27 Dresses",
+    "type": "MainMovie"
+   }
+  },
+  {
+   "index": 1,
+   "source_file": "02",
+   "segment_map": "1,2,3,4",
+   "duration": "0:07:06",
+   "display_size": "228.8 MB",
+   "size": 239933440,
+   "file_name": "previews - play all.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "previews - play all",
+    "type": "Trailer"
+   }
+  },
+  {
+   "index": 2,
+   "source_file": "03",
+   "segment_map": "1,2",
+   "duration": "0:00:10",
+   "display_size": "6.5 MB",
+   "size": 6875136,
+   "file_name": "inside look intro.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "inside look intro",
+    "type": "Other"
+   }
+  },
+  {
+   "index": 3,
+   "source_file": "04",
+   "segment_map": "1,2",
+   "duration": "0:02:08",
+   "display_size": "63.5 MB",
+   "size": 66592768,
+   "file_name": "What Happens In Vegas - Inside Look.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "What Happens In Vegas - Inside Look",
+    "type": "Trailer"
+   }
+  },
+  {
+   "index": 4,
+   "source_file": "05",
+   "segment_map": "1-2,3",
+   "duration": "0:14:32",
+   "display_size": "545.4 MB",
+   "size": 571914240,
+   "file_name": "The Wedding Party.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "The Wedding Party",
+    "type": "Featurette"
+   }
+  },
+  {
+   "index": 5,
+   "source_file": "06",
+   "segment_map": "1,2",
+   "duration": "0:06:44",
+   "display_size": "256.4 MB",
+   "size": 268929024,
+   "file_name": "You'll Never Wear That Again.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "You'll Never Wear That Again",
+    "type": "Featurette"
+   }
+  },
+  {
+   "index": 6,
+   "source_file": "07",
+   "segment_map": "1,2",
+   "duration": "0:04:36",
+   "display_size": "172.2 MB",
+   "size": 180662272,
+   "file_name": "Jane's World.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "Jane's World",
+    "type": "Featurette"
+   }
+  },
+  {
+   "index": 7,
+   "source_file": "08",
+   "segment_map": "1,2",
+   "duration": "0:05:06",
+   "display_size": "191.0 MB",
+   "size": 200306688,
+   "file_name": "The Running Of The Brides.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "The Running Of The Brides",
+    "type": "Featurette"
+   }
+  },
+  {
+   "index": 8,
+   "source_file": "09",
+   "segment_map": "1-4,5",
+   "duration": "0:04:00",
+   "display_size": "145.6 MB",
+   "size": 152774656,
+   "file_name": "Deleted Scenes - Play All.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "Deleted Scenes - Play All",
+    "type": "DeletedScene"
+   }
+  },
+  {
+   "index": 9,
+   "source_file": "10",
+   "segment_map": "1,2",
+   "duration": "0:00:28",
+   "display_size": "16.4 MB",
+   "size": 17242112,
+   "file_name": "Jane Hails A Cab.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "Jane Hails A Cab",
+    "type": "DeletedScene"
+   }
+  },
+  {
+   "index": 10,
+   "source_file": "11",
+   "segment_map": "1,2",
+   "duration": "0:01:15",
+   "display_size": "45.1 MB",
+   "size": 47312896,
+   "file_name": "Tess' Bridesmaid Dresses.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "Tess' Bridesmaid Dresses",
+    "type": "DeletedScene"
+   }
+  },
+  {
+   "index": 11,
+   "source_file": "12",
+   "segment_map": "1,2",
+   "duration": "0:02:11",
+   "display_size": "82.9 MB",
+   "size": 87017472,
+   "file_name": "The Rescue Of Gatsby.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "The Rescue Of Gatsby",
+    "type": "DeletedScene"
+   }
+  },
+  {
+   "index": 12,
+   "source_file": "13",
+   "segment_map": "1,2,3,4-5,6",
+   "duration": "0:08:32",
+   "display_size": "297.1 MB",
+   "size": 311615488,
+   "file_name": "Trailers - Play All.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "Trailers - Play All",
+    "type": "Trailer"
+   }
+  },
+  {
+   "index": 13,
+   "source_file": "14",
+   "segment_map": "1,2",
+   "duration": "0:02:24",
+   "display_size": "68.1 MB",
+   "size": 71479296,
+   "file_name": "Lars And The Real Girl.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "Lars And The Real Girl",
+    "type": "Trailer"
+   }
+  },
+  {
+   "index": 14,
+   "source_file": "15",
+   "segment_map": "1,2",
+   "duration": "0:02:37",
+   "display_size": "98.6 MB",
+   "size": 103477248,
+   "file_name": "Moondance Alexander.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "Moondance Alexander",
+    "type": "Trailer"
+   }
+  },
+  {
+   "index": 15,
+   "source_file": "16",
+   "segment_map": "1,2",
+   "duration": "0:02:27",
+   "display_size": "74.8 MB",
+   "size": 78501888,
+   "file_name": "Bonneville.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "Bonneville",
+    "type": "Trailer"
+   }
+  },
+  {
+   "index": 16,
+   "source_file": "17",
+   "segment_map": "1,2",
+   "duration": "0:00:32",
+   "display_size": "23.7 MB",
+   "size": 24895488,
+   "file_name": "Burn Notice - Season 1.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "Burn Notice - Season 1",
+    "type": "Trailer"
+   }
+  },
+  {
+   "index": 17,
+   "source_file": "18",
+   "segment_map": "1,2",
+   "duration": "0:00:32",
+   "display_size": "31.7 MB",
+   "size": 33302528,
+   "file_name": "Bones Network Trailer.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "Bones Network Trailer",
+    "type": "Trailer"
+   }
+  },
+  {
+   "index": 18,
+   "source_file": "19",
+   "segment_map": "1,2",
+   "duration": "0:00:09",
+   "display_size": "6.0 MB",
+   "size": 6336512,
+   "file_name": "fox logo.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "fox logo",
+    "type": "Other"
+   }
+  },
+  {
+   "index": 19,
+   "source_file": "20",
+   "segment_map": "1,2",
+   "duration": "0:00:13",
+   "display_size": "11.6 MB",
+   "size": 12255232,
+   "file_name": "dds logo.mkv",
+   "resolution": "480p",
+   "item": {
+    "title": "dds logo",
+    "type": "Other"
+   }
+  }
+ ]
+}

@@ -38,6 +38,32 @@ pub struct MovieDetails {
     pub poster_path: Option<String>,
     #[serde(default)]
     pub overview: Option<String>,
+    #[serde(default)]
+    pub original_title: Option<String>,
+    /// Two-letter code of the language the film was made in (`en`, `fr`).
+    #[serde(default)]
+    pub original_language: Option<String>,
+    #[serde(default)]
+    pub popularity: f64,
+    #[serde(default)]
+    pub vote_count: u32,
+}
+
+impl MovieDetails {
+    /// The same film as a search would have listed it.
+    pub fn summary(&self) -> MovieSummary {
+        MovieSummary {
+            id: self.id,
+            title: self.title.clone(),
+            original_title: self.original_title.clone(),
+            original_language: self.original_language.clone(),
+            year: self.year,
+            popularity: self.popularity,
+            vote_count: self.vote_count,
+            poster_path: self.poster_path.clone(),
+            overview: self.overview.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -101,6 +127,31 @@ pub struct SeriesDetails {
     pub poster_path: Option<String>,
     #[serde(default)]
     pub overview: Option<String>,
+    #[serde(default)]
+    pub original_name: Option<String>,
+    /// Two-letter code of the language the series was made in.
+    #[serde(default)]
+    pub original_language: Option<String>,
+    #[serde(default)]
+    pub popularity: f64,
+    #[serde(default)]
+    pub vote_count: u32,
+}
+
+impl SeriesDetails {
+    /// The same series as a search would have listed it.
+    pub fn summary(&self) -> SeriesSummary {
+        SeriesSummary {
+            id: self.id,
+            name: self.name.clone(),
+            original_name: self.original_name.clone(),
+            year: self.year,
+            popularity: self.popularity,
+            vote_count: self.vote_count,
+            poster_path: self.poster_path.clone(),
+            original_language: self.original_language.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,6 +455,10 @@ impl From<SeriesDto> for SeriesDetails {
                 .collect(),
             poster_path: non_empty(dto.poster_path),
             overview: non_empty(dto.overview),
+            original_name: non_empty(dto.original_name),
+            original_language: non_empty(dto.original_language),
+            popularity: dto.popularity,
+            vote_count: dto.vote_count,
         }
     }
 }
@@ -443,6 +498,10 @@ impl From<MovieDto> for MovieDetails {
             imdb_id: non_empty(dto.imdb_id),
             poster_path: non_empty(dto.poster_path),
             overview: non_empty(dto.overview),
+            original_title: non_empty(dto.original_title),
+            original_language: non_empty(dto.original_language),
+            popularity: dto.popularity,
+            vote_count: dto.vote_count,
         }
     }
 }

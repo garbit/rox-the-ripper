@@ -123,7 +123,7 @@ pub struct Stream {
 }
 
 /// One title on a disc (a film, an episode, an extra).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Title {
     /// Index among titles that passed the `--minlength` filter. It is only
     /// valid for a later `mkv` call made with the same `--minlength`.
@@ -148,7 +148,7 @@ impl Title {
 }
 
 /// The result of `makemkvcon info` for one disc.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DiscScan {
     pub name: Option<String>,
     pub volume_name: Option<String>,
@@ -157,6 +157,10 @@ pub struct DiscScan {
     pub min_length_secs: u32,
     pub titles: Vec<Title>,
     pub messages: Vec<Message>,
+    /// MakeMKV's output, line by line, as TheDiscDB accepts it when a disc
+    /// is contributed. Not kept in job records.
+    #[serde(skip)]
+    pub log: Vec<String>,
 }
 
 impl DiscScan {
@@ -271,6 +275,7 @@ impl ScanBuilder {
             min_length_secs,
             titles,
             messages: self.messages,
+            log: Vec::new(),
         }
     }
 }

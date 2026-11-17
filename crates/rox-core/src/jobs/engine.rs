@@ -20,11 +20,12 @@ use super::model::{
     Progress, ReviewReason, RippedTitle, Snapshot, Stage, Status,
 };
 use super::pipeline::{
-    self, FileProbe, FilingPlan, Library, Pipeline, PipelineError, PipelineEvent, Tray,
-    check_running_time,
+    self, FileProbe, FilingPlan, Library, Pipeline, PipelineError, PipelineEvent, SCAN_LOG_FILE,
+    Tray, check_running_time,
 };
 use super::store;
 use crate::classify::DiscKind;
+use crate::identify::discdb::DiscDb;
 use crate::identify::{
     Metadata, MetadataError, MovieDetails, MovieSummary, Season, SeriesDetails, SeriesSummary,
     Tmdb, TvMetadata, best_label,
@@ -973,11 +974,15 @@ impl Engine {
             Err(error) => Lookup::Unavailable(error),
         };
         let tray = HostTray(host);
+        // Only asked when the settings allow; a client that cannot be built
+        // just means no lookup.
+        let discdb = settings.discdb.then(|| DiscDb::new().ok()).flatten();
         let pipeline = Pipeline {
             reader: makemkv,
             meta: &meta,
             tray: &tray,
             probe: &FileProbe,
+            discdb: &discdb,
             settings,
         };
 
@@ -1059,6 +1064,7 @@ impl Engine {
                 .unwrap_or_default();
             job.choice = choice;
             job.note = note;
+            job.discdb.clone_from(&prepared.discdb);
         });
 
         if let FilingPlan::AlreadyInLibrary { path } = &prepared.plan {
@@ -1075,6 +1081,10 @@ impl Engine {
             })
             .await
             .map_err(|error| Stop::from_pipeline(error, settings))?;
+        let scan_log = staging.join(SCAN_LOG_FILE);
+        if scan_log.is_file() {
+            self.update_job(id, |job| job.scan_log = Some(scan_log));
+        }
         for (title_id, file) in prepared.titles.iter().zip(files) {
             let size = fs::metadata(&file).map(|m| m.len()).ok();
             self.update_job(id, |job| {
@@ -1917,6 +1927,8 @@ fn remove_job_files(job: &Job) {
 /// empty per-title folders, then the folder itself. `remove_dir` refuses a
 /// folder with anything in it, so a file that is still there stays.
 fn tidy_staging(dir: &Path) {
+    // Kept only so the disc could be added to TheDiscDB from review.
+    let _ = fs::remove_file(dir.join(SCAN_LOG_FILE));
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();

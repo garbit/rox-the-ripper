@@ -10,6 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 const MAX_COMPONENT_CHARS: usize = 180;
 
 const RESERVED: &[&str] = &[
@@ -123,16 +125,18 @@ impl MovieName<'_> {
         library_root.join(&folder).join(file)
     }
 
-    /// Path of a bonus feature in the film's `extras` folder.
-    pub fn extra_path(&self, library_root: &Path, name: &str, extension: &str) -> PathBuf {
+    /// Path of a bonus feature in the film's folder for its kind.
+    pub fn extra_path(
+        &self,
+        library_root: &Path,
+        kind: ExtraKind,
+        name: &str,
+        extension: &str,
+    ) -> PathBuf {
         library_root
             .join(self.folder_name())
-            .join("extras")
-            .join(format!(
-                "{}.{}",
-                sanitize_component(name),
-                clean_extension(extension)
-            ))
+            .join(kind.folder())
+            .join(extra_file(name, extension))
     }
 }
 
@@ -172,6 +176,63 @@ impl SeriesName<'_> {
             .join(format!("Season {season:02}"))
             .join(file)
     }
+
+    /// Path of a bonus feature that came on a season's disc, in that
+    /// season's folder for its kind.
+    pub fn season_extra_path(
+        &self,
+        library_root: &Path,
+        season: u32,
+        kind: ExtraKind,
+        name: &str,
+        extension: &str,
+    ) -> PathBuf {
+        library_root
+            .join(self.folder_name())
+            .join(format!("Season {season:02}"))
+            .join(kind.folder())
+            .join(extra_file(name, extension))
+    }
+}
+
+/// The kinds of bonus feature Jellyfin tells apart, each by its own folder
+/// beside the film or inside the season.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtraKind {
+    /// Anything without a more specific kind.
+    Extras,
+    BehindTheScenes,
+    DeletedScenes,
+    Featurettes,
+    Interviews,
+    Scenes,
+    Shorts,
+    Trailers,
+}
+
+impl ExtraKind {
+    /// Jellyfin's name for the folder.
+    pub fn folder(self) -> &'static str {
+        match self {
+            Self::Extras => "extras",
+            Self::BehindTheScenes => "behind the scenes",
+            Self::DeletedScenes => "deleted scenes",
+            Self::Featurettes => "featurettes",
+            Self::Interviews => "interviews",
+            Self::Scenes => "scenes",
+            Self::Shorts => "shorts",
+            Self::Trailers => "trailers",
+        }
+    }
+}
+
+fn extra_file(name: &str, extension: &str) -> String {
+    format!(
+        "{}.{}",
+        sanitize_component(name),
+        clean_extension(extension)
+    )
 }
 
 #[cfg(test)]
@@ -256,7 +317,12 @@ mod tests {
             )
         );
         assert_eq!(
-            movie.extra_path(Path::new("/lib/Movies"), "Extra 1", "mkv"),
+            movie.extra_path(
+                Path::new("/lib/Movies"),
+                ExtraKind::Extras,
+                "Extra 1",
+                "mkv"
+            ),
             Path::new("/lib/Movies/Bridget Jones's Diary (2001) [tmdbid-634]/extras/Extra 1.mkv")
         );
     }
@@ -306,6 +372,12 @@ mod tests {
             series.episode_path(root, 12, 104, None, ""),
             Path::new(
                 "/lib/Shows/Friends (1994) [tmdbid-1668]/Season 12/Friends (1994) S12E104.mkv"
+            )
+        );
+        assert_eq!(
+            series.season_extra_path(root, 2, ExtraKind::DeletedScenes, "Gag Reel: Part 1", "mkv"),
+            Path::new(
+                "/lib/Shows/Friends (1994) [tmdbid-1668]/Season 02/deleted scenes/Gag Reel - Part 1.mkv"
             )
         );
     }

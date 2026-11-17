@@ -98,6 +98,30 @@ export interface Job {
   note: string | null;
   /** Someone named the film while the disc was ripping; it files itself when done. */
   chosen_during_rip?: boolean;
+  /** What TheDiscDB said about the disc, when it was asked. */
+  discdb?: DiscDbFinding | null;
+  /** MakeMKV's description of the disc, kept for adding it to TheDiscDB. */
+  scan_log?: string | null;
+}
+
+/** Why a TheDiscDB record was found but not used. */
+export type DiscDbSkip =
+  | { reason: "titles_differ" }
+  | { reason: "nothing_described" }
+  | { reason: "no_tmdb_id" }
+  | { reason: "not_film_or_series" }
+  | { reason: "tmdb_disagrees" }
+  | { reason: "several_films" }
+  | { reason: "several_seasons" }
+  | { reason: "lookup_failed"; detail: string };
+
+export interface DiscDbFinding {
+  content_hash: string;
+  /** Null when TheDiscDB has no record of the disc. */
+  record: { title: string; year: number | null; release: string | null; disc: string | null } | null;
+  /** True when the record decided how the disc was filed. */
+  used: boolean;
+  skipped: DiscDbSkip | null;
 }
 
 export type Blocker =
@@ -196,6 +220,15 @@ export interface Settings {
   tracks: { audio: AudioPolicy; subtitles: SubtitlePolicy };
   auto_eject: boolean;
   open_tray_when_idle: boolean;
+  /** Rip bonus features and file them beside the film. */
+  extras: boolean;
+  /** Look discs up on TheDiscDB by a fingerprint of their files. */
+  discdb: boolean;
+  /** Jellyfin server to ask to look for new files, like http://192.168.1.10:8096. */
+  jellyfin_url: string | null;
+  jellyfin_api_key: string | null;
+  /** Address sent a JSON message for each notification. */
+  webhook_url: string | null;
   setup_done: boolean;
   [other: string]: unknown;
 }

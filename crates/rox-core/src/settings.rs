@@ -34,7 +34,19 @@ pub struct Settings {
     pub auto_eject: bool,
     pub open_tray_when_idle: bool,
     pub compress: bool,
+    /// Rip a film's or season's bonus features too, filed in its extras folders.
     pub extras: bool,
+    /// Look discs up on TheDiscDB by a fingerprint of their files. Off unless
+    /// the user turns it on, as it tells TheDiscDB which disc is in the drive.
+    pub discdb: bool,
+    /// Jellyfin server to ask to look for new files after filing, such as
+    /// `http://192.168.1.10:8096`.
+    pub jellyfin_url: Option<String>,
+    /// API key made in Jellyfin's dashboard (Administration → API Keys).
+    pub jellyfin_api_key: Option<String>,
+    /// Address that receives a JSON message whenever a desktop notification
+    /// is shown: a disc filed, needing review, or failing.
+    pub webhook_url: Option<String>,
     /// Set once first-run setup has been finished in the desktop app. Until
     /// then the app does not touch the drive.
     pub setup_done: bool,
@@ -59,6 +71,10 @@ impl Default for Settings {
             open_tray_when_idle: true,
             compress: false,
             extras: false,
+            discdb: false,
+            jellyfin_url: None,
+            jellyfin_api_key: None,
+            webhook_url: None,
             setup_done: false,
         }
     }

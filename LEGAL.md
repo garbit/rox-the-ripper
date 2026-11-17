@@ -34,6 +34,10 @@ own, sharing or distributing copies, or any other infringement of copyright.
 - It collects no information about you, your discs or your library. To
   identify a film or series it sends search terms (such as a disc's name and
   running times) to The Movie Database (TMDB), using an API key you supply.
+  Only if you turn them on in Settings, it also sends a fingerprint of each
+  disc (made from the sizes of the disc's files) to TheDiscDB to look the disc
+  up, asks a Jellyfin server you name to look for new files, and sends a short
+  message about each finished disc to a web address you name.
 
 
 3. Your responsibility
@@ -84,7 +88,8 @@ or limited by law.
 
 The Software is an independent project. It is not affiliated with, endorsed
 by or sponsored by GuinpinSoft (MakeMKV), the HandBrake project, the Jellyfin
-project, TMDB, the DVD Format/Logo Licensing Corporation, Apple, Microsoft or
+project, TMDB, TheDiscDB, the DVD Format/Logo Licensing Corporation, Apple,
+Microsoft or
 any film studio or rights holder. All names and trademarks belong to their
 owners and are used only to describe what the Software works with.
 

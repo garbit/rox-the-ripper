@@ -111,6 +111,10 @@ impl Metadata for Fake {
             imdb_id: None,
             poster_path: film.poster_path.clone(),
             overview: None,
+            original_title: film.original_title.clone(),
+            original_language: film.original_language.clone(),
+            popularity: film.popularity,
+            vote_count: film.vote_count,
         })
     }
 }
@@ -261,6 +265,10 @@ impl TvMetadata for FakeTv {
                 .collect(),
             poster_path: None,
             overview: None,
+            original_name: series.original_name.clone(),
+            original_language: series.original_language.clone(),
+            popularity: series.popularity,
+            vote_count: series.vote_count,
         })
     }
 

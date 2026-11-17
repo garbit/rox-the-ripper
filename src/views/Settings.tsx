@@ -158,6 +158,12 @@ export function Settings() {
             spellCheck={false}
           />
         </Row>
+        <Row
+          label="Look discs up on TheDiscDB"
+          help="TheDiscDB is a community record of what each title on a disc is. It helps with unhelpful disc names, TV episodes and bonus features. Rox sends it a fingerprint of each disc, made from the sizes of its files, so TheDiscDB learns which discs you have."
+        >
+          <Switch label="Look discs up on TheDiscDB" checked={settings.discdb} onChange={(discdb) => save({ discdb })} />
+        </Row>
       </Group>
 
       <Group title="What to keep from each disc">
@@ -208,6 +214,12 @@ export function Settings() {
             aria-label="Skip titles shorter than, in minutes"
           />
           <span className="muted">minutes</span>
+        </Row>
+        <Row
+          label="Bonus features"
+          help="Rip a film's extras too, and file them beside it. With TheDiscDB on, they're sorted into featurettes, deleted scenes, trailers and so on. Ripping takes longer."
+        >
+          <Switch label="Bonus features" checked={settings.extras} onChange={(extras) => save({ extras })} />
         </Row>
       </Group>
 
