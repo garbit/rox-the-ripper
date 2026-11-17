@@ -152,6 +152,11 @@ export interface Progress {
   phase_fraction?: number | null;
   /** How many of MakeMKV's phases this run has been through. */
   phase_number?: number;
+  /** Copying speed over the last minute or so of copying. */
+  bytes_per_sec?: number | null;
+  /** Bytes copied so far, and in all (unwanted titles a one-run rip copies count too). */
+  bytes_done?: number | null;
+  bytes_total?: number | null;
 }
 
 export interface Notice {

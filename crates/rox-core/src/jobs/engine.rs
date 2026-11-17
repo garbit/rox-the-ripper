@@ -5,6 +5,7 @@
 //! moves finished rips into the library, so a slow copy to a network share
 //! never holds up the next disc.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -37,6 +38,11 @@ use crate::settings::{Settings, SettingsError};
 
 /// At most this many progress updates a second reach the user interface.
 const PROGRESS_GAP: Duration = Duration::from_millis(200);
+/// Speed is measured over this much of the most recent copying, so a slow
+/// start or a pause between titles stops counting once it is past.
+const SPEED_WINDOW: Duration = Duration::from_secs(60);
+/// Copying watched for less than this gives no speed yet.
+const SPEED_MIN_SPAN: Duration = Duration::from_secs(10);
 const EJECT_ATTEMPTS: u32 = 3;
 
 /// The parts of the outside world the engine needs, so tests can stand in for
@@ -1059,7 +1065,7 @@ impl Engine {
             return Ok(Decision::AlreadyInLibrary(path.clone()));
         }
 
-        // Rip and verify, one `makemkvcon` run per title.
+        // Rip and verify: one `makemkvcon` run per title, or one for the lot.
         self.update_job(id, |job| job.state = JobState::Ripping);
         let staging = settings.staging_dir.join(id);
         let mut watch = Watch::new(self, id);
@@ -1174,6 +1180,9 @@ impl Engine {
                 active_secs: None,
                 phase_fraction: fraction,
                 phase_number: 3,
+                bytes_per_sec: None,
+                bytes_done: Some(done),
+                bytes_total: (expected > 0).then_some(expected),
             }));
             tokio::select! {
                 () = self.inner.shutdown.cancelled() => return false,
@@ -1188,6 +1197,15 @@ impl Engine {
         let Some(job) = self.job(id) else {
             return;
         };
+        // A one-run rip left everything in one folder: sort the wanted files
+        // into their title folders and drop the rest.
+        let all_dir = job.staging_dir.join(pipeline::ALL_TITLES_DIR);
+        if all_dir.is_dir() {
+            for title in &job.titles {
+                pipeline::take_from_all(&all_dir, &job.staging_dir, title.title_id, None);
+            }
+            let _ = fs::remove_dir_all(&all_dir);
+        }
         let complete: Option<Vec<(u32, PathBuf)>> = job
             .titles
             .iter()
@@ -1508,11 +1526,24 @@ impl<'a> Watch<'a> {
                 self.engine
                     .update_job(self.job_id, |job| job.state = JobState::Identifying);
             }
+            PipelineEvent::RipPlan { runs } => {
+                if self.meter.stage != Stage::Rip {
+                    self.meter = Meter::new(self.engine, self.job_id, Stage::Rip, 0);
+                }
+                self.meter.plan(&runs);
+            }
             PipelineEvent::Stage(pipeline::Stage::Ripping { number, of, .. }) => {
                 if self.meter.stage != Stage::Rip {
                     self.meter = Meter::new(self.engine, self.job_id, Stage::Rip, of as u32);
                 }
-                self.meter.start_run(number.saturating_sub(1) as u32);
+                let run = self.meter.plan_start + number.saturating_sub(1) as u32;
+                self.meter.start_run(run);
+            }
+            PipelineEvent::Stage(pipeline::Stage::RippingAll { .. }) => {
+                if self.meter.stage != Stage::Rip {
+                    self.meter = Meter::new(self.engine, self.job_id, Stage::Rip, 1);
+                }
+                self.meter.start_run(self.meter.plan_start);
             }
             PipelineEvent::Stage(_) => {}
             // Name the disc as soon as it has been read.
@@ -1539,11 +1570,25 @@ struct Meter<'a> {
     stage: Stage,
     runs: u32,
     run: u32,
+    /// Bytes each `makemkvcon` run copies, where the scan said; see
+    /// [`PipelineEvent::RipPlan`].
+    run_bytes: Vec<Option<u64>>,
+    /// The run the latest plan's first run is.
+    plan_start: u32,
     /// Overall phases seen in this run; a rip's last one writes the files.
     phases: u32,
     saving: bool,
     saving_since: Option<Instant>,
     started: Instant,
+    run_started: Instant,
+    /// How long the latest run took to start copying: MakeMKV reads the
+    /// disc's layout again each time. Every run still to come costs as much.
+    setup: Option<Duration>,
+    /// Bytes copied so far, with when, over the last [`SPEED_WINDOW`].
+    samples: VecDeque<(Instant, u64)>,
+    bytes_done: Option<u64>,
+    /// Bytes a second over the recent copying; kept between runs.
+    rate: Option<f64>,
     task: String,
     phase_fraction: Option<f32>,
     last_sent: Option<Instant>,
@@ -1557,14 +1602,28 @@ impl<'a> Meter<'a> {
             stage,
             runs: runs.max(1),
             run: 0,
+            run_bytes: Vec::new(),
+            plan_start: 0,
             phases: 0,
             saving: false,
             saving_since: None,
             started: Instant::now(),
+            run_started: Instant::now(),
+            setup: None,
+            samples: VecDeque::new(),
+            bytes_done: None,
+            rate: None,
             task: String::new(),
             phase_fraction: None,
             last_sent: None,
         }
+    }
+
+    /// More runs to come, as announced by the pipeline.
+    fn plan(&mut self, runs: &[Option<u64>]) {
+        self.plan_start = self.run_bytes.len() as u32;
+        self.run_bytes.extend_from_slice(runs);
+        self.runs = (self.run_bytes.len() as u32).max(1);
     }
 
     fn start_run(&mut self, run: u32) {
@@ -1572,6 +1631,51 @@ impl<'a> Meter<'a> {
         self.phases = 0;
         self.saving = false;
         self.phase_fraction = None;
+        self.run_started = Instant::now();
+        // The pause while the next run reads the disc is not copying.
+        self.samples.clear();
+    }
+
+    /// Total bytes the rip copies, if the scan gave every run's size.
+    fn bytes_total(&self) -> Option<u64> {
+        if self.run_bytes.len() != self.runs as usize {
+            return None;
+        }
+        let total: u64 = self.run_bytes.iter().copied().sum::<Option<u64>>()?;
+        (total > 0).then_some(total)
+    }
+
+    /// Bytes copied once the current run is `total` of the way through.
+    fn bytes_at(&self, total: f32) -> Option<u64> {
+        self.bytes_total()?;
+        let run = self.run as usize;
+        let before: u64 = self.run_bytes[..run.min(self.run_bytes.len())]
+            .iter()
+            .flatten()
+            .sum();
+        let this = self.run_bytes.get(run).copied().flatten().unwrap_or(0);
+        Some(before + (f64::from(total) * this as f64) as u64)
+    }
+
+    fn note_copied(&mut self, bytes: u64) {
+        let now = Instant::now();
+        self.bytes_done = Some(bytes);
+        self.samples.push_back((now, bytes));
+        while self
+            .samples
+            .front()
+            .is_some_and(|(at, _)| now.duration_since(*at) > SPEED_WINDOW)
+        {
+            self.samples.pop_front();
+        }
+        if let (Some((first_at, first)), Some((last_at, last))) =
+            (self.samples.front(), self.samples.back())
+        {
+            let span = last_at.duration_since(*first_at);
+            if span >= SPEED_MIN_SPAN && last >= first {
+                self.rate = Some((last - first) as f64 / span.as_secs_f64());
+            }
+        }
     }
 
     fn event(&mut self, event: ProgressEvent) {
@@ -1580,8 +1684,12 @@ impl<'a> Meter<'a> {
                 self.phases += 1;
                 // The code is the reliable sign. Should MakeMKV ever change
                 // it, fall back on position: find drives, open disc, save.
-                self.saving =
+                let saving =
                     self.stage == Stage::Rip && (code == codes::SAVING_TO_MKV || self.phases >= 3);
+                if saving && !self.saving {
+                    self.setup = Some(self.run_started.elapsed());
+                }
+                self.saving = saving;
                 if self.saving {
                     self.saving_since.get_or_insert_with(Instant::now);
                 }
@@ -1595,15 +1703,21 @@ impl<'a> Meter<'a> {
                 }
             }
             ProgressEvent::Progress { total, .. } => {
-                self.phase_fraction = Some(total.clamp(0.0, 1.0));
+                let total = total.clamp(0.0, 1.0);
+                self.phase_fraction = Some(total);
+                // Only the saving phase measures the rip itself; the phases
+                // before it each run 0 to 100% in a few seconds.
+                let bytes = self.saving.then(|| self.bytes_at(total)).flatten();
+                if let Some(bytes) = bytes {
+                    self.note_copied(bytes);
+                }
                 if self.last_sent.is_some_and(|t| t.elapsed() < PROGRESS_GAP) {
                     return;
                 }
-                // Only the saving phase measures the rip itself; the phases
-                // before it each run 0 to 100% in a few seconds.
-                let fraction = self
-                    .saving
-                    .then(|| (self.run as f32 + total) / self.runs as f32);
+                let fraction = self.saving.then(|| match (bytes, self.bytes_total()) {
+                    (Some(done), Some(all)) => (done as f64 / all as f64) as f32,
+                    _ => (self.run as f32 + total) / self.runs as f32,
+                });
                 self.send(fraction);
             }
             ProgressEvent::Message(_) => {}
@@ -1619,12 +1733,30 @@ impl<'a> Meter<'a> {
         self.send(Some(done as f32 / total as f32));
     }
 
+    /// Time left from the recent speed: the bytes still to copy, plus the
+    /// time each run still to come spends reading the disc first.
+    fn time_left(&self) -> Option<u32> {
+        let rate = self.rate.filter(|r| *r > 0.0)?;
+        let left = self.bytes_total()?.saturating_sub(self.bytes_done?);
+        let setup = self.setup?.as_secs_f64();
+        let runs_after = self.runs.saturating_sub(self.run + 1);
+        let this_setup = if self.saving {
+            0.0
+        } else {
+            (setup - self.run_started.elapsed().as_secs_f64()).max(0.0)
+        };
+        let secs = left as f64 / rate + f64::from(runs_after) * setup + this_setup;
+        Some(secs.round() as u32)
+    }
+
     fn send(&mut self, fraction: Option<f32>) {
         self.last_sent = Some(Instant::now());
-        let eta_secs = match (fraction, self.saving_since) {
-            (Some(fraction), Some(since)) => eta(since.elapsed(), fraction),
-            _ => None,
-        };
+        let eta_secs = self
+            .time_left()
+            .or_else(|| match (fraction, self.saving_since) {
+                (Some(fraction), Some(since)) => eta(since.elapsed(), fraction),
+                _ => None,
+            });
         self.engine.emit(Event::Progress(Progress {
             job_id: self.job_id.to_owned(),
             stage: self.stage,
@@ -1639,6 +1771,9 @@ impl<'a> Meter<'a> {
                 .map(|since| since.elapsed().as_secs() as u32),
             phase_fraction: self.phase_fraction,
             phase_number: self.phases,
+            bytes_per_sec: self.rate.map(|r| r.round() as u64),
+            bytes_done: self.bytes_done,
+            bytes_total: self.bytes_total(),
         }));
     }
 }
@@ -1736,12 +1871,14 @@ fn staged_bytes(job_dir: &Path) -> u64 {
         .sum()
 }
 
-/// True for the folders each title is ripped into: `t00`, `t01`, and so on.
+/// True for the folders a rip writes into: `t00`, `t01` and so on, one per
+/// title, and [`pipeline::ALL_TITLES_DIR`] for a one-run rip.
 fn is_title_folder(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .and_then(|name| name.strip_prefix('t'))
-        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+    let name = path.file_name().and_then(|n| n.to_str());
+    name == Some(pipeline::ALL_TITLES_DIR)
+        || name
+            .and_then(|name| name.strip_prefix('t'))
+            .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Delete a job's files from staging: the files directly inside its own

@@ -511,6 +511,9 @@ impl<'a> Ripper<'a> {
                     Stage::Ripping { title, number, of } => {
                         format!("Ripping title {title} ({number} of {of})")
                     }
+                    Stage::RippingAll { wanted, of } => {
+                        format!("Ripping all {of} titles in one go, to keep {wanted}")
+                    }
                     Stage::Verifying => "Checking the file".to_owned(),
                     Stage::Ejecting => "Opening the tray".to_owned(),
                     Stage::Filing => "Filing into the library".to_owned(),
@@ -551,7 +554,9 @@ impl<'a> Ripper<'a> {
                     }
                 }
                 // The disc's name and MakeMKV's phases are not shown here.
-                PipelineEvent::Scanned { .. } | PipelineEvent::Phase { .. } => {}
+                PipelineEvent::Scanned { .. }
+                | PipelineEvent::Phase { .. }
+                | PipelineEvent::RipPlan { .. } => {}
             })
             .await;
         status.finish();

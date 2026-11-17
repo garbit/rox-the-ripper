@@ -37,6 +37,16 @@ use crate::source::title_facts;
 const DURATION_TOLERANCE: f64 = 0.02;
 /// When a disc's main content is unclear, rip at most this many of its longest titles.
 const MAX_UNCLEAR_TITLES: usize = 3;
+/// Every `makemkvcon mkv` run reads the disc's layout again before copying
+/// anything: about 75 seconds on the test drive.
+const SECS_PER_RUN: f64 = 75.0;
+/// Copying speed of a slow drive (the test drive manages about 3 MB/s). The
+/// slower the drive, the more copying unwanted titles costs, so this errs
+/// towards ripping one title at a time.
+const SLOW_DRIVE_BYTES_PER_SEC: f64 = 3_000_000.0;
+/// The folder a one-run rip writes every title into, before each wanted
+/// file is moved to its own title folder.
+pub const ALL_TITLES_DIR: &str = "all";
 
 /// Reads discs. Implemented by [`MakeMkv`]; faked in tests.
 pub trait DiscReader: Send + Sync {
@@ -52,6 +62,16 @@ pub trait DiscReader: Send + Sync {
         &self,
         drive: u32,
         title: u32,
+        out_dir: &Path,
+        selection_rule: &str,
+        cancel: &CancellationToken,
+        on_event: &mut (dyn FnMut(ProgressEvent) + Send),
+    ) -> impl Future<Output = Result<RipSummary, makemkv::Error>> + Send;
+
+    /// Rip every title into `out_dir`, which holds nothing else, in one run.
+    fn rip_all(
+        &self,
+        drive: u32,
         out_dir: &Path,
         selection_rule: &str,
         cancel: &CancellationToken,
@@ -82,6 +102,26 @@ impl DiscReader for MakeMkv {
             self,
             &Source::Disc(drive),
             TitleSelection::One(title),
+            out_dir,
+            Some(selection_rule),
+            cancel,
+            on_event,
+        )
+        .await
+    }
+
+    async fn rip_all(
+        &self,
+        drive: u32,
+        out_dir: &Path,
+        selection_rule: &str,
+        cancel: &CancellationToken,
+        on_event: &mut (dyn FnMut(ProgressEvent) + Send),
+    ) -> Result<RipSummary, makemkv::Error> {
+        MakeMkv::rip(
+            self,
+            &Source::Disc(drive),
+            TitleSelection::All,
             out_dir,
             Some(selection_rule),
             cancel,
@@ -130,6 +170,12 @@ pub enum Stage {
         number: usize,
         of: usize,
     },
+    /// Every title on the disc in one run; the unwanted ones are deleted after.
+    RippingAll {
+        /// How many of them are wanted.
+        wanted: usize,
+        of: usize,
+    },
     Verifying,
     Ejecting,
     Filing,
@@ -139,6 +185,11 @@ pub enum Stage {
 #[serde(rename_all = "snake_case", tag = "event")]
 pub enum PipelineEvent {
     Stage(Stage),
+    /// Sent once before ripping: how many bytes each `makemkvcon` run will
+    /// copy, in order, where the scan says.
+    RipPlan {
+        runs: Vec<Option<u64>>,
+    },
     /// MakeMKV's name for what it is doing right now.
     Task {
         name: String,
@@ -544,6 +595,12 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe> Pipeline<'
 
     /// Rip the prepared titles into `job_dir` and check each file is complete.
     /// Returns the files in the same order as [`Prepared::titles`].
+    ///
+    /// Each file ends up alone in its title's folder, `t00` and so on. Several
+    /// wanted titles are ripped in one run when the unwanted ones are small
+    /// enough that copying them costs less than reading the disc again for
+    /// each title (see [`rip_in_one_run`]); a title that run did not produce
+    /// is then ripped on its own.
     pub async fn rip(
         &self,
         drive: &Drive,
@@ -557,15 +614,63 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe> Pipeline<'
             .iter()
             .filter_map(|id| find_title(&prepared.scan, *id))
             .collect();
-        let mut files = Vec::with_capacity(titles.len());
-        for (index, title) in titles.iter().enumerate() {
+
+        let mut done: Vec<Option<PathBuf>> = vec![None; titles.len()];
+        if rip_in_one_run(&prepared.scan, &prepared.titles) {
+            let all: Option<u64> = prepared.scan.titles.iter().map(|t| t.size_bytes).sum();
+            on_event(PipelineEvent::RipPlan { runs: vec![all] });
+            on_event(PipelineEvent::Stage(Stage::RippingAll {
+                wanted: titles.len(),
+                of: prepared.scan.titles.len(),
+            }));
+            let out_dir = job_dir.join(ALL_TITLES_DIR);
+            let ripped = self
+                .reader
+                .rip_all(
+                    drive.index,
+                    &out_dir,
+                    &prepared.selection_rule,
+                    cancel,
+                    &mut forward(on_event),
+                )
+                .await;
+            match ripped {
+                // Some titles failed: whatever was saved is still sorted
+                // below, and the rest are tried one by one.
+                Ok(_) | Err(makemkv::Error::RipFailed { .. }) => {}
+                Err(source) => {
+                    return Err(PipelineError::Rip {
+                        title: titles.first().map_or(0, |t| t.id),
+                        source,
+                    });
+                }
+            }
+            on_event(PipelineEvent::Stage(Stage::Verifying));
+            for (slot, title) in done.iter_mut().zip(&titles) {
+                *slot = take_from_all(&out_dir, job_dir, title.id, title.output_file.as_deref())
+                    .filter(|file| self.verify(title, file).is_ok());
+            }
+            // The unwanted titles, and anything short.
+            let _ = std::fs::remove_dir_all(&out_dir);
+        }
+
+        let left: Vec<usize> = (0..titles.len()).filter(|&i| done[i].is_none()).collect();
+        if !left.is_empty() {
+            on_event(PipelineEvent::RipPlan {
+                runs: left.iter().map(|&i| titles[i].size_bytes).collect(),
+            });
+        }
+        for (number, &index) in left.iter().enumerate() {
+            let title = titles[index];
             on_event(PipelineEvent::Stage(Stage::Ripping {
                 title: title.id,
-                number: index + 1,
-                of: titles.len(),
+                number: number + 1,
+                of: left.len(),
             }));
             // One folder per title, so the file that appears is unambiguous.
             let out_dir = job_dir.join(format!("t{:02}", title.id));
+            // Clear out a short file left by a one-run rip.
+            let _ = std::fs::remove_dir_all(&out_dir);
             let summary = self
                 .reader
                 .rip_title(
@@ -590,9 +695,9 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe> Pipeline<'
                 });
             };
             self.verify(title, file)?;
-            files.push(file.clone());
+            done[index] = Some(file.clone());
         }
-        Ok(files)
+        Ok(done.into_iter().flatten().collect())
     }
 
     /// Open the tray, if the settings ask for it. Returns the reason if the
@@ -759,6 +864,61 @@ fn titles_to_rip<'s>(
     Ok((titles, review))
 }
 
+/// True when ripping every title in one run should be quicker than one run
+/// per wanted title. Each run saved spares a fresh read of the disc's layout;
+/// the price is copying the titles nobody wants, which is only worth it when
+/// they are small (trailers, short extras) and not, say, a TV disc's "play
+/// all" title, which is as big as all its episodes.
+pub fn rip_in_one_run(scan: &DiscScan, wanted: &[u32]) -> bool {
+    if wanted.len() < 2 || wanted.iter().any(|id| find_title(scan, *id).is_none()) {
+        return false;
+    }
+    let unwanted: Option<u64> = scan
+        .titles
+        .iter()
+        .filter(|t| !wanted.contains(&t.id))
+        .map(|t| t.size_bytes)
+        .sum();
+    let Some(unwanted) = unwanted else {
+        return false;
+    };
+    let runs_saved = (wanted.len() - 1) as f64;
+    unwanted as f64 / SLOW_DRIVE_BYTES_PER_SEC <= runs_saved * SECS_PER_RUN
+}
+
+/// Move title `id`'s file out of a one-run rip's folder into the title's own
+/// folder, as a one-title rip would have left it. MakeMKV names it as the
+/// scan said it would (`output_file`); failing that, by its `_tNN` ending.
+pub fn take_from_all(
+    all_dir: &Path,
+    job_dir: &Path,
+    id: u32,
+    output_file: Option<&str>,
+) -> Option<PathBuf> {
+    let ending = format!("_t{id:02}.mkv");
+    let found = output_file
+        .map(|name| all_dir.join(name))
+        .filter(|path| path.is_file())
+        .or_else(|| {
+            std::fs::read_dir(all_dir)
+                .ok()?
+                .flatten()
+                .map(|e| e.path())
+                .find(|path| {
+                    path.is_file()
+                        && path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.to_ascii_lowercase().ends_with(&ending))
+                })
+        })?;
+    let dir = job_dir.join(format!("t{id:02}"));
+    std::fs::create_dir_all(&dir).ok()?;
+    let to = dir.join(found.file_name()?);
+    std::fs::rename(&found, &to).ok()?;
+    Some(to)
+}
+
 fn find_title(scan: &DiscScan, id: u32) -> Option<&Title> {
     scan.titles.iter().find(|t| t.id == id)
 }
@@ -839,6 +999,10 @@ mod tests {
         scan: DiscScan,
         fail_title: Option<u32>,
         ripped: Mutex<Vec<(u32, String)>>,
+        /// One-run rips: the rule each was given.
+        ripped_all: Mutex<Vec<String>>,
+        /// A title a one-run rip fails to save (a one-title rip still works).
+        all_misses: Option<u32>,
     }
 
     impl FakeReader {
@@ -847,7 +1011,13 @@ mod tests {
                 scan,
                 fail_title: None,
                 ripped: Mutex::new(Vec::new()),
+                ripped_all: Mutex::new(Vec::new()),
+                all_misses: None,
             }
+        }
+
+        fn one_runs(&self) -> usize {
+            self.ripped_all.lock().unwrap().len()
         }
 
         fn ripped_titles(&self) -> Vec<u32> {
@@ -912,6 +1082,49 @@ mod tests {
                 failed: 0,
                 selection_applied: true,
                 files: vec![file],
+            })
+        }
+
+        async fn rip_all(
+            &self,
+            _drive: u32,
+            out_dir: &Path,
+            selection_rule: &str,
+            _cancel: &CancellationToken,
+            on_event: &mut (dyn FnMut(ProgressEvent) + Send),
+        ) -> Result<RipSummary, makemkv::Error> {
+            self.ripped_all
+                .lock()
+                .unwrap()
+                .push(selection_rule.to_owned());
+            std::fs::create_dir_all(out_dir).unwrap();
+            let mut files = Vec::new();
+            let missed = self.fail_title.or(self.all_misses);
+            for title in &self.scan.titles {
+                if missed == Some(title.id) {
+                    continue;
+                }
+                let file = out_dir.join(format!("DISC-A1_t{:02}.mkv", title.id));
+                std::fs::write(&file, format!("contents of title {}", title.id)).unwrap();
+                files.push(file);
+            }
+            on_event(ProgressEvent::Progress {
+                current: 1.0,
+                total: 1.0,
+            });
+            let saved = files.len() as u32;
+            if missed.is_some() {
+                return Err(makemkv::Error::RipFailed {
+                    saved,
+                    failed: 1,
+                    detail: None,
+                });
+            }
+            Ok(RipSummary {
+                saved,
+                failed: 0,
+                selection_applied: true,
+                files,
             })
         }
     }
@@ -1279,10 +1492,11 @@ mod tests {
             "contents of title 2"
         );
         assert_eq!(
-            run.reader.ripped_titles(),
-            [0, 1, 2],
-            "the 3-minute extra is not ripped"
+            run.reader.one_runs(),
+            1,
+            "the 3-minute extra costs less than reading the disc twice more"
         );
+        assert!(run.reader.ripped_titles().is_empty());
         assert_eq!(report.identification, None);
         assert!(report.tv.unwrap().confident());
         assert!(
@@ -1367,11 +1581,78 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(run.reader.ripped_titles(), [0, 1]);
+        assert_eq!(run.reader.one_runs(), 1, "nothing else on the disc");
         assert!(
             w.settings.movies_dir.read_dir().unwrap().count() == 1,
             "only the marker"
         );
+    }
+
+    #[test]
+    fn one_run_only_when_the_unwanted_titles_are_cheap_to_copy() {
+        // Sizes from `disc`: 50 MB a minute, plus 90 MB per position.
+        let extra = disc("D", "D", &[22.0, 21.5, 22.4, 3.0]);
+        assert!(
+            rip_in_one_run(&extra, &[0, 1, 2]),
+            "a small extra rides along"
+        );
+        assert!(!rip_in_one_run(&extra, &[0]), "one title is one run anyway");
+
+        let play_all = disc("D", "D", &[22.0, 21.5, 22.4, 65.9]);
+        assert!(
+            !rip_in_one_run(&play_all, &[0, 1, 2]),
+            "copying a play-all title costs more than three scans"
+        );
+
+        let mut no_size = extra.clone();
+        no_size.titles[3].size_bytes = None;
+        assert!(!rip_in_one_run(&no_size, &[0, 1, 2]), "unknown cost");
+    }
+
+    #[tokio::test]
+    async fn a_title_the_one_run_rip_missed_is_ripped_on_its_own() {
+        let w = world();
+        let run = run_with(
+            &w,
+            disc("FRIENDS_S2_D1", "FRIENDS_S2_D1", &[22.0, 21.5, 22.4, 3.0]),
+            &meta(),
+            |reader, _, _| reader.all_misses = Some(1),
+        )
+        .await;
+        let report = run.result.unwrap();
+        assert!(matches!(report.outcome, Outcome::Filed { ref paths } if paths.len() == 3));
+        assert_eq!(run.reader.one_runs(), 1);
+        assert_eq!(run.reader.ripped_titles(), [1]);
+        let plans: Vec<&Vec<Option<u64>>> = run
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                PipelineEvent::RipPlan { runs } => Some(runs),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(plans.len(), 2, "the extra run is announced");
+        assert_eq!(plans[1].len(), 1);
+    }
+
+    #[tokio::test]
+    async fn short_file_from_a_one_run_rip_is_ripped_again() {
+        // The probe says every file is short, so the one-run files fail the
+        // check, each title is ripped on its own and fails it too.
+        let w = world();
+        let run = run_with(
+            &w,
+            disc("FRIENDS_S2_D1", "FRIENDS_S2_D1", &[22.0, 21.5, 22.4, 3.0]),
+            &meta(),
+            |_, _, probe| probe.short_by_secs = 600,
+        )
+        .await;
+        assert!(matches!(
+            run.result,
+            Err(PipelineError::Verify { title: 0, .. })
+        ));
+        assert_eq!(run.reader.one_runs(), 1);
+        assert_eq!(run.reader.ripped_titles(), [0]);
     }
 
     #[tokio::test]

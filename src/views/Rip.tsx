@@ -257,6 +257,9 @@ function canNameNow(job: Job): boolean {
 
 /** Bytes of the disc read so far, judged from MakeMKV's progress. */
 function bytesRead(job: Job, progress: Progress | undefined): { done: number; total: number } | null {
+  if (progress?.stage === "rip" && progress.bytes_done != null && progress.bytes_total) {
+    return { done: progress.bytes_done, total: progress.bytes_total };
+  }
   const total = job.titles.reduce((sum, t) => sum + (t.size_bytes ?? 0), 0);
   const fraction = progress?.stage === "rip" ? progress.fraction : null;
   if (!total || fraction == null) return null;
@@ -313,7 +316,8 @@ function working(job: Job | undefined, progress: Progress | undefined, stop: Rea
   const many = progress != null && progress.title_count > 1;
   const read = bytesRead(job, progress);
   const active = progress?.active_secs ?? null;
-  const rate = read && active && active >= 10 ? read.done / active : null;
+  // The recent speed; failing that, the average since copying began.
+  const rate = progress?.bytes_per_sec || (read && active && active >= 10 ? read.done / active : null);
 
   const titleOf: [string, string][] = many ? [["Title", `${progress.title_index} of ${progress.title_count}`]] : [];
   const stats: [string, string][] =

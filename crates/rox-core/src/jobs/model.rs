@@ -270,6 +270,15 @@ pub struct Progress {
     /// How many of MakeMKV's phases this run has been through.
     #[serde(default)]
     pub phase_number: u32,
+    /// Copying speed over the last minute or so of copying.
+    #[serde(default)]
+    pub bytes_per_sec: Option<u64>,
+    /// Bytes copied so far, and in all, where the disc's scan gave sizes.
+    /// Unwanted titles a one-run rip copies count too.
+    #[serde(default)]
+    pub bytes_done: Option<u64>,
+    #[serde(default)]
+    pub bytes_total: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
