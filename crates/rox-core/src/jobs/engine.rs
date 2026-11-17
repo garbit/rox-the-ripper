@@ -851,6 +851,15 @@ impl Engine {
         Ok(())
     }
 
+    /// True while a finished rip is waiting to be, or being, moved into the
+    /// library: not a moment to move library folders about.
+    pub fn is_filing(&self) -> bool {
+        self.lock()
+            .jobs
+            .iter()
+            .any(|job| job.state == JobState::Moving)
+    }
+
     /// True while any disc is being scanned or ripped.
     pub fn is_busy(&self) -> bool {
         !self.lock().busy.is_empty()
@@ -870,10 +879,11 @@ impl Engine {
             if let Some(rename) = report.moved.iter().find(|r| r.from == path) {
                 return Some(rename.to.clone());
             }
-            // A TV job records its season folder.
+            // A TV job records its season folder, which has no rename of
+            // its own. A file the refile left behind keeps its old path.
             old_folders.iter().find_map(|folder| {
                 let rel = path.strip_prefix(folder).ok()?;
-                Some(report.new_folder.join(rel))
+                Some(report.new_folder.join(rel)).filter(|new| new.is_dir())
             })
         };
         let changed: Vec<Job> = {

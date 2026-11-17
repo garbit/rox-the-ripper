@@ -10,6 +10,21 @@ use crate::makemkv::{DEFAULT_MIN_LENGTH_SECS, TrackPolicy};
 
 const APP_DIR: &str = "rox-the-ripper";
 const DEFAULT_FOLDER: &str = "RoxTheRipper";
+/// The default folder's name before the app was called RoxTheRipper.
+const OLD_DEFAULT_FOLDER: &str = "Rox the Ripper";
+
+/// The default home for the library: the old folder when it is already in
+/// use, so a setup that never saved its folders keeps finding its library
+/// and its rips in staging; otherwise the current name.
+fn default_base(videos: &Path) -> PathBuf {
+    let old = videos.join(OLD_DEFAULT_FOLDER);
+    let new = videos.join(DEFAULT_FOLDER);
+    if old.is_dir() && !new.exists() {
+        old
+    } else {
+        new
+    }
+}
 const FALLBACK_LANGUAGE: &str = "en-US";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,10 +69,10 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        let base = dirs::video_dir()
+        let videos = dirs::video_dir()
             .or_else(dirs::home_dir)
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(DEFAULT_FOLDER);
+            .unwrap_or_else(|| PathBuf::from("."));
+        let base = default_base(&videos);
         Self {
             movies_dir: base.join("Movies"),
             shows_dir: base.join("Shows"),
@@ -202,8 +217,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let settings = Settings::load(&dir.path().join("none.json")).unwrap();
         assert_eq!(settings, Settings::default());
-        assert!(settings.movies_dir.ends_with("RoxTheRipper/Movies"));
-        assert!(settings.shows_dir.ends_with("RoxTheRipper/Shows"));
+        // Which name depends on this computer: see the test below.
+        let base = settings.movies_dir.parent().unwrap();
+        assert!(base.ends_with(DEFAULT_FOLDER) || base.ends_with(OLD_DEFAULT_FOLDER));
+        assert_eq!(settings.shows_dir, base.join("Shows"));
         assert!(!settings.compress);
         assert!(!settings.extras);
         assert_eq!(settings.min_length_secs, DEFAULT_MIN_LENGTH_SECS);
@@ -279,5 +296,13 @@ mod tests {
         assert_eq!(language_tag("C"), None);
         assert_eq!(language_tag("POSIX"), None);
         assert_eq!(language_tag(""), None);
+    }
+
+    #[test]
+    fn an_existing_folder_from_before_the_rename_stays_the_default() {
+        let dir = tempfile::TempDir::new().unwrap();
+        assert_eq!(default_base(dir.path()), dir.path().join("RoxTheRipper"));
+        std::fs::create_dir(dir.path().join("Rox the Ripper")).unwrap();
+        assert_eq!(default_base(dir.path()), dir.path().join("Rox the Ripper"));
     }
 }

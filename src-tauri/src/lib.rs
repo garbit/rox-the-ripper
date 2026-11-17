@@ -451,6 +451,9 @@ async fn refile_film(
     folder: PathBuf,
     choice: MovieChoice,
 ) -> CommandResult<RefileReport> {
+    if app.engine.is_filing() {
+        return Err("A rip is being filed into the library. Try again once it is done.".into());
+    }
     let settings = app.engine.settings();
     if !refile::is_inside(&settings.movies_dir, &folder) {
         return Err("That folder is not in the films library.".into());
@@ -480,6 +483,9 @@ async fn refile_show(
     folders: Vec<PathBuf>,
     series_id: u64,
 ) -> CommandResult<RefileReport> {
+    if app.engine.is_filing() {
+        return Err("A rip is being filed into the library. Try again once it is done.".into());
+    }
     let settings = app.engine.settings();
     if folders.is_empty()
         || !folders

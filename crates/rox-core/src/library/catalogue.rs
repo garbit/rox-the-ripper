@@ -384,6 +384,7 @@ fn find_cross_code(name: &str) -> Option<super::shows::EpisodeCode> {
             episode,
             last_episode: episode,
             start,
+            end,
         })
     })
 }

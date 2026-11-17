@@ -103,6 +103,17 @@ pub fn move_without_replacing(
         return Err(MoveError::SourceMissing(source.to_owned()));
     }
 
+    // On a file system that ignores case (macOS and Windows by default), or
+    // folds Unicode forms, `alien.mkv` and `Alien.mkv` are one file: `dest`
+    // "exists" because it is `source`. Comparing contents would call it a
+    // duplicate and the caller would delete the only copy, so rename it.
+    if dest.exists() && same_file(source, dest)? {
+        if source.as_os_str() != dest.as_os_str() {
+            fs::rename(source, dest)?;
+        }
+        return Ok(MoveOutcome::Renamed);
+    }
+
     if dest.exists() {
         return if same_contents(source, dest)? {
             Ok(MoveOutcome::AlreadyThere)
@@ -219,6 +230,21 @@ fn hash_file(path: &Path) -> io::Result<Hash> {
     Ok(hasher.finalize().into())
 }
 
+/// True when two paths name the same file on disk.
+pub fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (a, b) = (fs::metadata(a)?, fs::metadata(b)?);
+        Ok(a.dev() == b.dev() && a.ino() == b.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows resolves both to the name as stored on disk.
+        Ok(fs::canonicalize(a)? == fs::canonicalize(b)?)
+    }
+}
+
 fn same_contents(a: &Path, b: &Path) -> io::Result<bool> {
     if fs::metadata(a)?.len() != fs::metadata(b)?.len() {
         return Ok(false);
@@ -275,6 +301,24 @@ mod tests {
         assert_eq!(outcome, MoveOutcome::Renamed);
         assert!(!source.exists());
         assert_eq!(fs::read(&dest).unwrap(), b"film");
+    }
+
+    #[test]
+    fn a_change_of_case_only_renames_and_keeps_the_file() {
+        let dir = TempDir::new().unwrap();
+        let from = dir.path().join("alien (1979).mkv");
+        fs::write(&from, b"the only copy").unwrap();
+        let to = dir.path().join("Alien (1979).mkv");
+
+        let outcome = move_without_replacing(&from, &to, &mut |_, _| {}).unwrap();
+        assert_eq!(outcome, MoveOutcome::Renamed);
+        assert_eq!(fs::read(&to).unwrap(), b"the only copy");
+        let names: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["Alien (1979).mkv"], "renamed, not copied or lost");
     }
 
     #[test]

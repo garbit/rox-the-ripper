@@ -16,6 +16,8 @@ pub struct EpisodeCode {
     pub last_episode: u32,
     /// Byte offset in the name where the code starts.
     pub start: usize,
+    /// Byte offset just after the code.
+    pub end: usize,
 }
 
 /// Find the first `SxxEyy` code in `name`, at a word boundary. A following
@@ -60,6 +62,7 @@ pub fn find_episode_code(name: &str) -> Option<EpisodeCode> {
             episode,
             last_episode,
             start,
+            end,
         })
     })
 }

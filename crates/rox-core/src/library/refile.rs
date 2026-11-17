@@ -87,18 +87,26 @@ pub fn plan_show(
     let mut renames = Vec::new();
     for folder in folders {
         for from in files_in(folder) {
+            let rel = from.strip_prefix(folder).unwrap_or(&from).to_owned();
             let name = file_name(&from);
-            let extension = from.extension().and_then(|e| e.to_str()).unwrap_or("mkv");
-            let to = match find_episode_code(&name) {
-                Some(code) => series.episode_path(
-                    shows_root,
-                    code.season,
-                    code.episode,
-                    (code.last_episode > code.episode).then_some(code.last_episode),
-                    episode_name(code.season, code.episode).as_deref(),
-                    extension,
-                ),
-                None => new_folder.join(from.strip_prefix(folder).unwrap_or(&from)),
+            let code = find_episode_code(&name).filter(|_| in_season_place(&rel));
+            let to = match code {
+                Some(code) => {
+                    let episode = series.episode_path(
+                        shows_root,
+                        code.season,
+                        code.episode,
+                        (code.last_episode > code.episode).then_some(code.last_episode),
+                        episode_name(code.season, code.episode).as_deref(),
+                        "mkv",
+                    );
+                    // Keep what follows the old name: `.en.srt`, `-thumb.jpg`.
+                    let stem = episode
+                        .file_stem()
+                        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+                    episode.with_file_name(format!("{stem}{}", episode_tail(&name[code.end..])))
+                }
+                None => new_folder.join(rel),
             };
             renames.push(Rename { from, to });
         }
@@ -108,6 +116,33 @@ pub fn plan_show(
         old_folders: folders.to_vec(),
         new_folder,
     }
+}
+
+/// True when a file at `rel` (inside a show's folder) is where episodes
+/// live: in the show's folder itself or a season folder, not inside an
+/// extras folder, where `Making of S01E01.mkv` is a bonus feature.
+fn in_season_place(rel: &Path) -> bool {
+    let parts: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    match parts.as_slice() {
+        [_file] => true,
+        [folder, _file] => folder.starts_with("season") || folder.starts_with("specials"),
+        _ => false,
+    }
+}
+
+/// What to keep from an episode file's name after its code: the old episode
+/// name (` - Pilot`) goes, as the new one replaces it; a Jellyfin suffix
+/// (`-thumb`) and every extension (`.en.srt`) stay.
+fn episode_tail(after_code: &str) -> String {
+    let (middle, extensions) = match after_code.find('.') {
+        Some(dot) => after_code.split_at(dot),
+        None => (after_code, ""),
+    };
+    let suffix = if middle.starts_with('-') { middle } else { "" };
+    format!("{suffix}{extensions}")
 }
 
 /// The seasons a show's folders hold episodes of, so their episode names
@@ -125,8 +160,13 @@ pub fn seasons_in(folders: &[PathBuf]) -> Vec<u32> {
 
 /// True when `folder` is a folder inside `root`, never `root` itself, so a
 /// request from the window cannot move anything outside the library.
+///
+/// Both are resolved first, so `..` and symbolic links cannot lead out.
 pub fn is_inside(root: &Path, folder: &Path) -> bool {
-    folder != root && folder.starts_with(root) && folder.is_dir()
+    match (fs::canonicalize(root), fs::canonicalize(folder)) {
+        (Ok(root), Ok(folder)) => folder != root && folder.starts_with(&root) && folder.is_dir(),
+        _ => false,
+    }
 }
 
 /// Carry out a plan. Each file is moved without replacing anything; one that
@@ -134,7 +174,8 @@ pub fn is_inside(root: &Path, folder: &Path) -> bool {
 pub fn apply(plan: &RefilePlan) -> RefileReport {
     let mut moved = Vec::new();
     let mut left = Vec::new();
-    for rename in &plan.renames {
+    let renames = rename_folder_in_place(plan);
+    for rename in &renames {
         if rename.from == rename.to {
             continue;
         }
@@ -158,6 +199,34 @@ pub fn apply(plan: &RefilePlan) -> RefileReport {
         moved,
         left,
     }
+}
+
+/// When the new folder is the old one under a name differing only in case
+/// (on a file system that ignores case), rename the folder itself first:
+/// moving files "into" it would leave the old spelling. Returns the
+/// renames with their sources under the folder's new name.
+fn rename_folder_in_place(plan: &RefilePlan) -> Vec<Rename> {
+    let same = |old: &PathBuf| {
+        old.as_os_str() != plan.new_folder.as_os_str()
+            && plan.new_folder.exists()
+            && super::mover::same_file(old, &plan.new_folder).unwrap_or(false)
+    };
+    let Some(old) = plan.old_folders.iter().find(|old| same(old)) else {
+        return plan.renames.clone();
+    };
+    if fs::rename(old, &plan.new_folder).is_err() {
+        return plan.renames.clone();
+    }
+    plan.renames
+        .iter()
+        .map(|r| Rename {
+            from: r
+                .from
+                .strip_prefix(old)
+                .map_or_else(|_| r.from.clone(), |rel| plan.new_folder.join(rel)),
+            to: r.to.clone(),
+        })
+        .collect()
 }
 
 /// Every file below `folder`, except system clutter, in a stable order.
@@ -333,6 +402,101 @@ mod tests {
             "extra"
         );
         assert!(!old.exists());
+    }
+
+    #[test]
+    fn a_show_keeps_subtitle_languages_suffixes_and_its_extras_in_place() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let old = root.join("Black Books (2000) [tmdbid-1]");
+        let season = old.join("Season 01");
+        write(
+            &season.join("Black Books (2000) S01E01 - Cooking.mkv"),
+            "ep",
+        );
+        write(
+            &season.join("Black Books (2000) S01E01 - Cooking.en.srt"),
+            "en",
+        );
+        write(
+            &season.join("Black Books (2000) S01E01 - Cooking.fr.srt"),
+            "fr",
+        );
+        write(&season.join("Black Books (2000) S01E01-thumb.jpg"), "thumb");
+        write(&season.join("featurettes/Making of S01E01.mkv"), "extra");
+
+        let series = SeriesName {
+            title: "Blackadder",
+            year: Some(1983),
+            tmdb_id: 7246,
+        };
+        let names = |_: u32, _: u32| Some("The Foretelling".to_owned());
+        let report = apply(&plan_show(
+            root,
+            std::slice::from_ref(&old),
+            &series,
+            &names,
+        ));
+        assert!(report.left.is_empty(), "{:?}", report.left);
+
+        let new = root.join("Blackadder (1983) [tmdbid-7246]/Season 01");
+        for (name, contents) in [
+            ("Blackadder (1983) S01E01 - The Foretelling.mkv", "ep"),
+            ("Blackadder (1983) S01E01 - The Foretelling.en.srt", "en"),
+            ("Blackadder (1983) S01E01 - The Foretelling.fr.srt", "fr"),
+            (
+                "Blackadder (1983) S01E01 - The Foretelling-thumb.jpg",
+                "thumb",
+            ),
+            ("featurettes/Making of S01E01.mkv", "extra"),
+        ] {
+            assert_eq!(
+                fs::read_to_string(new.join(name)).unwrap(),
+                contents,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_of_case_renames_the_folder_and_keeps_the_film() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let old = root.join("alien (1979) [tmdbid-348]");
+        write(&old.join("alien (1979) [tmdbid-348].mkv"), "the only copy");
+        let alien = MovieName {
+            title: "Alien",
+            year: Some(1979),
+            tmdb_id: 348,
+        };
+        let report = apply(&plan_film(root, &old, &alien));
+        assert!(report.left.is_empty(), "{:?}", report.left);
+        let names: Vec<String> = fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["Alien (1979) [tmdbid-348]"]);
+        assert_eq!(
+            fs::read_to_string(
+                root.join("Alien (1979) [tmdbid-348]/Alien (1979) [tmdbid-348].mkv")
+            )
+            .unwrap(),
+            "the only copy"
+        );
+    }
+
+    #[test]
+    fn only_folders_really_inside_the_library_count() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("Movies");
+        let film = root.join("Heat (1995)");
+        fs::create_dir_all(&film).unwrap();
+        fs::create_dir_all(dir.path().join("Documents")).unwrap();
+        assert!(is_inside(&root, &film));
+        assert!(!is_inside(&root, &root));
+        assert!(!is_inside(&root, &root.join("../Documents")));
+        assert!(!is_inside(&root, &root.join("Missing")));
     }
 
     #[test]
