@@ -26,4 +26,11 @@ free TMDB API key. The app walks you through both the first time it opens.
 - **Linux**: install the `.deb` or `.rpm` with your package manager, or make the
   AppImage executable (`chmod +x`) and run it.
 
-Rox the Ripper contains no decryption code; it drives your own copy of MakeMKV.
+### Legal
+
+Rox the Ripper is for copying discs you own, where the law where you live
+allows it; copying a disc, even one you own, is unlawful in some countries,
+and checking that your use is lawful is your responsibility. It contains no
+code that decrypts discs or gets around copy protection, does not include
+MakeMKV, and comes as is, without warranty. By downloading or using it you
+accept the full [legal notice](https://github.com/garbit/rox-the-ripper/blob/main/LEGAL.md).

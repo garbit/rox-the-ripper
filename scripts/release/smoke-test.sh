@@ -84,7 +84,7 @@ check_cli() {
   else
     fail "rox-cli --version says '$reported', expected 'rox-cli $version'"
   fi
-  for file in README.md LICENSE; do
+  for file in README.md LICENSE LEGAL.md; do
     [ -f "$work/cli/$name/$file" ] && pass "rox-cli archive has $file" || fail "rox-cli archive lacks $file"
   done
   cli=$binary

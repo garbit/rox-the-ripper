@@ -36,9 +36,18 @@ export function About() {
         <section>
           <h3>Copying discs and the law</h3>
           <p>
-            Rox contains no decryption code. It drives your own installation of{" "}
-            {link("MakeMKV", "https://www.makemkv.com")}, which is separate software with its own licence.
-            Whether you may copy a disc you own depends on where you live; that is yours to check.
+            Rox is for copying discs you own, where the law where you live allows it. Copying a disc, even
+            one you own, is unlawful in some countries; checking that your use is lawful is your
+            responsibility.
+          </p>
+          <p>
+            Rox contains no code that decrypts discs or gets around copy protection. It drives your own
+            installation of {link("MakeMKV", "https://www.makemkv.com")}, separate software with its own
+            licence. Rox does not share or upload video.
+          </p>
+          <p>
+            Rox comes as is, without warranty, and its authors accept no liability for how it is used.{" "}
+            {link("Full legal notice", "https://github.com/garbit/rox-the-ripper/blob/main/LEGAL.md")}
           </p>
         </section>
 

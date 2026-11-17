@@ -225,11 +225,27 @@ and its test then also requires Gatekeeper to accept the app.
 
 ## Legal
 
-Rox the Ripper contains no decryption code. It drives your own copy of MakeMKV.
-Whether you may copy a disc you own depends on where you live; that is your
-responsibility to check.
+Rox the Ripper is for organising a personal media library: making personal
+copies of discs you own, where the law where you live allows it, and filing
+video files you already have.
 
-This product uses the TMDB API but is not endorsed or certified by TMDB.
+- It contains no code that decrypts discs or circumvents copy protection, and
+  no decryption keys. Copying needs MakeMKV, separate software you obtain and
+  licence yourself; Rox the Ripper does not include, download or install it.
+- It does not share, upload or distribute video, and collects no data about
+  you.
+- Copying discs, even ones you own, is unlawful in some countries (the United
+  Kingdom, for example, has no private-copying exception). Checking that your
+  use is lawful is your responsibility; nothing here is legal advice.
+- The software comes as is, with no warranty, and its authors accept no
+  liability for how it is used.
+
+Read the full [legal notice](LEGAL.md) before using it. By installing or
+using Rox the Ripper you accept it.
+
+This product uses the TMDB API but is not endorsed or certified by TMDB. Rox
+the Ripper is not affiliated with MakeMKV, Jellyfin, TMDB or any rights
+holder.
 
 ## Licence
 

@@ -33,7 +33,7 @@ package_cli() {
   local binary=$1 name=$2 stage
   stage=$(mktemp -d)
   mkdir "$stage/$name"
-  cp "$binary" README.md LICENSE "$stage/$name/"
+  cp "$binary" README.md LICENSE LEGAL.md "$stage/$name/"
   case "$name" in
     *windows*)
       if command -v zip > /dev/null; then
