@@ -12,4 +12,4 @@ pub use mover::{
     move_into_library, move_without_replacing,
 };
 pub use naming::{ExtraKind, MovieName, SeriesName, sanitize_component};
-pub use shows::{EpisodeCode, find_episode_code, last_filed_episode, series_folder};
+pub use shows::{EpisodeCode, already_filed, find_episode_code, last_filed_episode, series_folder};

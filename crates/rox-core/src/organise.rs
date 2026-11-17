@@ -18,7 +18,7 @@ use crate::identify::{
 };
 use crate::library::{
     Journal, JournalEntry, MoveError, MoveOutcome, MovieName, SeriesName, UndoOutcome,
-    find_episode_code, last_filed_episode, move_into_library,
+    already_filed, find_episode_code, last_filed_episode, move_into_library,
 };
 use crate::source::{FolderItem, FolderScan, MediaFile};
 
@@ -332,6 +332,7 @@ impl<M: Metadata + TvMetadata> Planner<'_, M> {
                         season,
                         assignment.episode,
                         assignment.last_episode,
+                        assignment.episode_name.as_deref(),
                         extension_of(&file.path),
                     ),
                 ),
@@ -340,7 +341,7 @@ impl<M: Metadata + TvMetadata> Planner<'_, M> {
             let (status, note) = match &target {
                 None => (ProposalStatus::Unmatched, note.clone()),
                 Some(_) if !confident => (ProposalStatus::NeedsChoice, note.clone()),
-                Some(target) if target.exists() => (
+                Some(target) if already_filed(target).is_some() => (
                     ProposalStatus::Conflict,
                     Some("a file is already at the destination".to_owned()),
                 ),

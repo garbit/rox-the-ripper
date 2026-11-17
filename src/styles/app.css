@@ -1852,6 +1852,9 @@
 .withpane {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 320px;
+  /* One row exactly the window's height, so the page and the pane each
+     scroll on their own instead of growing past the bottom edge. */
+  grid-template-rows: minmax(0, 1fr);
   min-width: 0;
   height: 100%;
 }

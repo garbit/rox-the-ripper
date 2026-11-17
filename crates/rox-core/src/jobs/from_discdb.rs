@@ -412,6 +412,7 @@ async fn plan_series(
                     season_number,
                     a.episode,
                     a.last_episode,
+                    a.episode_name.as_deref(),
                     "mkv",
                 ),
             )

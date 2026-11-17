@@ -154,23 +154,28 @@ impl SeriesName<'_> {
     ///
     /// `last_episode` is set for a file holding several consecutive episodes,
     /// giving `S01E01-E02`. Season 0 is Jellyfin's home for specials.
+    ///
+    /// `episode_name`, when TMDB gives a real one, follows the code:
+    /// `Friends (1994) S02E03 - The One with the Thumb.mkv`. Jellyfin reads
+    /// the code, and the name is there for people.
     pub fn episode_path(
         &self,
         library_root: &Path,
         season: u32,
         episode: u32,
         last_episode: Option<u32>,
+        episode_name: Option<&str>,
         extension: &str,
     ) -> PathBuf {
         let range = match last_episode.filter(|last| *last > episode) {
             Some(last) => format!("E{episode:02}-E{last:02}"),
             None => format!("E{episode:02}"),
         };
-        let file = format!(
-            "{} S{season:02}{range}.{}",
-            base_name(self.title, self.year),
-            clean_extension(extension)
-        );
+        let code = format!("{} S{season:02}{range}", base_name(self.title, self.year));
+        let file = match episode_name.and_then(|name| name_part(name, &code)) {
+            Some(name) => format!("{code} - {name}.{}", clean_extension(extension)),
+            None => format!("{code}.{}", clean_extension(extension)),
+        };
         library_root
             .join(self.folder_name())
             .join(format!("Season {season:02}"))
@@ -225,6 +230,25 @@ impl ExtraKind {
             Self::Trailers => "trailers",
         }
     }
+}
+
+/// An episode's name made safe for a file name, and short enough that
+/// `<code> - <name>.<ext>` stays within the length every system allows.
+/// `None` for TMDB's stand-ins ("Episode 3") and for names with no room.
+fn name_part(name: &str, code: &str) -> Option<String> {
+    let lower = name.trim().to_lowercase();
+    let stand_in = lower
+        .strip_prefix("episode")
+        .is_some_and(|rest| rest.trim().chars().all(|c| c.is_ascii_digit()));
+    if lower.is_empty() || stand_in {
+        return None;
+    }
+    // Room for the code, " - " and a five-character extension.
+    let room = MAX_COMPONENT_CHARS.checked_sub(code.chars().count() + 3 + 6)?;
+    let name = sanitize_component(name);
+    let short: String = name.chars().take(room).collect();
+    let short = short.trim_end_matches(['.', ' ']).to_owned();
+    (!short.is_empty() && short != "Untitled").then_some(short)
 }
 
 fn extra_file(name: &str, extension: &str) -> String {
@@ -351,29 +375,48 @@ mod tests {
         };
         let root = Path::new("/lib/Shows");
         assert_eq!(
-            series.episode_path(root, 2, 3, None, "mkv"),
+            series.episode_path(root, 2, 3, None, None, "mkv"),
             Path::new(
                 "/lib/Shows/Friends (1994) [tmdbid-1668]/Season 02/Friends (1994) S02E03.mkv"
             )
         );
         assert_eq!(
-            series.episode_path(root, 1, 1, Some(2), "mkv"),
+            series.episode_path(root, 1, 1, Some(2), None, "mkv"),
             Path::new(
                 "/lib/Shows/Friends (1994) [tmdbid-1668]/Season 01/Friends (1994) S01E01-E02.mkv"
             )
         );
         assert_eq!(
-            series.episode_path(root, 0, 4, Some(4), "mkv"),
+            series.episode_path(root, 0, 4, Some(4), None, "mkv"),
             Path::new(
                 "/lib/Shows/Friends (1994) [tmdbid-1668]/Season 00/Friends (1994) S00E04.mkv"
             )
         );
         assert_eq!(
-            series.episode_path(root, 12, 104, None, ""),
+            series.episode_path(root, 12, 104, None, None, ""),
             Path::new(
                 "/lib/Shows/Friends (1994) [tmdbid-1668]/Season 12/Friends (1994) S12E104.mkv"
             )
         );
+        assert_eq!(
+            series.episode_path(root, 2, 3, None, Some("The One with the Thumb"), "mkv"),
+            Path::new(
+                "/lib/Shows/Friends (1994) [tmdbid-1668]/Season 02/Friends (1994) S02E03 - The One with the Thumb.mkv"
+            )
+        );
+        // TMDB's stand-in names add nothing; unsafe characters are tidied.
+        assert_eq!(
+            series.episode_path(root, 2, 3, None, Some("Episode 3"), "mkv"),
+            series.episode_path(root, 2, 3, None, None, "mkv"),
+        );
+        assert!(
+            series
+                .episode_path(root, 1, 1, None, Some("Who? What: Why"), "mkv")
+                .ends_with("Friends (1994) S01E01 - Who What - Why.mkv")
+        );
+        let long = "A".repeat(400);
+        let path = series.episode_path(root, 1, 1, None, Some(&long), "mkv");
+        assert!(path.file_name().unwrap().len() <= MAX_COMPONENT_CHARS);
         assert_eq!(
             series.season_extra_path(root, 2, ExtraKind::DeletedScenes, "Gag Reel: Part 1", "mkv"),
             Path::new(

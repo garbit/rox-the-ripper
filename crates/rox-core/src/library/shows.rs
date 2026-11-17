@@ -119,6 +119,31 @@ pub fn last_filed_episode(shows_root: &Path, tmdb_id: u64, season: u32) -> Optio
     last
 }
 
+/// What is already in the library where `target` would go: the file
+/// itself, or for an episode, a file for the same episodes in the same
+/// folder under any name (one filed before episode names were added, say).
+pub fn already_filed(target: &Path) -> Option<std::path::PathBuf> {
+    if target.exists() {
+        return Some(target.to_owned());
+    }
+    let wanted = find_episode_code(target.file_name()?.to_str()?)?;
+    std::fs::read_dir(target.parent()?)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(find_episode_code)
+                    .is_some_and(|code| {
+                        (code.season, code.episode, code.last_episode)
+                            == (wanted.season, wanted.episode, wanted.last_episode)
+                    })
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -222,5 +247,29 @@ mod tests {
             last_filed_episode(Path::new("/nonexistent/shows"), 1, 1),
             None
         );
+    }
+
+    #[test]
+    fn an_episode_filed_under_another_name_counts_as_filed() {
+        let dir = tempfile::tempdir().unwrap();
+        let season = dir.path().join("Season 01");
+        std::fs::create_dir_all(&season).unwrap();
+        let old = season.join("Blackadder (1983) S01E02.mkv");
+        std::fs::write(&old, b"x").unwrap();
+
+        let named = season.join("Blackadder (1983) S01E02 - Born to Be King.mkv");
+        assert_eq!(already_filed(&named), Some(old.clone()));
+        assert_eq!(already_filed(&old), Some(old));
+        assert_eq!(
+            already_filed(&season.join("Blackadder (1983) S01E03 - The Archbishop.mkv")),
+            None
+        );
+        // A double episode is not the single one.
+        assert_eq!(
+            already_filed(&season.join("Blackadder (1983) S01E02-E03.mkv")),
+            None
+        );
+        // A film has no code: only its own path counts.
+        assert_eq!(already_filed(&dir.path().join("Heat (1995).mkv")), None);
     }
 }

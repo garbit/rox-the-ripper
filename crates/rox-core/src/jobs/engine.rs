@@ -34,8 +34,8 @@ use crate::identify::{
     identify_tv,
 };
 use crate::library::{
-    MoveError, MoveOutcome, MovieName, SeriesName, check_library_root, last_filed_episode,
-    mark_library_root, move_into_library,
+    MoveError, MoveOutcome, MovieName, SeriesName, already_filed, check_library_root,
+    last_filed_episode, mark_library_root, move_into_library,
 };
 use crate::makemkv::{self, Drive, DriveState, MakeMkv, ProgressEvent, codes, config_file};
 use crate::outbound::{self, Jellyfin};
@@ -616,6 +616,7 @@ impl Engine {
                                     season,
                                     a.episode,
                                     a.last_episode,
+                                    a.episode_name.as_deref(),
                                     "mkv",
                                 );
                                 (a.title_id, path)
@@ -627,7 +628,10 @@ impl Engine {
                             series.year.map_or(String::new(), |y| format!(" ({y})"))
                         );
                         // Something already there is a question for a person.
-                        (!targets.iter().any(|(_, path)| path.exists())).then_some((targets, note))
+                        (!targets
+                            .iter()
+                            .any(|(_, path)| already_filed(path).is_some()))
+                        .then_some((targets, note))
                     }
                     _ => None,
                 };
@@ -705,7 +709,10 @@ impl Engine {
                 .any(|t| t.title_id == id && t.file.is_some())
         };
         if !plan.main.iter().all(|(id, _)| ripped(*id))
-            || plan.main.iter().any(|(_, path)| path.exists())
+            || plan
+                .main
+                .iter()
+                .any(|(_, path)| already_filed(path).is_some())
         {
             return None;
         }
@@ -715,7 +722,7 @@ impl Engine {
             .chain(
                 plan.extras
                     .iter()
-                    .filter(|(id, path)| ripped(*id) && !path.exists()),
+                    .filter(|(id, path)| ripped(*id) && already_filed(path).is_none()),
             )
             .cloned()
             .collect();

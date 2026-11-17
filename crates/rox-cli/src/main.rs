@@ -382,6 +382,12 @@ async fn main() -> Result<()> {
                     episode.context("--episode is required with --series")?,
                 );
                 let show = TvMetadata::series(&tmdb, id).await?;
+                // The name is a nicety; a season TMDB cannot list just goes without.
+                let episode_name = TvMetadata::season(&tmdb, id, season)
+                    .await
+                    .ok()
+                    .and_then(|s| s.episodes.into_iter().find(|e| e.number == episode))
+                    .and_then(|e| e.name);
                 SeriesName {
                     title: &show.name,
                     year: show.year,
@@ -392,6 +398,7 @@ async fn main() -> Result<()> {
                     season,
                     episode,
                     *last_episode,
+                    episode_name.as_deref(),
                     &extension,
                 )
             };

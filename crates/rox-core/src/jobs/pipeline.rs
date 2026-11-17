@@ -23,7 +23,8 @@ use crate::identify::{
     TvIdentification, TvMetadata, best_label, identify_movie, identify_tv,
 };
 use crate::library::{
-    ExtraKind, MoveError, MoveOutcome, MovieName, SeriesName, last_filed_episode, move_into_library,
+    ExtraKind, MoveError, MoveOutcome, MovieName, SeriesName, already_filed, last_filed_episode,
+    move_into_library,
 };
 use crate::makemkv::{
     self, DiscScan, Drive, MakeMkv, ProgressEvent, RipSummary, SelectionContext, Source, Title,
@@ -514,18 +515,17 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                 }),
             ) => {
                 let main_ids: Vec<u32> = main.iter().map(|(id, _)| *id).collect();
-                let present: Vec<&PathBuf> = main
+                let present: Vec<PathBuf> = main
                     .iter()
-                    .map(|(_, target)| target)
-                    .filter(|target| target.exists())
+                    .filter_map(|(_, target)| already_filed(target))
                     .collect();
                 if present.len() == main.len() {
                     // Ripping would only produce a file with nowhere to go.
-                    let path = main[0].1.clone();
+                    let path = present[0].clone();
                     (main_ids, FilingPlan::AlreadyInLibrary { path })
                 } else if let Some(first) = present.first() {
                     // Part of the disc is filed and part is not: do not guess.
-                    let path = (*first).clone();
+                    let path = first.clone();
                     (
                         main_ids,
                         FilingPlan::Review {
@@ -536,7 +536,11 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                     // An extra already filed is simply not ripped again.
                     let wanted: Vec<(u32, PathBuf)> = main
                         .into_iter()
-                        .chain(extras.into_iter().filter(|(_, target)| !target.exists()))
+                        .chain(
+                            extras
+                                .into_iter()
+                                .filter(|(_, target)| already_filed(target).is_none()),
+                        )
                         .collect();
                     (
                         wanted.iter().map(|(id, _)| *id).collect(),
@@ -698,6 +702,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                                             season,
                                             a.episode,
                                             a.last_episode,
+                                            a.episode_name.as_deref(),
                                             "mkv",
                                         );
                                         (a.title_id, path)
