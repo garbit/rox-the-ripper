@@ -62,7 +62,13 @@ pub fn sanitize_component(name: &str) -> String {
     while cleaned.ends_with(['.', ' ']) {
         cleaned.pop();
     }
-    let cleaned = cleaned.trim_start().to_owned();
+    // A leading dot hides a file or folder (".hack//SIGN", ".45"), and
+    // Jellyfin skips hidden ones.
+    let cleaned = cleaned
+        .trim_start()
+        .trim_start_matches('.')
+        .trim_start()
+        .to_owned();
 
     if cleaned.is_empty() {
         return "Untitled".to_owned();
@@ -290,6 +296,13 @@ mod tests {
         );
         assert_eq!(sanitize_component("A    B"), "A B");
         assert_eq!(sanitize_component("Dr. Strangelove"), "Dr. Strangelove");
+    }
+
+    #[test]
+    fn names_never_start_with_a_dot() {
+        assert_eq!(sanitize_component(".hack//SIGN"), "hack--SIGN");
+        assert_eq!(sanitize_component(". 45"), "45");
+        assert_eq!(sanitize_component("..."), "Untitled");
     }
 
     #[test]

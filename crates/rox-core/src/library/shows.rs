@@ -83,20 +83,23 @@ fn number_at(bytes: &[u8], start: usize, max_digits: usize) -> Option<(u32, usiz
 }
 
 /// The folder of the series with this TMDB id, if the library has one. Found
-/// by its `[tmdbid-N]` tag, so a renamed or differently titled folder still
-/// matches.
+/// by its id tag in any of the forms the library reads (`[tmdbid-N]`,
+/// `{tmdbid-N}`, `(tmdbid-N)`, `[tmdb-N]`), so a renamed or differently
+/// titled folder still matches. With several, the first by name.
 pub fn series_folder(shows_root: &Path, tmdb_id: u64) -> Option<PathBuf> {
-    let tag = format!("[tmdbid-{tmdb_id}]");
-    std::fs::read_dir(shows_root)
+    let mut found: Vec<PathBuf> = std::fs::read_dir(shows_root)
         .ok()?
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| path.is_dir())
-        .find(|path| {
+        .filter(|path| {
             path.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|name| name.to_lowercase().contains(&tag))
+                .is_some_and(|name| super::catalogue::parse_name(name).tmdb_id == Some(tmdb_id))
         })
+        .collect();
+    found.sort();
+    found.into_iter().next()
 }
 
 /// The highest episode number already filed for a series and season.
@@ -108,7 +111,12 @@ pub fn last_filed_episode(shows_root: &Path, tmdb_id: u64, season: u32) -> Optio
         if !path.is_dir() {
             continue;
         }
-        for file in std::fs::read_dir(&path).ok()?.flatten() {
+        // One unreadable folder (a NAS's own `@eaDir`, say) must not hide
+        // every episode in the others.
+        let Ok(files) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        for file in files.flatten() {
             let name = file.file_name();
             let Some(code) = name.to_str().and_then(find_episode_code) else {
                 continue;
@@ -274,5 +282,14 @@ mod tests {
         );
         // A film has no code: only its own path counts.
         assert_eq!(already_filed(&dir.path().join("Heat (1995).mkv")), None);
+    }
+
+    #[test]
+    fn a_series_folder_is_found_by_any_form_of_its_id() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = dir.path().join("Friends (1994) {tmdbid-1668}");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(dir.path().join("Friends (2024) [tmdbid-16680]")).unwrap();
+        assert_eq!(series_folder(dir.path(), 1668), Some(folder));
     }
 }

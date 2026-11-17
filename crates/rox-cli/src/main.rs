@@ -192,8 +192,33 @@ enum LibraryCmd {
     Show,
 }
 
+/// Some of what was asked for was done and some was not: every row is
+/// reported, and the program exits with code 2 so scripts can tell.
+#[derive(Debug)]
+struct Incomplete;
+
+impl std::fmt::Display for Incomplete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not everything could be done; see above")
+    }
+}
+
+impl std::error::Error for Incomplete {}
+
+/// Exit codes: 0 done, 1 failed, 2 partly done.
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
+    match run().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) if error.is::<Incomplete>() => std::process::ExitCode::from(2),
+        Err(error) => {
+            eprintln!("Error: {error:?}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<()> {
     let cli = Cli::parse();
     let legal_path = legal::acceptance_path(&config_dir(&cli));
     if let Cmd::Legal { accept } = cli.command {
@@ -261,13 +286,21 @@ async fn main() -> Result<()> {
                 .await;
             status.finish();
             let summary = summary?;
-            println!(
-                "Saved {} title(s) in {}:",
-                summary.saved,
-                format_duration(started.elapsed().as_secs() as u32)
-            );
-            for file in &summary.files {
-                println!("  {}", file.display());
+            if cli.json {
+                print_json(&serde_json::json!({
+                    "saved": summary.saved,
+                    "files": summary.files,
+                    "secs": started.elapsed().as_secs(),
+                }))?;
+            } else {
+                println!(
+                    "Saved {} title(s) in {}:",
+                    summary.saved,
+                    format_duration(started.elapsed().as_secs() as u32)
+                );
+                for file in &summary.files {
+                    println!("  {}", file.display());
+                }
             }
         }
         Cmd::Run { disc, watch: false } => {
@@ -299,9 +332,21 @@ async fn main() -> Result<()> {
         Cmd::Organise { undo: true, .. } => {
             let journals = journal_dir(&cli)?;
             let results = tokio::task::spawn_blocking(move || undo_last(&journals)).await??;
-            match results {
-                None => println!("There is nothing to undo."),
-                Some(results) => print_undo(&results),
+            let incomplete = results.as_ref().is_some_and(|results| {
+                results
+                    .iter()
+                    .any(|(_, outcome)| !matches!(outcome, UndoOutcome::Restored))
+            });
+            if cli.json {
+                print_json(&results)?;
+            } else {
+                match &results {
+                    None => println!("There is nothing to undo."),
+                    Some(results) => print_undo(results),
+                }
+            }
+            if incomplete {
+                return Err(Incomplete.into());
             }
         }
         Cmd::Organise { dir, apply, .. } => {
@@ -348,6 +393,13 @@ async fn main() -> Result<()> {
                 }
                 if report.journal.is_some() {
                     refresh_jellyfin(&settings).await;
+                }
+                if report
+                    .files
+                    .iter()
+                    .any(|f| matches!(f.result, Applied::Failed { .. }))
+                {
+                    return Err(Incomplete.into());
                 }
             }
         }
@@ -431,6 +483,13 @@ async fn main() -> Result<()> {
             }
             if cli.json {
                 print_json(&report)?;
+                if report
+                    .files
+                    .iter()
+                    .any(|f| matches!(f.result, Applied::Failed { .. }))
+                {
+                    return Err(Incomplete.into());
+                }
             } else {
                 for file in &report.files {
                     match &file.result {

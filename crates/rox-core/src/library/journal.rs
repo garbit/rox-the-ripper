@@ -105,11 +105,25 @@ impl Journal {
 
     /// Put every file back, most recent move first. Anything that is not
     /// exactly as the journal left it is skipped and reported, never forced.
+    ///
+    /// Nothing is moved if the folder the files came from is not there (a
+    /// drive since unplugged): putting them back would make that folder
+    /// anew on the computer's own disk instead.
     pub fn undo(&self) -> Vec<(JournalEntry, UndoOutcome)> {
+        let unavailable = !self.scanned_root.is_dir();
         self.entries
             .iter()
             .rev()
-            .map(|entry| (entry.clone(), undo_one(entry)))
+            .map(|entry| {
+                let outcome = if unavailable {
+                    UndoOutcome::Failed {
+                        reason: format!("{} is not available", self.scanned_root.display()),
+                    }
+                } else {
+                    undo_one(entry)
+                };
+                (entry.clone(), outcome)
+            })
             .collect()
     }
 }
@@ -304,5 +318,27 @@ mod tests {
         let path = journal.save(&w.journals).unwrap();
         assert_eq!(Journal::load(&path).unwrap(), journal);
         assert!(!path.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn nothing_is_put_back_while_the_original_folder_is_unavailable() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let library = dir.path().join("Movies");
+        std::fs::create_dir_all(&library).unwrap();
+        let filed = library.join("Heat (1995).mkv");
+        std::fs::write(&filed, b"film").unwrap();
+        // The rips were on a drive that has since been unplugged.
+        let unplugged = dir.path().join("Volumes/Rips");
+        let mut journal = Journal::new(&unplugged);
+        journal.entries.push(JournalEntry {
+            from: unplugged.join("HEAT/title_t00.mkv"),
+            to: filed.clone(),
+            size_bytes: 4,
+        });
+
+        let outcome = journal.undo();
+        assert!(matches!(outcome[0].1, UndoOutcome::Failed { .. }));
+        assert!(filed.exists(), "left in the library");
+        assert!(!unplugged.exists(), "the missing folder is not made anew");
     }
 }

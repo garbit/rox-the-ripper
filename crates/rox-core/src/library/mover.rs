@@ -110,6 +110,13 @@ pub fn move_without_replacing(
     if dest.exists() && same_file(source, dest)? {
         if source.as_os_str() != dest.as_os_str() {
             fs::rename(source, dest)?;
+            // Two separate names for one file (hard links left by an earlier
+            // move whose last step failed): renaming one onto the other does
+            // nothing, so drop the old name. Never when it is the same name
+            // spelt differently, which would remove the file itself.
+            if listed_exactly(source) {
+                fs::remove_file(source)?;
+            }
         }
         return Ok(MoveOutcome::Renamed);
     }
@@ -125,13 +132,31 @@ pub fn move_without_replacing(
         fs::create_dir_all(parent)?;
     }
 
-    if place_without_replacing(source, dest)? {
-        fs::remove_file(source)?;
-        return Ok(MoveOutcome::Renamed);
+    let outcome = if place_without_replacing(source, dest)? {
+        MoveOutcome::Renamed
+    } else {
+        copy_verify_place(source, dest, on_progress)?;
+        MoveOutcome::Copied
+    };
+    // If the original cannot be removed (open in a player, a read-only
+    // share), take the new copy back out: a move is all or nothing, so the
+    // caller's record of what moved (and undo) stays true.
+    if let Err(error) = fs::remove_file(source) {
+        let _ = fs::remove_file(dest);
+        return Err(error.into());
     }
-    copy_verify_place(source, dest, on_progress)?;
-    fs::remove_file(source)?;
-    Ok(MoveOutcome::Copied)
+    Ok(outcome)
+}
+
+/// True when `path`'s folder lists an entry spelt exactly like its name,
+/// rather than one the file system merely treats as the same.
+fn listed_exactly(path: &Path) -> bool {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    fs::read_dir(parent)
+        .map(|entries| entries.flatten().any(|e| e.file_name() == name))
+        .unwrap_or(false)
 }
 
 /// Make `dest` refer to `source`'s data on the same volume, failing rather
@@ -319,6 +344,41 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["Alien (1979).mkv"], "renamed, not copied or lost");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_whose_original_cannot_be_removed_leaves_no_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        let locked = dir.path().join("read-only");
+        fs::create_dir(&locked).unwrap();
+        let from = locked.join("film.mkv");
+        fs::write(&from, b"film").unwrap();
+        // A folder that cannot be written: its files cannot be removed.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let to = dir.path().join("library/film.mkv");
+
+        let result = move_without_replacing(&from, &to, &mut |_, _| {});
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.is_err());
+        assert!(from.exists(), "the original is untouched");
+        assert!(!to.exists(), "no copy is left in the library");
+    }
+
+    #[test]
+    fn a_second_name_for_the_same_file_is_tidied_away() {
+        let dir = TempDir::new().unwrap();
+        let from = dir.path().join("staging.mkv");
+        fs::write(&from, b"film").unwrap();
+        let to = dir.path().join("Film (2001).mkv");
+        fs::hard_link(&from, &to).unwrap();
+        assert_eq!(
+            move_without_replacing(&from, &to, &mut |_, _| {}).unwrap(),
+            MoveOutcome::Renamed
+        );
+        assert!(!from.exists());
+        assert_eq!(fs::read(&to).unwrap(), b"film");
     }
 
     #[test]

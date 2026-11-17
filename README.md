@@ -90,7 +90,9 @@ cargo run -p rox-cli -- file ep.mkv --series 1668 --season 2 --episode 3
 The numbers are TMDB ids, shown in the address of a film's or series' page on
 themoviedb.org.
 
-Add `--json` for machine-readable output. Close the MakeMKV window first: only
+Add `--json` for machine-readable output. `rox-cli` exits with 0 when
+everything was done, 1 when it failed, and 2 when only part was done (some
+files could not be filed or put back). Close the MakeMKV window first: only
 one program can use the drive at a time.
 
 ### What gets kept

@@ -44,7 +44,10 @@ pub fn parse_name(name: &str) -> NameParts {
     let mut tmdb_id = None;
     // Provider tags in [], () or {}.
     loop {
-        let lower = rest.to_lowercase();
+        // ASCII-only case folding keeps byte positions the same as in
+        // `rest`; full lower-casing changes the length of letters like `İ`,
+        // and the id would then be read from the wrong place.
+        let lower = rest.to_ascii_lowercase();
         let Some(at) = ["[tmdbid-", "(tmdbid-", "{tmdbid-", "[tmdb-", "{tmdb-"]
             .iter()
             .filter_map(|tag| lower.find(tag).map(|i| (i, tag.len())))
@@ -64,7 +67,7 @@ pub fn parse_name(name: &str) -> NameParts {
     }
     // Other provider tags carry no TMDB id; drop them from the title.
     for tag in ["[imdbid-", "[tvdbid-"] {
-        while let Some(at) = rest.to_lowercase().find(tag) {
+        while let Some(at) = rest.to_ascii_lowercase().find(tag) {
             let end = rest[at..].find(']').map_or(rest.len(), |e| at + e + 1);
             rest.replace_range(at..end, "");
         }
@@ -589,6 +592,13 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[test]
+    fn ids_are_read_from_the_right_place_whatever_the_letters() {
+        assert_eq!(parse_name("İstanbul [tmdbid-5]").tmdb_id, Some(5));
+        assert_eq!(parse_name("İstanbul [tmdbid-5]").title, "İstanbul");
+        assert_eq!(parse_name("Ⱥé [tmdbid-77]").tmdb_id, Some(77));
+    }
 
     #[test]
     fn names() {
