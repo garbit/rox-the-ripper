@@ -33,7 +33,9 @@ let readAt = "";
 const TMDB = "https://www.themoviedb.org";
 
 function filesOf(entry: FilmEntry | ShowEntry): VideoFile[] {
-  return "files" in entry ? entry.files : entry.seasons.flatMap((s) => s.episodes.map((e) => e.file));
+  return "files" in entry
+    ? entry.files
+    : entry.seasons.flatMap((s) => s.episodes.flatMap((e) => [e.file, ...(e.copies ?? [])]));
 }
 
 function episodeCount(show: ShowEntry): number {
@@ -325,7 +327,12 @@ function Card({
   const facts =
     item.kind === "film"
       ? [item.year, runtime(item.film.files[0]?.duration_secs)]
-      : [item.year, plural(episodeCount(item.show), "episode")];
+      : [
+          item.year,
+          episodeCount(item.show) > 0 || item.show.unrecognised === 0
+            ? plural(episodeCount(item.show), "episode")
+            : plural(item.show.unrecognised, "video"),
+        ];
   const flag = !item.identified
     ? "Not identified"
     : item.kind === "show" && gapCount(item.show) > 0
@@ -486,40 +493,114 @@ function FilmDetail({ item, film }: { item: Item; film: FilmEntry }) {
   );
 }
 
+/**
+ * Seasons with nothing in the library. With TMDB's season list, every
+ * numbered season it knows of; without it, only those between the first and
+ * last held.
+ */
+function absentSeasons(show: ShowEntry, sizes: Map<number, number>): number[] {
+  const held = new Set(show.seasons.map((s) => s.number));
+  const known = [...sizes.keys()].filter((n) => n > 0);
+  if (known.length > 0) return known.filter((n) => !held.has(n)).sort((a, b) => a - b);
+  const numbered = [...held].filter((n) => n > 0);
+  if (numbered.length === 0) return [];
+  const [first, last] = [Math.min(...numbered), Math.max(...numbered)];
+  return Array.from({ length: last - first + 1 }, (_, i) => first + i).filter((n) => !held.has(n));
+}
+
 function ShowDetail({ item, show }: { item: Item; show: ShowEntry }) {
   const sizes = new Map(item.details?.season_sizes ?? []);
+  const absent = absentSeasons(show, sizes);
+  const listed = [
+    ...show.seasons.map((season) => ({ number: season.number, season })),
+    ...absent.map((number) => ({ number, season: null })),
+  ].sort((a, b) => a.number - b.number);
+  const doubled = show.seasons.reduce((n, s) => n + s.episodes.filter((e) => e.copies?.length).length, 0);
   return (
     <div className="inspector__body">
       <DetailHead item={item} tmdbUrl={show.tmdb_id ? `${TMDB}/tv/${show.tmdb_id}` : null} />
       {item.details?.overview && <p className="libdetail__overview">{item.details.overview}</p>}
-      <ul className="seasons">
-        {show.seasons.map((season) => {
-          const held = season.episodes.reduce((n, e) => n + e.last_episode - e.episode + 1, 0);
-          const total = sizes.get(season.number);
-          return (
-            <li key={season.number}>
-              <div className="seasons__head">
-                <strong>{season.number === 0 ? "Specials" : `Season ${season.number}`}</strong>
-                <span className="muted">{total ? `${held} of ${total} episodes` : plural(held, "episode")}</span>
-                {season.gaps.length > 0 && <Chip tone="warn">missing {season.gaps.map(ep).join(", ")}</Chip>}
-              </div>
-              <div className="seasons__eps">
-                {season.episodes.map((e) => (
-                  <span key={e.episode} className="seasons__ep" title={runtime(e.file.duration_secs)}>
-                    {ep(e.episode)}
-                    {e.last_episode > e.episode ? `–${ep(e.last_episode)}` : ""}
-                  </span>
-                ))}
-              </div>
-            </li>
-          );
-        })}
-      </ul>
+      {show.folders.length > 1 && (
+        <Banner tone="warn">
+          This show is in {show.folders.length} folders, and Jellyfin lists each one as a separate show. Move the
+          episodes into one folder to keep them together.
+        </Banner>
+      )}
+      {listed.length > 0 && (
+        <ul className="seasons">
+          {listed.map(({ number, season }) => {
+            const name = number === 0 ? "Specials" : `Season ${number}`;
+            const total = sizes.get(number);
+            if (!season) {
+              return (
+                <li key={number}>
+                  <div className="seasons__head">
+                    <strong className="muted">{name}</strong>
+                    <Chip tone="warn">{total ? `none of ${total} episodes` : "none"}</Chip>
+                  </div>
+                </li>
+              );
+            }
+            const held = season.episodes.reduce((n, e) => n + e.last_episode - e.episode + 1, 0);
+            return (
+              <li key={number}>
+                <div className="seasons__head">
+                  <strong>{name}</strong>
+                  <span className="muted">{total ? `${held} of ${total} episodes` : plural(held, "episode")}</span>
+                  {season.gaps.length > 0 && <Chip tone="warn">missing {season.gaps.map(ep).join(", ")}</Chip>}
+                </div>
+                <div className="seasons__eps">
+                  {season.episodes.map((e) => {
+                    const copies = e.copies?.length ?? 0;
+                    return (
+                      <span
+                        key={`${e.episode}-${e.last_episode}`}
+                        className={`seasons__ep${copies ? " seasons__ep--twice" : ""}`}
+                        title={
+                          copies
+                            ? [e.file, ...(e.copies ?? [])].map((f) => f.path).join("\n")
+                            : runtime(e.file.duration_secs)
+                        }
+                      >
+                        {ep(e.episode)}
+                        {e.last_episode > e.episode ? `–${ep(e.last_episode)}` : ""}
+                        {copies ? ` ×${copies + 1}` : ""}
+                      </span>
+                    );
+                  })}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {doubled > 0 && (
+        <p className="muted libdetail__note">
+          {plural(doubled, "episode")} {doubled === 1 ? "is" : "are"} here more than once (marked ×2). Hover one to
+          see where the copies are.
+        </p>
+      )}
+      {show.unrecognised > 0 && (
+        <p className="muted libdetail__note">
+          {plural(show.unrecognised, "video")} {show.unrecognised === 1 ? "isn't" : "aren't"} named as an episode
+          (like S01E02), so {show.unrecognised === 1 ? "it isn't" : "they aren't"} counted. Organise a folder can name
+          {show.unrecognised === 1 ? " it" : " them"}.
+        </p>
+      )}
       <dl className="facts">
         <dt>Size</dt>
         <dd>{size(item.bytes)}</dd>
       </dl>
-      <RevealButton path={show.folder} />
+      {show.folders.length > 1 ? (
+        show.folders.map((folder) => (
+          <div className="libdetail__folder" key={folder}>
+            <PathText path={folder} />
+            <RevealButton path={folder} />
+          </div>
+        ))
+      ) : (
+        <RevealButton path={show.folder} />
+      )}
     </div>
   );
 }

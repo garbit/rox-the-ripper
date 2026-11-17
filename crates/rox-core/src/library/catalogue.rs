@@ -111,6 +111,10 @@ pub struct EpisodeEntry {
     pub episode: u32,
     pub last_episode: u32,
     pub file: VideoFile,
+    /// Other files holding the same episode (a second version, or a copy in
+    /// another folder of the same show).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<VideoFile>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -123,10 +127,17 @@ pub struct SeasonEntry {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ShowEntry {
+    /// The show's main folder: the one carrying its TMDB id, if any does.
     pub folder: PathBuf,
+    /// Every folder the show was found in, main one first. More than one
+    /// when the same show is spread over several folders.
+    pub folders: Vec<PathBuf>,
     #[serde(flatten)]
     pub name: NameParts,
     pub seasons: Vec<SeasonEntry>,
+    /// Videos in the show's folders not named as an episode (no `S01E02`
+    /// or `1x02`), so not counted in any season.
+    pub unrecognised: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -150,6 +161,7 @@ pub fn scan_catalogue(movies: &Path, shows: &Path) -> Catalogue {
         Some(folders) => series.extend(folders.iter().filter_map(|f| show(f))),
         None => unavailable.push(shows.to_owned()),
     }
+    let mut series = merge_same_shows(series);
     // Loose video files at the top of the films folder are films too.
     films.extend(loose_videos(movies).into_iter().map(|file| FilmEntry {
         folder: movies.to_owned(),
@@ -252,51 +264,198 @@ fn film(folder: &Path) -> Option<FilmEntry> {
 }
 
 fn show(folder: &Path) -> Option<ShowEntry> {
-    // Episodes in season folders, or loose in the series folder.
+    // Episodes loose in the series folder, in season folders, or one level
+    // further down (`Season 1/Disc 1/…`).
     let mut candidates = loose_videos(folder);
     for sub in subfolders(folder).unwrap_or_default() {
         candidates.extend(loose_videos(&sub));
-    }
-    let mut seasons: Vec<SeasonEntry> = Vec::new();
-    for file in candidates {
-        let Some(code) = find_episode_code(&name_of(&file.path)) else {
-            continue;
-        };
-        let entry = EpisodeEntry {
-            episode: code.episode,
-            last_episode: code.last_episode,
-            file,
-        };
-        match seasons.iter_mut().find(|s| s.number == code.season) {
-            Some(season) => season.episodes.push(entry),
-            None => seasons.push(SeasonEntry {
-                number: code.season,
-                episodes: vec![entry],
-                gaps: Vec::new(),
-            }),
+        for deeper in subfolders(&sub).unwrap_or_default() {
+            candidates.extend(loose_videos(&deeper));
         }
     }
-    if seasons.is_empty() {
+    let mut seasons: Vec<SeasonEntry> = Vec::new();
+    let mut unrecognised = 0;
+    for file in candidates {
+        let name = name_of(&file.path);
+        let Some(code) = find_episode_code(&name).or_else(|| find_cross_code(&name)) else {
+            unrecognised += 1;
+            continue;
+        };
+        add_episode(
+            &mut seasons,
+            code.season,
+            EpisodeEntry {
+                episode: code.episode,
+                last_episode: code.last_episode,
+                file,
+                copies: Vec::new(),
+            },
+        );
+    }
+    if seasons.is_empty() && unrecognised == 0 {
         return None;
     }
-    for season in &mut seasons {
-        season.episodes.sort_by_key(|e| e.episode);
+    let mut entry = ShowEntry {
+        folder: folder.to_owned(),
+        folders: vec![folder.to_owned()],
+        name: parse_name(&name_of(folder)),
+        seasons,
+        unrecognised,
+    };
+    tidy_seasons(&mut entry.seasons);
+    Some(entry)
+}
+
+/// File an episode under its season. A second file for exactly the same
+/// episode (or run of episodes) is kept as a copy, not counted twice.
+fn add_episode(seasons: &mut Vec<SeasonEntry>, number: u32, entry: EpisodeEntry) {
+    let season = match seasons.iter().position(|s| s.number == number) {
+        Some(at) => &mut seasons[at],
+        None => {
+            seasons.push(SeasonEntry {
+                number,
+                episodes: Vec::new(),
+                gaps: Vec::new(),
+            });
+            seasons.last_mut().expect("just added")
+        }
+    };
+    match season
+        .episodes
+        .iter_mut()
+        .find(|e| e.episode == entry.episode && e.last_episode == entry.last_episode)
+    {
+        Some(held) => {
+            held.copies.push(entry.file);
+            held.copies.extend(entry.copies);
+        }
+        None => season.episodes.push(entry),
+    }
+}
+
+/// Sort seasons and episodes and work out the gaps in each season.
+fn tidy_seasons(seasons: &mut [SeasonEntry]) {
+    for season in seasons.iter_mut() {
+        season.episodes.sort_by_key(|e| (e.episode, e.last_episode));
         let held: Vec<u32> = season
             .episodes
             .iter()
             .flat_map(|e| e.episode..=e.last_episode)
             .collect();
         let (first, last) = (held.iter().min().copied(), held.iter().max().copied());
-        if let (Some(first), Some(last)) = (first, last) {
-            season.gaps = (first..=last).filter(|n| !held.contains(n)).collect();
-        }
+        season.gaps = match (first, last) {
+            (Some(first), Some(last)) => (first..=last).filter(|n| !held.contains(n)).collect(),
+            _ => Vec::new(),
+        };
     }
     seasons.sort_by_key(|s| s.number);
-    Some(ShowEntry {
-        folder: folder.to_owned(),
-        name: parse_name(&name_of(folder)),
-        seasons,
+}
+
+/// An episode written the older way, `1x02` (season 1, episode 2), at a
+/// word boundary.
+fn find_cross_code(name: &str) -> Option<super::shows::EpisodeCode> {
+    let bytes = name.as_bytes();
+    (0..bytes.len()).find_map(|start| {
+        if start > 0 && bytes[start - 1].is_ascii_alphanumeric() {
+            return None;
+        }
+        let digits = |from: usize, max: usize| {
+            let len = bytes[from..]
+                .iter()
+                .take(max + 1)
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            (1..=max).contains(&len).then(|| {
+                let value: u32 = name[from..from + len].parse().ok()?;
+                Some((value, from + len))
+            })?
+        };
+        let (season, x) = digits(start, 2)?;
+        if !bytes.get(x)?.eq_ignore_ascii_case(&b'x') {
+            return None;
+        }
+        let (episode, end) = digits(x + 1, 3)?;
+        // Not part of a longer token such as a resolution (`1920x1080`).
+        if bytes.get(end).is_some_and(u8::is_ascii_alphanumeric) {
+            return None;
+        }
+        Some(super::shows::EpisodeCode {
+            season,
+            episode,
+            last_episode: episode,
+            start,
+        })
     })
+}
+
+/// A show's title reduced for matching folders: case, punctuation and a
+/// trailing "Season 3" / "Series 3" / "S03" set aside.
+fn show_match_key(title: &str) -> String {
+    let words: Vec<String> = title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let mut end = words.len();
+    // Only when a title is left over: "Series 7" alone is a title.
+    if end >= 3
+        && matches!(words[end - 2].as_str(), "season" | "series")
+        && words[end - 1].chars().all(|c| c.is_ascii_digit())
+    {
+        end -= 2;
+    } else if end >= 2
+        && words[end - 1].len() > 1
+        && words[end - 1].starts_with('s')
+        && words[end - 1][1..].chars().all(|c| c.is_ascii_digit())
+    {
+        end -= 1;
+    }
+    words[..end].join(" ")
+}
+
+/// Join folders that hold the same show into one entry: the same TMDB id,
+/// or the same title with no year that says otherwise. A folder with no id
+/// joins an identified one only when exactly one identified show matches.
+fn merge_same_shows(found: Vec<ShowEntry>) -> Vec<ShowEntry> {
+    let mut merged: Vec<ShowEntry> = Vec::new();
+    // Identified folders first, so unidentified ones can join them.
+    let (identified, unidentified): (Vec<_>, Vec<_>) =
+        found.into_iter().partition(|s| s.name.tmdb_id.is_some());
+    for show in identified.into_iter().chain(unidentified) {
+        let key = show_match_key(&show.name.title);
+        let years_agree = |a: Option<u32>, b: Option<u32>| a.is_none() || b.is_none() || a == b;
+        let matches: Vec<usize> = merged
+            .iter()
+            .enumerate()
+            .filter(|(_, held)| match (held.name.tmdb_id, show.name.tmdb_id) {
+                (Some(a), Some(b)) => a == b,
+                _ => {
+                    !key.is_empty()
+                        && show_match_key(&held.name.title) == key
+                        && years_agree(held.name.year, show.name.year)
+                }
+            })
+            .map(|(at, _)| at)
+            .collect();
+        match matches.as_slice() {
+            [at] => absorb(&mut merged[*at], show),
+            _ => merged.push(show),
+        }
+    }
+    merged
+}
+
+/// Add `other`'s folders and episodes to `into`.
+fn absorb(into: &mut ShowEntry, other: ShowEntry) {
+    into.folders.extend(other.folders);
+    into.unrecognised += other.unrecognised;
+    into.name.year = into.name.year.or(other.name.year);
+    for season in other.seasons {
+        for episode in season.episodes {
+            add_episode(&mut into.seasons, season.number, episode);
+        }
+    }
+    tidy_seasons(&mut into.seasons);
 }
 
 /// What TMDB says about a film or series, kept so the library opens quickly.
@@ -505,6 +664,106 @@ mod tests {
         assert_eq!(s2.episodes[1].last_episode, 3);
         assert_eq!(s2.gaps, [4, 5]);
         assert!(catalogue.unavailable.is_empty());
+    }
+
+    fn season(show: &ShowEntry, number: u32) -> &SeasonEntry {
+        show.seasons.iter().find(|s| s.number == number).unwrap()
+    }
+
+    #[test]
+    fn one_show_spread_over_several_folders_is_listed_once() {
+        let dir = TempDir::new().unwrap();
+        let shows = dir.path().join("Shows");
+        let f = "Friends (1994) [tmdbid-1668]";
+        touch(&shows, &format!("{f}/Season 01/Friends (1994) S01E01.mkv"));
+        touch(&shows, &format!("{f}/Season 01/Friends (1994) S01E02.mkv"));
+        // Ripped before the app: no id, and split by series.
+        touch(&shows, "Friends/Series 3/Friends 3x01.mkv");
+        touch(&shows, "Friends Series 4/Friends S04E01.mkv");
+        // The same episode again, in another folder.
+        touch(&shows, "Friends/Series 1/Friends S01E02.mkv");
+
+        let catalogue = scan_catalogue(&dir.path().join("Movies"), &shows);
+
+        assert_eq!(catalogue.shows.len(), 1, "{:#?}", catalogue.shows);
+        let friends = &catalogue.shows[0];
+        assert_eq!(friends.name.tmdb_id, Some(1668));
+        assert_eq!(friends.folder, shows.join(f), "the identified folder leads");
+        assert_eq!(friends.folders.len(), 3);
+        let numbers: Vec<u32> = friends.seasons.iter().map(|s| s.number).collect();
+        assert_eq!(numbers, [1, 3, 4]);
+        let s1 = season(friends, 1);
+        assert_eq!(s1.episodes.len(), 2, "E02 is counted once");
+        assert_eq!(s1.episodes[1].copies.len(), 1, "with its second copy kept");
+        assert!(s1.gaps.is_empty());
+    }
+
+    #[test]
+    fn different_shows_with_one_name_stay_apart() {
+        let dir = TempDir::new().unwrap();
+        let shows = dir.path().join("Shows");
+        touch(
+            &shows,
+            "Doctor Who (1963) [tmdbid-121]/Season 01/Doctor Who (1963) S01E01.mkv",
+        );
+        touch(
+            &shows,
+            "Doctor Who (2005) [tmdbid-57243]/Season 01/Doctor Who (2005) S01E01.mkv",
+        );
+        // Could be either, so it is left on its own.
+        touch(&shows, "Doctor Who/Doctor Who S02E01.mkv");
+        // Same title, but the years say they are different shows.
+        touch(&shows, "Shameless (2004)/Shameless S01E01.mkv");
+        touch(&shows, "Shameless (2011)/Shameless S01E01.mkv");
+
+        let catalogue = scan_catalogue(&dir.path().join("Movies"), &shows);
+
+        assert_eq!(catalogue.shows.len(), 5);
+        assert!(catalogue.shows.iter().all(|s| s.folders.len() == 1));
+    }
+
+    #[test]
+    fn episodes_deeper_down_or_without_a_code_are_not_lost() {
+        let dir = TempDir::new().unwrap();
+        let shows = dir.path().join("Shows");
+        touch(
+            &shows,
+            "Planet Earth/Season 1/Disc 1/Planet Earth S01E01.mkv",
+        );
+        touch(&shows, "Planet Earth/Season 1/Disc 1/Bonus.mkv");
+        // Nothing named as an episode: still listed, so it can be organised.
+        touch(&shows, "Blue Planet/Episode One.mkv");
+        touch(&shows, "Blue Planet/Episode Two.mkv");
+        // A resolution is not an episode code.
+        touch(&shows, "Cosmos/Cosmos 1920x1080.mkv");
+
+        let catalogue = scan_catalogue(&dir.path().join("Movies"), &shows);
+
+        let by_title = |t: &str| catalogue.shows.iter().find(|s| s.name.title == t).unwrap();
+        let earth = by_title("Planet Earth");
+        assert_eq!(season(earth, 1).episodes.len(), 1);
+        assert_eq!(earth.unrecognised, 1);
+        let blue = by_title("Blue Planet");
+        assert!(blue.seasons.is_empty());
+        assert_eq!(blue.unrecognised, 2);
+        assert_eq!(by_title("Cosmos").unrecognised, 1);
+    }
+
+    #[test]
+    fn folder_titles_match_without_their_season_ending() {
+        assert_eq!(show_match_key("Friends Series 3"), "friends");
+        assert_eq!(show_match_key("Friends - Season 10"), "friends");
+        assert_eq!(show_match_key("Friends S03"), "friends");
+        assert_eq!(show_match_key("The Office (UK)"), "the office uk");
+        assert_eq!(
+            show_match_key("Series 7"),
+            "series 7",
+            "a title that is only the ending stays"
+        );
+        let code = find_cross_code("Friends 3x07 - The One with the Race Car Bed").unwrap();
+        assert_eq!((code.season, code.episode), (3, 7));
+        assert!(find_cross_code("Film 1920x1080").is_none());
+        assert!(find_cross_code("Box10x5").is_none());
     }
 
     #[test]

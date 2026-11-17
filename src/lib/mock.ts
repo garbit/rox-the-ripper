@@ -749,10 +749,17 @@ export function mockBackend(): Backend {
         extras: 0,
       });
       const friendsFolder = `${settings.shows_dir}/Friends (1994) [tmdbid-1668]`;
+      const oldFriends = `${settings.shows_dir}/Friends Series 4`;
       const ep = (n: number) => ({
         episode: n,
         last_episode: n,
         file: file(`${friendsFolder}/Season 02/Friends (1994) S02E0${n}.mkv`, 22, 2),
+        ...(n === 3 ? { copies: [file(`${oldFriends}/Friends 2x03.mkv`, 22, 40)] } : {}),
+      });
+      const ep4 = (n: number) => ({
+        episode: n,
+        last_episode: n,
+        file: file(`${oldFriends}/Friends S04E0${n}.mkv`, 22, 40),
       });
       libraryDetails = Object.fromEntries(
         films.slice(0, 4).map((f) => [
@@ -776,7 +783,12 @@ export function mockBackend(): Backend {
               title: "Friends",
               year: 1994,
               tmdb_id: 1668,
-              seasons: [{ number: 2, episodes: [1, 2, 3, 5].map(ep), gaps: [4] }],
+              folders: [friendsFolder, oldFriends],
+              seasons: [
+                { number: 2, episodes: [1, 2, 3, 5].map(ep), gaps: [4] },
+                { number: 4, episodes: [1, 2].map(ep4), gaps: [] },
+              ],
+              unrecognised: 1,
             },
           ],
           unavailable: [],
@@ -803,7 +815,7 @@ export function mockBackend(): Backend {
         poster_path: poster("Friends", 40),
         overview: "Six friends in New York.",
         runtime_mins: null,
-        season_sizes: [[1, 24], [2, 24]],
+        season_sizes: [[1, 24], [2, 24], [3, 25], [4, 24]],
       };
       return later([libraryDetails, 0] as [Record<string, Details>, number], 1500);
     },

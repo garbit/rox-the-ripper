@@ -310,6 +310,8 @@ export interface EpisodeEntry {
   episode: number;
   last_episode: number;
   file: VideoFile;
+  /** Other files holding the same episode (a second version, or a copy elsewhere). */
+  copies?: VideoFile[];
 }
 
 export interface SeasonEntry {
@@ -320,8 +322,13 @@ export interface SeasonEntry {
 }
 
 export interface ShowEntry extends NameParts {
+  /** The main folder: the one carrying the TMDB id, if any does. */
   folder: string;
+  /** Every folder the show was found in, main one first. */
+  folders: string[];
   seasons: SeasonEntry[];
+  /** Videos in its folders not named as an episode (no S01E02 or 1x02). */
+  unrecognised: number;
 }
 
 /** What TMDB says about a film or series. Keyed `movie:<id>` or `tv:<id>`. */

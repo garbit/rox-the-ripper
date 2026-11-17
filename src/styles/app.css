@@ -1659,6 +1659,26 @@
   font-size: 11px;
 }
 
+/* An episode held more than once. */
+.seasons__ep--twice {
+  box-shadow: inset 0 0 0 1px var(--warn);
+}
+
+.libdetail__note {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.libdetail__folder {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+}
+
+.libdetail__folder .path {
+  font-size: 11.5px;
+}
+
 /* The library uses the whole window: the more room, the more titles per row. */
 .library__grid {
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
