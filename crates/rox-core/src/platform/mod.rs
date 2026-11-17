@@ -75,6 +75,46 @@ fn search_path(names: &[&str]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Keeps the computer from going to sleep for as long as it is held. Sleep
+/// part-way through a rip leaves a USB drive in a state MakeMKV may not
+/// recover from. The screen may still turn off, and closing a laptop's lid
+/// still puts it to sleep.
+#[derive(Debug)]
+pub struct KeepAwake {
+    #[cfg(target_os = "macos")]
+    caffeinate: std::process::Child,
+}
+
+impl KeepAwake {
+    /// `None` where this isn't supported, or `caffeinate` couldn't start.
+    #[cfg(target_os = "macos")]
+    pub fn start() -> Option<Self> {
+        // -i: no idle sleep; -s: no system sleep while on mains power; -w:
+        // give up if this app ends without saying so (it crashed).
+        std::process::Command::new("/usr/bin/caffeinate")
+            .args(["-i", "-s", "-w", &std::process::id().to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()
+            .map(|caffeinate| Self { caffeinate })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn start() -> Option<Self> {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        let _ = self.caffeinate.kill();
+        let _ = self.caffeinate.wait();
+    }
+}
+
 /// Open the drive tray, ejecting any disc.
 ///
 /// `device` is the operating-system device of the drive when known (as
@@ -258,6 +298,22 @@ async fn run(tool: &'static str, args: &[&str]) -> Result<(), EjectError> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keeping_awake_holds_caffeinate_until_let_go() {
+        let awake = super::KeepAwake::start().expect("caffeinate starts");
+        let pid = awake.caffeinate.id();
+        let running = |pid: u32| {
+            std::process::Command::new("/bin/kill")
+                .args(["-0", &pid.to_string()])
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        assert!(running(pid));
+        drop(awake);
+        assert!(!running(pid), "caffeinate ends with it");
+    }
+
     #[test]
     fn disc_is_found_in_the_macos_mount_table() {
         use super::find_mount;

@@ -52,7 +52,7 @@ pub enum Error {
         failed: u32,
         detail: Option<String>,
     },
-    #[error("makemkvcon produced no output for {} seconds and was stopped", .0.as_secs())]
+    #[error("makemkvcon made no progress for {} seconds and was stopped", .0.as_secs())]
     Stalled(Duration),
     #[error("cancelled")]
     Cancelled,
@@ -450,6 +450,11 @@ impl MakeMkv {
         let stdout = child.stdout.take().expect("stdout was requested as piped");
         let mut reader = BufReader::new(stdout);
         let mut buf = Vec::new();
+        // Only a line unlike the last one counts as a sign of life: a
+        // `makemkvcon` stuck on a drive (after the computer slept, say) can
+        // keep printing the same progress for ever.
+        let mut last = Vec::new();
+        let mut deadline = tokio::time::Instant::now() + stall;
 
         loop {
             buf.clear();
@@ -458,7 +463,7 @@ impl MakeMkv {
                     let _ = child.kill().await;
                     return Err(Error::Cancelled);
                 }
-                read = timeout(stall, reader.read_until(b'\n', &mut buf)) => match read {
+                read = tokio::time::timeout_at(deadline, reader.read_until(b'\n', &mut buf)) => match read {
                     Err(_) => {
                         let _ = child.kill().await;
                         return Err(Error::Stalled(stall));
@@ -466,6 +471,10 @@ impl MakeMkv {
                     Ok(Err(e)) => return Err(Error::Io(e)),
                     Ok(Ok(0)) => break,
                     Ok(Ok(_)) => {
+                        if buf != last {
+                            deadline = tokio::time::Instant::now() + stall;
+                            last.clone_from(&buf);
+                        }
                         let raw = String::from_utf8_lossy(&buf);
                         on_line(parse_line(&raw), &raw);
                     }
@@ -663,6 +672,53 @@ mod tests {
     fn open_failure() {
         let log = log(&[r#"MSG:5010,0,0,"Failed to open disc","Failed to open disc""#]);
         assert!(matches!(log.rip_result(), Err(Error::OpenFailed(None))));
+    }
+
+    #[cfg(unix)]
+    fn fake_makemkvcon(dir: &Path, body: &str) -> MakeMkv {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("makemkvcon");
+        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        MakeMkv::new(script).with_settings_file(None)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn makemkv_repeating_itself_counts_as_stuck() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let makemkv = fake_makemkvcon(
+            dir.path(),
+            r#"while true; do echo 'PRGV:100,200,65536'; sleep 0.02; done"#,
+        );
+        let result = makemkv
+            .run(
+                Vec::new(),
+                Duration::from_millis(300),
+                &CancellationToken::new(),
+                |_, _| {},
+            )
+            .await;
+        assert!(matches!(result, Err(Error::Stalled(_))), "{result:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn makemkv_making_progress_is_left_to_finish() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let makemkv = fake_makemkvcon(
+            dir.path(),
+            r#"i=0; while [ $i -lt 40 ]; do echo "PRGV:$i,$i,65536"; i=$((i+1)); sleep 0.02; done"#,
+        );
+        let result = makemkv
+            .run(
+                Vec::new(),
+                Duration::from_millis(300),
+                &CancellationToken::new(),
+                |_, _| {},
+            )
+            .await;
+        assert!(result.is_ok(), "{result:?}");
     }
 
     #[test]

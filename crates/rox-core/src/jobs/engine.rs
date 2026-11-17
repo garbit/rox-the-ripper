@@ -139,6 +139,9 @@ pub struct Options {
     /// TheDiscDB fingerprint). Tests turn it off: their drives are made up,
     /// and must never lead to a real disc in this computer's drive.
     pub read_disc_files: bool,
+    /// Whether to stop the computer going to sleep while a disc is read.
+    /// Off in tests.
+    pub keep_awake: bool,
 }
 
 impl Default for Options {
@@ -150,6 +153,7 @@ impl Default for Options {
             eject_retry: Duration::from_secs(2),
             makemkv_settings_file: config_file::default_path(),
             read_disc_files: true,
+            keep_awake: true,
         }
     }
 }
@@ -535,7 +539,7 @@ impl Engine {
         host: &H,
         drive: Option<u32>,
     ) -> Result<(), CommandError> {
-        let (index, device) = {
+        let device = {
             let shared = self.lock();
             let index = drive
                 .or_else(|| shared.status.drive.as_ref().map(|d| d.index))
@@ -543,15 +547,13 @@ impl Engine {
             if index.is_some_and(|i| shared.busy.contains_key(&i)) {
                 return Err(CommandError::Busy);
             }
-            let device = index
+            index
                 .and_then(|i| shared.drives.get(&i))
-                .and_then(|slot| slot.device.clone());
-            (index, device)
+                .and_then(|slot| slot.device.clone())
         };
         host.eject(device.as_deref()).await?;
-        if let Some(index) = index {
-            self.lock().handled.remove(&index);
-        }
+        // A disc already dealt with stays dealt with until the drive is seen
+        // without it, in case the tray didn't really open.
         self.inner.wake.notify_one();
         Ok(())
     }
@@ -1376,7 +1378,10 @@ impl Engine {
             shared
                 .drives
                 .retain(|index, _| listed.contains(index) || busy.contains(index));
-            shared.handled.retain(|index, _| listed.contains(index));
+            // `handled` is kept for a drive missing from this listing: a USB
+            // drive waking from sleep can drop out of one listing and come
+            // back with the same disc, which must not be ripped again. It is
+            // cleared once the drive is seen without that disc.
         }
         if drives.is_empty() && !self.is_busy() {
             self.clear_drives(Activity::NoDrive);
@@ -1404,6 +1409,13 @@ impl Engine {
                         let (makemkv, settings, drive) =
                             (makemkv.clone(), settings.clone(), drive.clone());
                         discs.spawn(async move {
+                            // Sleep would stall the drive part-way through.
+                            let _awake = engine
+                                .inner
+                                .options
+                                .keep_awake
+                                .then(platform::KeepAwake::start)
+                                .flatten();
                             // Frees the drive even if the task panics.
                             let _release = ReleaseDrive {
                                 engine: engine.clone(),
@@ -1585,11 +1597,10 @@ impl Engine {
             let mut shared = self.lock();
             shared.busy.remove(&drive.index);
             shared.finished_discs += 1;
-            if ejected {
-                shared.handled.remove(&drive.index);
-            } else {
-                shared.handled.insert(drive.index, drive.disc_name.clone());
-            }
+            // Remembered even when the tray was opened: an eject can report
+            // success without the tray moving (a drive half-asleep), and the
+            // disc would then be ripped again. Seeing the drive empty clears it.
+            shared.handled.insert(drive.index, drive.disc_name.clone());
         }
         self.set_drive(drive.device.clone(), info, activity);
         if let Some(notice) = notice {
@@ -1902,12 +1913,11 @@ impl Engine {
 
         // The disc is done with, as after any rip.
         let ejected = self.settings().auto_eject && self.eject(host, job.device.as_deref()).await;
-        if !ejected {
-            // Jobs from before drives were told apart were all from the first.
-            self.lock()
-                .handled
-                .insert(job.drive.unwrap_or(0), job.label.clone());
-        }
+        // Even when ejected, as after any disc (see `process_disc`). Jobs from
+        // before drives were told apart were all from the first.
+        self.lock()
+            .handled
+            .insert(job.drive.unwrap_or(0), job.label.clone());
         self.set_status(|status| {
             status.activity = if ejected {
                 Activity::WaitingForDisc { tray_open: true }
@@ -2961,6 +2971,8 @@ fi
             ejects: Arc<AtomicU32>,
             /// Stands for a `makemkvcon` left running by an earlier session.
             leftover: Arc<AtomicBool>,
+            /// The tray says it opened but doesn't (a drive half-asleep).
+            stuck_tray: Arc<AtomicBool>,
         }
 
         /// TheDiscDB holding one record, whatever the fingerprint.
@@ -2989,7 +3001,9 @@ fi
 
             async fn eject(&self, _device: Option<&str>) -> Result<(), EjectError> {
                 self.ejects.fetch_add(1, Ordering::SeqCst);
-                fs::write(self.tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap();
+                if !self.stuck_tray.load(Ordering::SeqCst) {
+                    fs::write(self.tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap();
+                }
                 Ok(())
             }
 
@@ -3006,6 +3020,7 @@ fi
             staging: PathBuf,
             ejects: Arc<AtomicU32>,
             leftover: Arc<AtomicBool>,
+            stuck_tray: Arc<AtomicBool>,
             events: broadcast::Receiver<Event>,
         }
 
@@ -3091,11 +3106,13 @@ fi
                         eject_retry: quick,
                         makemkv_settings_file: None,
                         read_disc_files: false,
+                        keep_awake: false,
                     },
                 );
                 let (_, events) = engine.subscribe();
                 let ejects = Arc::new(AtomicU32::new(0));
                 let leftover = Arc::new(AtomicBool::new(leftover));
+                let stuck_tray = Arc::new(AtomicBool::new(false));
                 tokio::spawn({
                     let engine = engine.clone();
                     let host = FakeHost {
@@ -3105,6 +3122,7 @@ fi
                         record: None,
                         ejects: ejects.clone(),
                         leftover: leftover.clone(),
+                        stuck_tray: stuck_tray.clone(),
                     };
                     async move { engine.run(host).await }
                 });
@@ -3116,6 +3134,7 @@ fi
                     staging,
                     ejects,
                     leftover,
+                    stuck_tray,
                     events,
                 }
             }
@@ -3211,6 +3230,7 @@ fi
                 record: None,
                 ejects: Arc::default(),
                 leftover: Arc::default(),
+                stuck_tray: Arc::default(),
             };
 
             let filed = bench
@@ -3269,6 +3289,7 @@ fi
                 record: None,
                 ejects: Arc::default(),
                 leftover: Arc::default(),
+                stuck_tray: Arc::default(),
             };
             assert!(
                 !bench
@@ -3354,6 +3375,7 @@ fi
                 }),
                 ejects: Arc::default(),
                 leftover: Arc::default(),
+                stuck_tray: Arc::default(),
             };
 
             assert!(
@@ -3410,6 +3432,56 @@ fi
                 store::load(&bench.engine.paths().jobs).unwrap(),
                 snapshot.jobs
             );
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_disc_whose_tray_did_not_really_open_is_not_ripped_again() {
+            let bench = Bench::start(&[FISHER_KING], true);
+            bench.stuck_tray.store(true, Ordering::SeqCst);
+
+            bench.job_in(JobState::Done).await;
+            assert_eq!(bench.ejects.load(Ordering::SeqCst), 1);
+            // The drive still lists the disc after the eject said yes.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(bench.engine.snapshot().jobs.len(), 1, "ripped once");
+
+            // Once taken out and put back, it is a new insertion and is ripped.
+            let tools = bench._dir.path().join("tools");
+            fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap();
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            fs::write(tools.join("drives.txt"), DRIVES_INSERTED).unwrap();
+            let wait = async {
+                while bench.engine.snapshot().jobs.len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), wait)
+                .await
+                .expect("a disc put back in is ripped");
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_drive_that_drops_out_of_a_listing_does_not_rip_its_disc_again() {
+            let bench = Bench::start(&[FISHER_KING], true);
+            bench.stuck_tray.store(true, Ordering::SeqCst);
+            bench.job_in(JobState::Done).await;
+
+            // A USB drive waking from sleep: missing from a few listings,
+            // then back with the same disc in it.
+            let tools = bench._dir.path().join("tools");
+            let no_drive: String = DRIVES_INSERTED
+                .lines()
+                .filter(|line| !line.starts_with("DRV:0,"))
+                .map(|line| format!("{line}\n"))
+                .collect();
+            fs::write(tools.join("drives.txt"), no_drive).unwrap();
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            fs::write(tools.join("drives.txt"), DRIVES_INSERTED).unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+
+            assert_eq!(bench.engine.snapshot().jobs.len(), 1, "ripped once");
             bench.engine.shutdown();
         }
 
@@ -3774,6 +3846,7 @@ fi
                     blocked_interval: Duration::from_millis(10),
                     makemkv_settings_file: None,
                     read_disc_files: false,
+                    keep_awake: false,
                     ..Options::default()
                 },
             );
@@ -3787,6 +3860,7 @@ fi
                     record: None,
                     ejects: ejects.clone(),
                     leftover: Arc::new(AtomicBool::new(false)),
+                    stuck_tray: Arc::default(),
                 };
                 async move { engine.run(host).await }
             });
