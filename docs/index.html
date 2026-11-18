@@ -106,16 +106,17 @@
   <section class="hero">
     <div class="wrap hero__inner">
       <p class="eyebrow">Free and open source · macOS, Windows, Linux</p>
-      <h1>Feed it DVDs.<br>Get a tidy <span class="grad">Jellyfin or Plex library</span>.</h1>
+      <h1>Feed it DVDs.<br>Get a tidy <span class="grad">media library</span>.</h1>
       <p class="lede">
-        RoxTheRipper rips each disc with MakeMKV, looks it up on TMDB to find the title, year and artwork,
-        then renames the file and files it in the folder Jellyfin or Plex expects. Then the tray opens for the next one.
+        Copying DVDs is easy. Naming every file so Jellyfin or Plex recognises it is the slow part.
+        Put a disc in and RoxTheRipper copies it, works out what it is, names it and files it.
+        Then the tray opens for the next one.
       </p>
       <div class="cta">
-        <a class="btn btn--primary" href="https://github.com/garbit/rox-the-ripper/releases/latest">Download RoxTheRipper</a>
-        <a class="btn" href="https://github.com/garbit/rox-the-ripper">View on GitHub</a>
+        <a class="btn btn--primary" href="https://github.com/garbit/rox-the-ripper/releases/latest">Download free</a>
+        <a class="btn" href="https://github.com/garbit/rox-the-ripper">View source on GitHub</a>
       </div>
-      <p class="note">Early development. In daily use on a Mac with a USB DVD drive; Windows and Linux builds are untested.</p>
+      <p class="note">For macOS, Windows and Linux. Version 0.1: <a href="#tested">see what's been tested so far</a>.</p>
     </div>
     <div class="wrap">
       <figure class="window window--hero">
@@ -200,17 +201,17 @@
 
       <div class="grid grid--tmdb">
         <div class="card">
-          <h3>Named for Jellyfin or Plex</h3>
-          <p>Every film gets its own folder: <code>Title (Year) [tmdbid-N]</code> for Jellyfin, or <code>Title (Year) {tmdb-N}</code> for Plex.
-          You choose which in Setup. TV goes into series and season folders, with episodes named <code>S02E03</code>.</p>
+          <h3>One folder per film</h3>
+          <p>Every film gets its own folder named with its title, year and TMDB id. TV goes into series and season folders,
+          with episodes named <code>S02E03</code>.</p>
         </div>
         <div class="card">
-          <h3>Your server matches exactly</h3>
-          <p>The TMDB id in the name tells Jellyfin or Plex precisely which film it is, so you don't get the wrong remake, the wrong year or a missing poster.</p>
+          <h3>Your media server matches exactly</h3>
+          <p>The TMDB id in the name tells your media server precisely which film it is, so you don't get the wrong remake, the wrong year or a missing poster.</p>
         </div>
         <div class="card">
           <h3>Checked, not guessed</h3>
-          <p>The disc's running time must agree with TMDB's, allowing for PAL discs playing 4% fast. When the match isn't clear, the disc is ripped and kept for review instead.</p>
+          <p>The disc's running time must agree with TMDB's, allowing for European (PAL) discs, which play about 4% faster. When the match isn't clear, the disc is ripped and kept for review instead.</p>
         </div>
         <div class="card">
           <h3>Details used throughout</h3>
@@ -310,14 +311,12 @@
             Plug in more than one drive and RoxTheRipper rips a disc in each at the same time.
             Every drive gets its own progress, Stop and Open tray, and each tray opens when its disc is done.
           </p>
-          <p class="small">Several drives have so far been tested against a simulated MakeMKV only.</p>
         </div>
-        <figure class="window">
-          <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
+        <figure class="window window--crop">
           <picture>
             <source srcset="img/drives-dark.webp" media="(prefers-color-scheme: dark)">
-            <img src="img/drives-light.webp" width="1600" height="1031" loading="lazy"
-                 alt="The Rip screen with three drives: one ripping, one finished and one waiting for a disc">
+            <img src="img/drives-light.webp" width="1600" height="662" loading="lazy"
+                 alt="The Drives list: one drive ripping The General (1926), one finished with Sherlock Jr. (1924) and one ready for a disc">
           </picture>
         </figure>
       </article>
@@ -334,19 +333,17 @@
             For Plex, click <strong>Sign in with Plex</strong> and approve RoxTheRipper on plex.tv. It finds your server and asks
             it to scan as soon as each disc is filed. Your Plex password never passes through RoxTheRipper.
           </p>
-          <p class="small">Plex support is new and so far tested only against a simulated Plex server.</p>
         </div>
-        <figure class="window">
-          <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
+        <figure class="window window--crop">
           <picture>
             <source srcset="img/plex-dark.webp" media="(prefers-color-scheme: dark)">
-            <img src="img/plex-light.webp" width="1600" height="1031" loading="lazy"
-                 alt="Settings with a Plex server connected at 192.168.1.10:32400, beside the Jellyfin server and webhook options">
+            <img src="img/plex-light.webp" width="1600" height="783" loading="lazy"
+                 alt="Settings, Telling other apps: a Jellyfin server address and API key, and a Sign in with Plex button">
           </picture>
         </figure>
       </article>
 
-      <div class="grid">
+      <div class="grid grid--four">
         <div class="card">
           <h3>Only the tracks you want</h3>
           <p>By default a rip keeps audio in your language plus the film's original language, and subtitles in your language only.</p>
@@ -360,8 +357,8 @@
           <p>Optionally ask <a href="https://thediscdb.com">TheDiscDB</a> what each title is, to name discs with useless labels, number episodes and file alternate cuts as versions.</p>
         </div>
         <div class="card">
-          <h3>Jellyfin and Plex refresh</h3>
-          <p>Click <strong>Sign in with Plex</strong>, or give it your Jellyfin server and API key, and new discs show up within a minute or so of being filed.</p>
+          <h3>Library refresh</h3>
+          <p>Connect your Jellyfin or Plex server and new discs appear in it within a minute or so of being filed.</p>
         </div>
         <div class="card">
           <h3>Webhook notifications</h3>
@@ -379,11 +376,40 @@
           <h3>A command-line tool too</h3>
           <p><code>rox-cli</code> does everything the app does from a terminal, sharing the same settings. Handy on a headless box.</p>
         </div>
-        <div class="card">
-          <h3>Light and dark</h3>
-          <p>A native-feeling desktop app that follows your system's appearance.</p>
-        </div>
       </div>
+
+      <aside id="tested" class="tested" aria-labelledby="tested-title">
+        <h3 id="tested-title">What's been tested so far</h3>
+        <p>RoxTheRipper is at version 0.1. This is where each part stands, so you know what to expect.</p>
+        <div class="tested__cols">
+          <div>
+            <h4><span class="dot dot--ok" aria-hidden="true"></span>In daily use</h4>
+            <ul>
+              <li>The desktop app and <code>rox-cli</code> on macOS</li>
+              <li>Ripping and filing films from a USB DVD drive</li>
+            </ul>
+          </div>
+          <div>
+            <h4><span class="dot dot--sim" aria-hidden="true"></span>Tested with simulated discs and servers</h4>
+            <ul>
+              <li>TV series</li>
+              <li>Several drives at once</li>
+              <li>TheDiscDB lookups</li>
+              <li>Jellyfin refresh</li>
+              <li>Everything to do with Plex</li>
+            </ul>
+          </div>
+          <div>
+            <h4><span class="dot dot--todo" aria-hidden="true"></span>Not tried yet</h4>
+            <ul>
+              <li>Windows and Linux with a real drive (the builds install and start)</li>
+              <li>Blu-ray discs</li>
+              <li>Emby</li>
+            </ul>
+          </div>
+        </div>
+        <p class="small">Tried it on something in the last two columns? <a href="https://github.com/garbit/rox-the-ripper/issues">Tell us how it went</a>.</p>
+      </aside>
     </div>
   </section>
 
@@ -480,12 +506,11 @@
               before this. Close MakeMKV's own window while RoxTheRipper is running: only one program can use the drive at a time.
             </p>
           </div>
-          <figure class="window">
-            <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
+          <figure class="window window--crop">
             <picture>
-              <source srcset="img/setup-done-dark.webp" media="(prefers-color-scheme: dark)">
-              <img src="img/setup-done-light.webp" width="1600" height="1031" loading="lazy"
-                   alt="Setup with every step ticked and ready to start ripping">
+              <source srcset="img/identifying-dark.webp" media="(prefers-color-scheme: dark)">
+              <img src="img/identifying-light.webp" width="1600" height="763" loading="lazy"
+                   alt="The first disc going in: The General is being looked up on TMDB, at step 2 of 5">
             </picture>
           </figure>
         </li>
@@ -533,14 +558,14 @@ rox-cli organise ~/old-rips --apply
 rox-cli organise --undo
 
 <span class="c"># name a file yourself by TMDB id</span>
-rox-cli file ep.mkv --series 1668 --season 2 --episode 3</code></pre>
+rox-cli file ep.mkv --series 31179 --season 2 --episode 3</code></pre>
     </div>
   </section>
 
   <!-- FAQ -->
   <section id="faq" class="section section--alt">
     <div class="wrap wrap--narrow">
-      <h2 class="section__title">Questions</h2>
+      <h2 class="section__title">Common questions</h2>
       <div class="faq">
         <details>
           <summary>Is RoxTheRipper free?</summary>
@@ -577,7 +602,7 @@ rox-cli file ep.mkv --series 1668 --season 2 --episode 3</code></pre>
         <details>
           <summary>Does it rip TV series?</summary>
           <p>Yes. TV discs are filed as episodes when the series, season and episode numbers are certain, and kept for review otherwise.
-          This path has so far only been tested against simulated discs.</p>
+          This is so far tested only with simulated discs: see <a href="#tested">what's been tested</a>.</p>
         </details>
         <details>
           <summary>Does it work with Plex?</summary>
@@ -585,8 +610,8 @@ rox-cli file ep.mkv --series 1668 --season 2 --episode 3</code></pre>
           for example <code>The General (1926) {tmdb-961}</code>. Click <strong>Sign in with Plex</strong>, approve RoxTheRipper on
           plex.tv, and your server scans for new discs after each one is filed. Your Plex password never passes through RoxTheRipper.
           Use the Plex Movie and Plex TV Series agents, which read the <code>{tmdb-…}</code> tag.</p>
-          <p>Plex support is new and has so far only been tested against a simulated Plex server, so reports are welcome.
-          Emby hasn't been tested.</p>
+          <p>Plex support is new and so far tested only against a simulated server: see <a href="#tested">what's been tested</a>.
+          Emby hasn't been tried.</p>
         </details>
         <details>
           <summary>What information leaves my computer?</summary>
@@ -637,8 +662,8 @@ rox-cli file ep.mkv --series 1668 --season 2 --episode 3</code></pre>
       <h2>Clear the shelf.</h2>
       <p>Download RoxTheRipper, set it up once, and start feeding it discs.</p>
       <div class="cta cta--center">
-        <a class="btn btn--primary" href="https://github.com/garbit/rox-the-ripper/releases/latest">Download</a>
-        <a class="btn" href="https://github.com/garbit/rox-the-ripper">Source code</a>
+        <a class="btn btn--primary" href="https://github.com/garbit/rox-the-ripper/releases/latest">Download free</a>
+        <a class="btn" href="https://github.com/garbit/rox-the-ripper">View source on GitHub</a>
       </div>
     </div>
   </section>
