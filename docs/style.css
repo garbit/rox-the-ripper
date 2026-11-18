@@ -359,3 +359,7 @@ p.flow__mono { font-weight: 600; margin-bottom: 12px; }
 .try__action .small { margin: 0; max-width: 260px; }
 @media (max-width: 860px) { .try { grid-template-columns: 1fr; padding: 24px 20px; } }
 @media (prefers-reduced-motion: reduce) { .window--link, .window--link:hover { transition: none; transform: none; } }
+
+/* closing call to action */
+.end__inner > p:not(.note) { max-width: 600px; margin-inline: auto; text-wrap: balance; }
+.end__inner p.note { font-size: 0.88rem; color: var(--text-3); }
