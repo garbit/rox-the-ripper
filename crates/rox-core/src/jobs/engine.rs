@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -206,6 +207,8 @@ struct Inner {
     filing: Notify,
     shutdown: CancellationToken,
     warnings: Vec<String>,
+    /// Raised by any MakeMKV run that is told its key has expired.
+    key_expired: Arc<AtomicBool>,
 }
 
 struct Shared {
@@ -233,6 +236,10 @@ struct Shared {
     /// Until that disc goes, MakeMKV is not asked about the drive: each
     /// listing reads the disc and would keep it spinning.
     resting: Option<Resting>,
+    /// Set when MakeMKV would not read a disc for want of a key or a newer
+    /// version. Nothing is asked of the drive until a person has acted
+    /// (`check_again`): asking again would only spin the disc and fail.
+    refusal: Option<Blocker>,
 }
 
 /// A finished disc left in the drive, as MakeMKV last confirmed it.
@@ -254,14 +261,41 @@ struct DriveSlot {
 enum Stop {
     Cancelled,
     Failed(String),
+    /// MakeMKV would not read the disc, and will not until a person acts.
+    Refused(Blocker),
 }
 
 impl From<makemkv::Error> for Stop {
     fn from(error: makemkv::Error) -> Self {
         match error {
             makemkv::Error::Cancelled => Self::Cancelled,
-            other => Self::Failed(other.to_string()),
+            other => match refusal_blocker(&other) {
+                Some(blocker) => Self::Refused(blocker),
+                None => Self::Failed(other.to_string()),
+            },
         }
+    }
+}
+
+/// The blocker for an error that means MakeMKV will not work until its key
+/// or version is seen to.
+fn refusal_blocker(error: &makemkv::Error) -> Option<Blocker> {
+    match error {
+        makemkv::Error::KeyExpired => Some(Blocker::MakemkvKeyExpired),
+        makemkv::Error::EvaluationExpired => Some(Blocker::MakemkvExpired),
+        makemkv::Error::VersionTooOld => Some(Blocker::MakemkvTooOld),
+        _ => None,
+    }
+}
+
+/// What a disc's entry in the history says when MakeMKV refused it.
+fn refusal_text(blocker: Blocker) -> &'static str {
+    match blocker {
+        Blocker::MakemkvKeyExpired => {
+            "MakeMKV's key has expired, and it would not read this disc without one."
+        }
+        Blocker::MakemkvTooOld => "This copy of MakeMKV is too old and has stopped working.",
+        _ => "MakeMKV's trial has run out, and it would not read this disc without a key.",
     }
 }
 
@@ -402,6 +436,7 @@ impl Engine {
                     drive_count: 0,
                     finished_discs: 0,
                     resting: None,
+                    refusal: None,
                 }),
                 save_lock: Mutex::new(()),
                 events,
@@ -409,6 +444,7 @@ impl Engine {
                 filing: Notify::new(),
                 shutdown: CancellationToken::new(),
                 warnings,
+                key_expired: Arc::default(),
             }),
         };
         if recovered {
@@ -477,8 +513,18 @@ impl Engine {
             .filter(|c| !c.is_empty());
         settings.language = settings.language.trim().to_owned();
         settings.save(&self.inner.paths.settings)?;
-        self.lock().settings = settings.clone();
-        self.check_again();
+        let moved = {
+            let mut shared = self.lock();
+            let moved = shared.settings.makemkvcon_path != settings.makemkvcon_path;
+            shared.settings = settings.clone();
+            moved
+        };
+        if moved {
+            // A different MakeMKV may be willing where the last one was not.
+            self.check_again();
+        } else {
+            self.wake_loops();
+        }
         Ok(settings)
     }
 
@@ -523,8 +569,24 @@ impl Engine {
         self.inner.wake.notify_one();
     }
 
-    /// Look at the drive and the library now instead of at the next poll.
+    /// Look at the drive and the library now instead of at the next poll,
+    /// and give MakeMKV another go if it had refused a disc.
     pub fn check_again(&self) {
+        self.lock().refusal = None;
+        // A key may have been given in MakeMKV's own window meanwhile.
+        let has_key = self
+            .inner
+            .options
+            .makemkv_settings_file
+            .as_deref()
+            .is_some_and(|path| matches!(config_file::get(path, "app_Key"), Ok(Some(_))));
+        if has_key {
+            self.set_status(|status| status.makemkv_key_expired = false);
+        }
+        self.wake_loops();
+    }
+
+    fn wake_loops(&self) {
         self.inner.wake.notify_one();
         self.inner.filing.notify_one();
     }
@@ -924,6 +986,8 @@ impl Engine {
             .register(key)
             .await
             .map_err(|e| CommandError::Makemkv(e.to_string()))?;
+        self.inner.key_expired.store(false, Ordering::Relaxed);
+        self.set_status(|status| status.makemkv_key_expired = false);
         self.check_again();
         Ok(())
     }
@@ -1291,6 +1355,9 @@ impl Engine {
         let Some(exe) = platform::find_makemkvcon(settings.makemkvcon_path.as_deref()) else {
             return Err(blocked(Blocker::MakemkvMissing));
         };
+        if let Some(blocker) = self.lock().refusal {
+            return Err(blocked(blocker));
+        }
         let has_key = settings
             .tmdb_credential
             .as_deref()
@@ -1304,7 +1371,40 @@ impl Engine {
         Ok(MakeMkv::new(exe)
             .with_min_length(settings.min_length_secs)
             .with_settings_file(self.inner.options.makemkv_settings_file.clone())
-            .with_disc_files(self.inner.options.read_disc_files))
+            .with_disc_files(self.inner.options.read_disc_files)
+            .with_key_expiry_flag(self.inner.key_expired.clone()))
+    }
+
+    /// If MakeMKV has just said its key expired, say so once: it carries on
+    /// as an unregistered copy, which may or may not still read discs.
+    fn note_key_expiry(&self) {
+        if !self.inner.key_expired.swap(false, Ordering::Relaxed)
+            || self.lock().status.makemkv_key_expired
+        {
+            return;
+        }
+        self.set_status(|status| status.makemkv_key_expired = true);
+        self.notify(Notice {
+            kind: NoticeKind::MakemkvKeyExpired,
+            title: "MakeMKV's key has expired".to_owned(),
+            body: "MakeMKV has dropped its key. Discs it reads without one are still ripped; \
+                   add a new key in Setup for the rest."
+                .to_owned(),
+            job_id: None,
+        });
+    }
+
+    /// The blocker to show for a refusal. Once MakeMKV has dropped an
+    /// expired key it only says its trial is over or its version too old;
+    /// the key is still what changed, and a new one what puts it right.
+    fn refusal_shown(&self, blocker: Blocker) -> Blocker {
+        let lapsed = self.lock().status.makemkv_key_expired;
+        match blocker {
+            Blocker::MakemkvExpired | Blocker::MakemkvTooOld if lapsed => {
+                Blocker::MakemkvKeyExpired
+            }
+            other => other,
+        }
     }
 
     async fn drive_loop<H: Host>(&self, host: &Arc<H>) {
@@ -1347,6 +1447,7 @@ impl Engine {
                 () = shutdown.cancelled() => break,
                 drives = makemkv.list_drives() => drives,
             };
+            self.note_key_expiry();
             if self.lock().status.paused {
                 // Paused while MakeMKV was listing drives.
                 continue;
@@ -1364,17 +1465,16 @@ impl Engine {
                 }
                 Err(error) => {
                     let activity = match error {
-                        makemkv::Error::EvaluationExpired => Activity::Blocked {
-                            blocker: Blocker::MakemkvExpired,
-                        },
-                        makemkv::Error::VersionTooOld => Activity::Blocked {
-                            blocker: Blocker::MakemkvTooOld,
-                        },
                         makemkv::Error::NotFound(_) => Activity::Blocked {
                             blocker: Blocker::MakemkvMissing,
                         },
-                        other => Activity::Trouble {
-                            message: other.to_string(),
+                        other => match refusal_blocker(&other) {
+                            Some(blocker) => Activity::Blocked {
+                                blocker: self.refusal_shown(blocker),
+                            },
+                            None => Activity::Trouble {
+                                message: other.to_string(),
+                            },
                         },
                     };
                     if !self.is_busy() {
@@ -1562,6 +1662,7 @@ impl Engine {
         let result = self
             .rip_disc(host, makemkv, settings, drive, &id, cancel)
             .await;
+        self.note_key_expiry();
 
         let closing = self.inner.shutdown.is_cancelled();
         if closing && result.is_err() {
@@ -1570,6 +1671,39 @@ impl Engine {
             // and dealt with below like any other.
             self.end_without_files(&id, JobState::Interrupted, None);
             self.lock().busy.remove(&drive.index);
+            return;
+        }
+
+        if let Err(Stop::Refused(blocker)) = result {
+            // The disc stays where it is, to be ripped once MakeMKV is
+            // willing: it is not ejected and not counted as dealt with.
+            let blocker = self.refusal_shown(blocker);
+            self.end_without_files(
+                &id,
+                JobState::Failed,
+                Some(refusal_text(blocker).to_owned()),
+            );
+            {
+                let mut shared = self.lock();
+                shared.busy.remove(&drive.index);
+                shared.finished_discs += 1;
+                shared.refusal = Some(blocker);
+            }
+            let cure = if blocker == Blocker::MakemkvTooOld {
+                "Update MakeMKV in Setup"
+            } else {
+                "Add a MakeMKV key in Setup"
+            };
+            self.notify(Notice {
+                kind: NoticeKind::OnHold,
+                title: "Ripping is on hold".to_owned(),
+                body: format!(
+                    "{} {cure}; the disc is still in the drive and will be ripped then.",
+                    refusal_text(blocker)
+                ),
+                job_id: Some(id),
+            });
+            self.inner.wake.notify_one();
             return;
         }
 
@@ -1614,6 +1748,7 @@ impl Engine {
                 });
             }
             Err(Stop::Cancelled) => self.end_without_files(&id, JobState::Cancelled, None),
+            Err(Stop::Refused(_)) => unreachable!("dealt with above"),
             Err(Stop::Failed(message)) => {
                 self.end_without_files(&id, JobState::Failed, Some(message.clone()));
                 notice = self.job(&id).map(|job| Notice {
@@ -3454,6 +3589,109 @@ fi
                 !bench.staging.join("1-dvd-video").exists(),
                 "the trailer went too"
             );
+            bench.engine.shutdown();
+        }
+
+        const KEY_EXPIRED_LINE: &str = "MSG:5073,0,0,\"Your temporary key has expired and was removed. Please restart the application.\",\"x\"\n";
+        const REFUSED_SCAN: &str = "MSG:5055,0,0,\"Evaluation period has expired, shareware functionality unavailable.\",\"x\"\nMSG:5010,0,0,\"Failed to open disc\",\"Failed to open disc\"\n";
+
+        impl Bench {
+            fn tools(&self) -> PathBuf {
+                self._dir.path().join("tools")
+            }
+
+            /// Wait until the drive loop is stopped by `blocker`.
+            async fn blocked_by(&self, blocker: Blocker) {
+                let wanted = Activity::Blocked { blocker };
+                let wait = async {
+                    while self.engine.snapshot().status.activity != wanted {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                };
+                tokio::time::timeout(Duration::from_secs(20), wait)
+                    .await
+                    .unwrap_or_else(|_| {
+                        panic!(
+                            "never blocked by {blocker:?}: {:#?}",
+                            self.engine.snapshot().status
+                        )
+                    });
+            }
+        }
+
+        #[tokio::test]
+        async fn a_disc_makemkv_refuses_waits_in_the_drive_until_makemkv_is_seen_to() {
+            let mut bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| fs::write(tools.join("scan.txt"), REFUSED_SCAN).unwrap(),
+            );
+            bench.blocked_by(Blocker::MakemkvExpired).await;
+            let failed = bench.job_in(JobState::Failed).await;
+            assert!(failed.error.unwrap().contains("trial has run out"));
+            assert_eq!(bench.notices(), vec![NoticeKind::OnHold]);
+
+            // Nothing more is asked of the drive, and the disc stays in it.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(bench.engine.snapshot().jobs.len(), 1, "not tried again");
+            assert_eq!(bench.ejects.load(Ordering::SeqCst), 0, "not ejected");
+
+            // A key is given (here, MakeMKV simply starts working again).
+            fs::write(bench.tools().join("scan.txt"), SCAN).unwrap();
+            bench.engine.check_again();
+            let done = bench.job_in(JobState::Done).await;
+            assert_ne!(done.id, failed.id);
+            assert_eq!(bench.engine.snapshot().jobs.len(), 2);
+            assert_eq!(bench.ejects.load(Ordering::SeqCst), 1);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn an_expired_key_is_announced_once_and_ripping_carries_on() {
+            let mut bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    // Every listing says so here; MakeMKV itself says it once.
+                    let drives = format!("{KEY_EXPIRED_LINE}{DRIVES_INSERTED}");
+                    fs::write(tools.join("drives.txt"), drives).unwrap();
+                },
+            );
+            bench.job_in(JobState::Done).await;
+            assert!(bench.engine.snapshot().status.makemkv_key_expired);
+            let notices = bench.notices();
+            assert_eq!(
+                notices
+                    .iter()
+                    .filter(|kind| **kind == NoticeKind::MakemkvKeyExpired)
+                    .count(),
+                1
+            );
+            assert!(notices.contains(&NoticeKind::Done));
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_refusal_after_the_key_expired_is_blamed_on_the_key() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    let drives = format!("{KEY_EXPIRED_LINE}{DRIVES_INSERTED}");
+                    fs::write(tools.join("drives.txt"), drives).unwrap();
+                    fs::write(tools.join("scan.txt"), REFUSED_SCAN).unwrap();
+                },
+            );
+            bench.blocked_by(Blocker::MakemkvKeyExpired).await;
+            let failed = bench.job_in(JobState::Failed).await;
+            assert!(failed.error.unwrap().contains("key has expired"));
+            assert_eq!(bench.ejects.load(Ordering::SeqCst), 0);
             bench.engine.shutdown();
         }
 

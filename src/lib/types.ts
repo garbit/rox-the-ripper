@@ -150,6 +150,7 @@ export type Blocker =
   | "setup_incomplete"
   | "makemkv_missing"
   | "makemkv_expired"
+  | "makemkv_key_expired"
   | "makemkv_too_old"
   | "tmdb_key_missing";
 
@@ -181,6 +182,8 @@ export interface Status {
   drive: DriveInfo | null;
   /** Every drive, when there is more than one. */
   drives?: DriveStatus[];
+  /** MakeMKV said its key expired and has had no new one since. It may still be ripping. */
+  makemkv_key_expired?: boolean;
 }
 
 export interface DriveStatus {
@@ -217,7 +220,7 @@ export interface Progress {
 }
 
 export interface Notice {
-  kind: "done" | "needs_review" | "failed" | "waiting_for_library";
+  kind: "done" | "needs_review" | "failed" | "waiting_for_library" | "makemkv_key_expired" | "on_hold";
   title: string;
   body: string;
   job_id: string | null;

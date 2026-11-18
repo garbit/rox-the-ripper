@@ -43,15 +43,19 @@ export function Rip() {
 
       case "blocked": {
         const copy = blockerCopy(activity.blocker);
-        const needsMakemkv =
-          activity.blocker === "makemkv_expired" || activity.blocker === "makemkv_too_old";
+        const needsKey =
+          activity.blocker === "makemkv_expired" || activity.blocker === "makemkv_key_expired";
         return {
           disc: "absent",
           glyph: "alert",
           eyebrow: "On hold",
           headline: copy.headline,
           detail: copy.detail,
-          actions: needsMakemkv ? (
+          actions: needsKey ? (
+            <button type="button" className="btn btn--primary" onClick={() => go("setup")}>
+              Add a MakeMKV key…
+            </button>
+          ) : activity.blocker === "makemkv_too_old" ? (
             <button type="button" className="btn btn--primary" onClick={() => go("setup")}>
               Update MakeMKV…
             </button>
@@ -207,6 +211,19 @@ export function Rip() {
       }
     >
       <div className={`rip rip--${activity.kind === "working" ? "working" : "idle"}`}>
+      {status.makemkv_key_expired && activity.kind !== "blocked" && (
+        <Banner
+          tone="warn"
+          action={
+            <button type="button" className="btn btn--sm" onClick={() => go("setup")}>
+              Add a key…
+            </button>
+          }
+        >
+          MakeMKV's key has expired. Discs it reads without a key are still ripped; any it refuses will wait in the
+          drive until you add a new one.
+        </Banner>
+      )}
       <section className={`stage stage--${scene.disc}`} aria-live="polite">
         <Disc mode={scene.disc} glyph={scene.glyph} fraction={scene.fraction} size={wide ? 232 : 176} />
         <div className="stage__text">

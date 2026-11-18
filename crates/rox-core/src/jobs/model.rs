@@ -245,8 +245,12 @@ pub enum Blocker {
     /// First-run setup has not been finished.
     SetupIncomplete,
     MakemkvMissing,
-    /// MakeMKV's evaluation period has run out.
+    /// MakeMKV's evaluation period has run out, and it will not read the
+    /// disc without a key.
     MakemkvExpired,
+    /// MakeMKV's key (the free beta key lasts a month or two) has expired,
+    /// and it will not carry on without a new one.
+    MakemkvKeyExpired,
     MakemkvTooOld,
     TmdbKeyMissing,
 }
@@ -347,6 +351,10 @@ pub struct Status {
     /// tell apart. Empty while something stops them all.
     #[serde(default)]
     pub drives: Vec<DriveStatus>,
+    /// MakeMKV has said its key expired, and no new one has been given
+    /// since. It may still be ripping: see `activity` for whether it is.
+    #[serde(default)]
+    pub makemkv_key_expired: bool,
 }
 
 /// One drive and what it is doing.
@@ -363,6 +371,7 @@ impl Default for Status {
             paused: false,
             drive: None,
             drives: Vec::new(),
+            makemkv_key_expired: false,
         }
     }
 }
@@ -374,6 +383,10 @@ pub enum NoticeKind {
     NeedsReview,
     Failed,
     WaitingForLibrary,
+    /// MakeMKV's key has expired. Ripping may well be carrying on.
+    MakemkvKeyExpired,
+    /// Ripping has stopped until a person sees to MakeMKV.
+    OnHold,
 }
 
 /// Something worth a desktop notification.

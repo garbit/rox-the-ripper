@@ -79,7 +79,10 @@ The app walks you through everything else:
      Linux the app opens MakeMKV's download page. Installing it means
      accepting MakeMKV's own licence. MakeMKV is free while in beta, using
      the key MakeMKV posts on its forum (the app links to it), or you can buy
-     a licence.
+     a licence. The beta key runs out every month or two. When it does,
+     RoxTheRipper tells you (and your webhook), keeps ripping the discs
+     MakeMKV still reads without a key, and holds any disc MakeMKV refuses in
+     the drive until you paste the new key into Setup.
    - **A TMDB key**, which RoxTheRipper uses to name discs. Make a free
      account at [themoviedb.org](https://www.themoviedb.org/signup), then
      Settings → API → request an API key, and paste it in. About five minutes.
@@ -376,7 +379,7 @@ pnpm build           # type-checks and builds the window
 `pnpm dev` needs no drive: open `http://localhost:1420/?scene=ripping` (or
 `scanning`, `identifying`, `unsure`, `drives`, `waiting`, `setup`,
 `nomakemkv`, `finished`, `paused`, `nodrive`, `closed`, `loading`, `expired`,
-`trouble`, `legal`, `empty`) to see a screen in that state, and add
+`keyexpired`, `keylapsed`, `trouble`, `legal`, `empty`) to see a screen in that state, and add
 `&theme=light` to see it in light mode.
 
 The website's demo is the same scripted window, built as a page by `pnpm demo`.

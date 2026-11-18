@@ -6,6 +6,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -38,6 +40,8 @@ pub enum Error {
         "MakeMKV's evaluation period has expired; register MakeMKV or install the current version"
     )]
     EvaluationExpired,
+    #[error("MakeMKV's key has expired; give MakeMKV a new key")]
+    KeyExpired,
     #[error("this MakeMKV version is too old; install the current version")]
     VersionTooOld,
     #[error("MakeMKV could not open the disc{}", .0.as_ref().map(|d| format!(" ({d})")).unwrap_or_default())]
@@ -219,6 +223,9 @@ pub struct MakeMkv {
     /// Whether the mounted disc's own files may be read (for its
     /// fingerprint). Off in tests, whose drives are not real.
     read_disc_files: bool,
+    /// Raised when MakeMKV says its key has expired, whether or not the run
+    /// then worked. MakeMKV says so once only, so the owner must not miss it.
+    key_expired: Option<Arc<AtomicBool>>,
 }
 
 impl MakeMkv {
@@ -228,6 +235,23 @@ impl MakeMkv {
             min_length_secs: DEFAULT_MIN_LENGTH_SECS,
             settings_file: config_file::default_path(),
             read_disc_files: true,
+            key_expired: None,
+        }
+    }
+
+    /// Raise `flag` whenever MakeMKV reports that its key has expired.
+    #[must_use]
+    pub fn with_key_expiry_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.key_expired = Some(flag);
+        self
+    }
+
+    /// Pass on what a finished run said about MakeMKV's key.
+    fn note_key(&self, log: &MessageLog) {
+        if let Some(flag) = &self.key_expired
+            && log.has(codes::KEY_EXPIRED)
+        {
+            flag.store(true, Ordering::Relaxed);
         }
     }
 
@@ -281,6 +305,7 @@ impl MakeMkv {
             },
         )
         .await?;
+        self.note_key(&log);
         log.check_usable()?;
         drives.retain(|d| d.state != DriveState::NoDrive);
         Ok(drives)
@@ -293,6 +318,20 @@ impl MakeMkv {
         source: &Source,
         cancel: &CancellationToken,
         mut on_event: impl FnMut(ProgressEvent),
+    ) -> Result<DiscScan, Error> {
+        match self.scan_once(source, cancel, &mut on_event).await {
+            // MakeMKV has just dropped its expired key and asks to be started
+            // again. Without the key it may read this disc perfectly well.
+            Err(Error::KeyExpired) => self.scan_once(source, cancel, &mut on_event).await,
+            result => result,
+        }
+    }
+
+    async fn scan_once(
+        &self,
+        source: &Source,
+        cancel: &CancellationToken,
+        on_event: &mut impl FnMut(ProgressEvent),
     ) -> Result<DiscScan, Error> {
         let mut builder = ScanBuilder::default();
         let mut log = MessageLog::default();
@@ -307,14 +346,20 @@ impl MakeMkv {
             raw_log.push(raw.trim_end().to_owned());
             builder.push(&line);
             log.push(&line);
-            forward(line, &mut on_event);
+            forward(line, on_event);
         })
         .await?;
+        self.note_key(&log);
         log.check_usable()?;
         let mut scan = builder.finish(self.min_length_secs);
         scan.log = raw_log;
-        if scan.titles.is_empty() && log.has(codes::OPEN_FAILED) {
-            return Err(open_failed(log.open_failure_detail()).await);
+        if scan.titles.is_empty() {
+            if let Some(refusal) = log.refusal() {
+                return Err(refusal);
+            }
+            if log.has(codes::OPEN_FAILED) {
+                return Err(open_failed(log.open_failure_detail()).await);
+            }
         }
         Ok(scan)
     }
@@ -364,6 +409,7 @@ impl MakeMkv {
             forward(line, &mut on_event);
         })
         .await?;
+        self.note_key(&log);
 
         let (saved, failed) = match log.rip_result() {
             Err(Error::OpenFailed(detail)) => return Err(open_failed(detail).await),
@@ -566,14 +612,33 @@ impl MessageLog {
     }
 
     /// Fail if MakeMKV said it cannot be used at all.
+    ///
+    /// A trial that has ended is not that: MakeMKV still does without a key
+    /// whatever it does for nothing. See [`Self::refusal`].
     pub(crate) fn check_usable(&self) -> Result<(), Error> {
-        if codes::EVALUATION_EXPIRED.iter().any(|c| self.has(*c)) {
-            return Err(Error::EvaluationExpired);
-        }
         if self.has(codes::VERSION_TOO_OLD) {
-            return Err(Error::VersionTooOld);
+            // A key keeps an old version going, so a key that has just
+            // expired is the news, and a new one the quickest cure.
+            return Err(if self.has(codes::KEY_EXPIRED) {
+                Error::KeyExpired
+            } else {
+                Error::VersionTooOld
+            });
         }
         Ok(())
+    }
+
+    /// For a run that did not do what was asked: the reason, when that is
+    /// MakeMKV's key or trial running out.
+    pub(crate) fn refusal(&self) -> Option<Error> {
+        if self.has(codes::KEY_EXPIRED) {
+            return Some(Error::KeyExpired);
+        }
+        // The reminder that the trial is over comes with runs that work, too;
+        // it explains a failure only when MakeMKV would not open the disc.
+        let refused = self.has(codes::SHAREWARE_UNAVAILABLE)
+            || (self.has(codes::EVALUATION_ENDED) && self.has(codes::OPEN_FAILED));
+        refused.then_some(Error::EvaluationExpired)
     }
 
     /// Outcome of a `mkv` run as `(saved, failed)`.
@@ -591,6 +656,10 @@ impl MessageLog {
         } else {
             self.last(codes::COPY_COMPLETE).map(|m| (param(m, 0), 0))
         };
+        let complete = matches!(counts, Some((saved, 0)) if saved > 0);
+        if !complete && let Some(refusal) = self.refusal() {
+            return Err(refusal);
+        }
 
         match counts {
             Some((saved, failed)) if saved > 0 && failed == 0 => Ok((saved, failed)),
@@ -747,16 +816,68 @@ mod tests {
     }
 
     #[test]
-    fn expired_evaluation_wins_over_everything() {
-        for code in codes::EVALUATION_EXPIRED {
+    fn an_ended_trial_does_not_undo_a_copy_that_worked() {
+        for code in [codes::EVALUATION_ENDED, codes::SHAREWARE_UNAVAILABLE] {
             let line = format!(r#"MSG:{code},0,0,"Evaluation period has expired","x""#);
             let log = log(&[
                 &line,
                 r#"MSG:5036,260,1,"Copy complete. 1 titles saved.","x","1""#,
             ]);
-            assert!(matches!(log.check_usable(), Err(Error::EvaluationExpired)));
-            assert!(matches!(log.rip_result(), Err(Error::EvaluationExpired)));
+            assert!(log.check_usable().is_ok());
+            assert_eq!(log.rip_result().unwrap(), (1, 0));
         }
+    }
+
+    #[test]
+    fn an_ended_trial_explains_a_disc_makemkv_would_not_open() {
+        let open_failed = r#"MSG:5010,0,0,"Failed to open disc","Failed to open disc""#;
+        let reminder = r#"MSG:5052,0,0,"Evaluation period has expired.","x""#;
+        let refused = r#"MSG:5055,0,0,"Evaluation period has expired, shareware functionality unavailable.","x""#;
+
+        assert!(matches!(
+            log(&[reminder, open_failed]).rip_result(),
+            Err(Error::EvaluationExpired)
+        ));
+        assert!(matches!(
+            log(&[refused]).rip_result(),
+            Err(Error::EvaluationExpired)
+        ));
+        // The reminder alone says nothing about why a copy fell short.
+        assert!(matches!(
+            log(&[
+                reminder,
+                r#"MSG:5037,0,2,"Copy complete. 1 titles saved, 1 failed.","x","1","1""#
+            ])
+            .rip_result(),
+            Err(Error::RipFailed { .. })
+        ));
+        assert!(log(&[reminder]).refusal().is_none());
+    }
+
+    #[test]
+    fn an_expired_key_is_named_as_the_reason() {
+        let expired = r#"MSG:5073,0,0,"Your temporary key has expired and was removed. Please restart the application.","x""#;
+        // On its own it stops nothing: MakeMKV may well carry on without a key.
+        assert!(log(&[expired]).check_usable().is_ok());
+        assert!(matches!(
+            log(&[expired]).rip_result(),
+            Err(Error::KeyExpired)
+        ));
+        assert_eq!(
+            log(&[
+                expired,
+                r#"MSG:5036,260,1,"Copy complete. 1 titles saved.","x","1""#
+            ])
+            .rip_result()
+            .unwrap(),
+            (1, 0)
+        );
+        // Without its key an old version stops working: the key is the news.
+        let too_old = r#"MSG:5021,0,0,"This application version is too old","x""#;
+        assert!(matches!(
+            log(&[expired, too_old]).check_usable(),
+            Err(Error::KeyExpired)
+        ));
     }
 
     #[test]

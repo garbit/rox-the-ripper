@@ -2179,6 +2179,10 @@
   margin-top: 22px;
 }
 
+.rip > .banner {
+  margin-bottom: 14px;
+}
+
 @media (min-width: 1181px) {
   .rip__inline {
     display: none;

@@ -80,7 +80,13 @@ export function blockerCopy(blocker: Blocker): BlockerCopy {
       return {
         headline: "MakeMKV's trial has run out",
         detail:
-          "MakeMKV stops reading discs when its evaluation period ends. Install the current version, or register it in MakeMKV itself (Help → Register), then check again.",
+          "Now its evaluation period is over, MakeMKV won't read this disc without a key: the free beta key from MakeMKV's forum, or one you've bought. A disc left in the drive is ripped as soon as the key is in.",
+      };
+    case "makemkv_key_expired":
+      return {
+        headline: "MakeMKV's key has expired",
+        detail:
+          "MakeMKV's free beta key lasts a month or two, and this one has run out. A disc left in the drive is ripped as soon as MakeMKV has the current key.",
       };
     case "makemkv_too_old":
       return {

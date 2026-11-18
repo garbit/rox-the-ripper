@@ -39,6 +39,7 @@ export function Setup() {
   const { state, backend, go, saveSettings, useMoviesFolder, refreshPreflight } = useApp();
   const action = useAction();
   const [changingKey, setChangingKey] = useState(false);
+  const [addingMakemkvKey, setAddingMakemkvKey] = useState(false);
   const { settings, preflight, status } = state;
 
   const check = (id: CheckId): Check | undefined => preflight?.checks.find((c) => c.id === id);
@@ -57,9 +58,15 @@ export function Setup() {
   // MakeMKV can be installed and still refuse to work; the drive loop finds that out.
   const refusal =
     status.activity.kind === "blocked" &&
-    (status.activity.blocker === "makemkv_expired" || status.activity.blocker === "makemkv_too_old")
+    (status.activity.blocker === "makemkv_expired" ||
+      status.activity.blocker === "makemkv_key_expired" ||
+      status.activity.blocker === "makemkv_too_old")
       ? blockerCopy(status.activity.blocker)
       : null;
+  // The key has run out, but MakeMKV is managing without one so far.
+  const keyLapsed = !refusal && (status.makemkv_key_expired ?? false);
+  // A new version is the cure only when the version is the trouble.
+  const offerUpdate = status.activity.kind === "blocked" && status.activity.blocker !== "makemkv_key_expired";
 
   const chooseMovies = run(async () => {
     const picked = await backend.pickFolder("Choose the folder for films", settings.movies_dir);
@@ -100,18 +107,35 @@ export function Setup() {
       <ol className="steps">
         {makemkv && (
           <Step
-            mark={makemkv.status === "ok" ? (refusal ? "warn" : "ok") : "todo"}
+            mark={makemkv.status === "ok" ? (refusal || keyLapsed ? "warn" : "ok") : "todo"}
             title={
               makemkv.status === "ok"
                 ? refusal
                   ? refusal.headline
-                  : "MakeMKV is installed"
+                  : keyLapsed
+                    ? "MakeMKV's key has expired"
+                    : "MakeMKV is installed"
                 : "Install MakeMKV"
+            }
+            actions={
+              makemkv.status === "ok" &&
+              !refusal &&
+              !keyLapsed &&
+              !addingMakemkvKey && (
+                <button type="button" className="btn" onClick={() => setAddingMakemkvKey(true)}>
+                  Enter a MakeMKV key…
+                </button>
+              )
             }
           >
             {makemkv.status === "ok" ? (
               <p>
-                {refusal ? refusal.detail : "RoxTheRipper uses it to read discs."} Keep MakeMKV's own window closed while
+                {refusal
+                  ? refusal.detail
+                  : keyLapsed
+                    ? "MakeMKV has dropped its key and is carrying on without one. Discs it reads for nothing are still ripped; add the current key for the rest."
+                    : "RoxTheRipper uses it to read discs."}{" "}
+                Keep MakeMKV's own window closed while
                 RoxTheRipper is ripping: only one program can use the drive at a time.
                 {makemkv.path && (
                   <>
@@ -123,8 +147,20 @@ export function Setup() {
             ) : (
               <p>The free program that reads discs.</p>
             )}
-            {(makemkv.status !== "ok" || refusal) && <MakemkvInstall update={makemkv.status === "ok"} />}
-            {refusal && <MakemkvKeyForm />}
+            {refusal && !offerUpdate && <MakemkvKeyForm lead="Enter the new key." />}
+            {(makemkv.status !== "ok" || (refusal && offerUpdate)) && (
+              <MakemkvInstall update={makemkv.status === "ok"} />
+            )}
+            {refusal && offerUpdate && <MakemkvKeyForm />}
+            {makemkv.status === "ok" && !refusal && (keyLapsed || addingMakemkvKey) && (
+              <MakemkvKeyForm
+                lead={
+                  keyLapsed
+                    ? "Enter the new key."
+                    : "A key isn't needed for most DVDs. Enter one here if you have it, or when the last one runs out."
+                }
+              />
+            )}
           </Step>
         )}
 

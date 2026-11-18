@@ -5,7 +5,9 @@
 //
 // Pick a starting point with `?scene=`:
 //   waiting (default), ripping, scanning, identifying, finished, paused,
-//   nodrive, expired, trouble, setup, empty, legal (the notice not yet accepted),
+//   nodrive, expired, keyexpired (MakeMKV's key ran out and it refused a disc),
+//   keylapsed (the key ran out but MakeMKV carries on), trouble, setup, empty,
+//   legal (the notice not yet accepted),
 //   drives (three drives, one ripping), demo (the website's demo: a disc goes
 //   in by itself and is filed in about half a minute)
 // Add `&server=plex` to start with files named for Plex and a Plex server
@@ -555,6 +557,14 @@ export function mockBackend(): Backend {
       status.activity = { kind: "blocked", blocker: "makemkv_expired" };
       status.drive = null;
       break;
+    case "keyexpired":
+      status.activity = { kind: "blocked", blocker: "makemkv_key_expired" };
+      status.makemkv_key_expired = true;
+      status.drive = null;
+      break;
+    case "keylapsed":
+      status.makemkv_key_expired = true;
+      break;
     case "trouble":
       status.activity = {
         kind: "trouble",
@@ -753,9 +763,17 @@ export function mockBackend(): Backend {
       return path;
     },
     registerMakemkv(key) {
-      return key.includes("bad")
-        ? new Promise((_, reject) => setTimeout(() => reject("Key not found or invalid"), 600))
-        : later(undefined, 600);
+      if (key.includes("bad")) {
+        return new Promise((_, reject) => setTimeout(() => reject("Key not found or invalid"), 600));
+      }
+      return later(undefined, 600).then(() => {
+        status = { ...status, makemkv_key_expired: false };
+        if (status.activity.kind === "blocked" && status.activity.blocker.startsWith("makemkv_")) {
+          setStatus({ kind: "waiting_for_disc", tray_open: true }, DRIVE);
+        } else {
+          emit({ type: "status", data: status });
+        }
+      });
     },
     chooseDuringRip(jobId, picked) {
       patchJob(jobId, { choice: picked, chosen_during_rip: picked != null });
