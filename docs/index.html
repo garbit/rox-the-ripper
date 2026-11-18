@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>RoxTheRipper: rip DVDs straight into a tidy Jellyfin library</title>
-  <meta name="description" content="RoxTheRipper is a free, open-source desktop app for macOS, Windows and Linux. Feed it DVDs and it rips each one with MakeMKV, fetches the title, year and artwork from TMDB, renames the file and files it the way Jellyfin expects.">
+  <title>RoxTheRipper: rip DVDs straight into a tidy Jellyfin or Plex library</title>
+  <meta name="description" content="RoxTheRipper is a free, open-source desktop app for macOS, Windows and Linux. Feed it DVDs and it rips each one with MakeMKV, fetches the title, year and artwork from TMDB, renames the file and files it the way Jellyfin or Plex expects.">
   <link rel="canonical" href="https://garbit.github.io/rox-the-ripper/">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f4f4f6" media="(prefers-color-scheme: light)">
@@ -14,8 +14,8 @@
 
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="RoxTheRipper">
-  <meta property="og:title" content="RoxTheRipper: feed it DVDs, get a tidy Jellyfin library">
-  <meta property="og:description" content="Free, open-source DVD ripper that identifies each disc with TMDB and files it for Jellyfin. Disc in, tray out, next disc.">
+  <meta property="og:title" content="RoxTheRipper: feed it DVDs, get a tidy Jellyfin or Plex library">
+  <meta property="og:description" content="Free, open-source DVD ripper that identifies each disc with TMDB and files it for Jellyfin or Plex. Disc in, tray out, next disc.">
   <meta property="og:url" content="https://garbit.github.io/rox-the-ripper/">
   <meta property="og:image" content="https://garbit.github.io/rox-the-ripper/img/og.png">
   <meta property="og:image:width" content="1200">
@@ -23,8 +23,8 @@
   <meta property="og:image:alt" content="RoxTheRipper ripping The General (1926), showing progress and the five steps from read to file">
   <meta property="og:locale" content="en_GB">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="RoxTheRipper: feed it DVDs, get a tidy Jellyfin library">
-  <meta name="twitter:description" content="Free, open-source DVD ripper that identifies each disc with TMDB and files it for Jellyfin.">
+  <meta name="twitter:title" content="RoxTheRipper: feed it DVDs, get a tidy Jellyfin or Plex library">
+  <meta name="twitter:description" content="Free, open-source DVD ripper that identifies each disc with TMDB and files it for Jellyfin or Plex.">
   <meta name="twitter:image" content="https://garbit.github.io/rox-the-ripper/img/og.png">
 
   <link rel="stylesheet" href="style.css">
@@ -37,7 +37,7 @@
         "@type": "SoftwareApplication",
         "@id": "https://garbit.github.io/rox-the-ripper/#app",
         "name": "RoxTheRipper",
-        "description": "Desktop app that rips DVDs with MakeMKV, fetches metadata from TMDB to identify and rename each one, and files it into a Jellyfin library.",
+        "description": "Desktop app that rips DVDs with MakeMKV, fetches metadata from TMDB to identify and rename each one, and files it into a Jellyfin or Plex library.",
         "applicationCategory": "MultimediaApplication",
         "operatingSystem": "macOS, Windows 10, Windows 11, Linux",
         "softwareVersion": "0.1.0",
@@ -57,7 +57,7 @@
           { "@type": "Question", "name": "Is RoxTheRipper free?",
             "acceptedAnswer": { "@type": "Answer", "text": "Yes. RoxTheRipper is free and open source under the MIT licence. It needs MakeMKV, which is free while in beta using the key MakeMKV posts on its forum, or you can buy a MakeMKV licence. A TMDB API key is also free." } },
           { "@type": "Question", "name": "Why does RoxTheRipper need a TMDB key?",
-            "acceptedAnswer": { "@type": "Answer", "text": "RoxTheRipper uses TMDB to work out what each disc is and to fetch its title, year, running time, original language, poster and episode list. Those details become the folder and file names, so Jellyfin recognises every film and episode straight away. The key is free from themoviedb.org." } },
+            "acceptedAnswer": { "@type": "Answer", "text": "RoxTheRipper uses TMDB to work out what each disc is and to fetch its title, year, running time, original language, poster and episode list. Those details become the folder and file names, so Jellyfin or Plex recognises every film and episode straight away. The key is free from themoviedb.org." } },
           { "@type": "Question", "name": "Does RoxTheRipper break copy protection?",
             "acceptedAnswer": { "@type": "Answer", "text": "No. RoxTheRipper contains no decryption code and no keys. Copying is done by MakeMKV, separate software you licence yourself. RoxTheRipper starts your copy of MakeMKV, then names and files what it produces." } },
           { "@type": "Question", "name": "Which systems does it run on?",
@@ -69,13 +69,13 @@
           { "@type": "Question", "name": "Does it rip TV series?",
             "acceptedAnswer": { "@type": "Answer", "text": "Yes. TV discs are filed as episodes when the series, season and episode numbers are certain, and kept for review otherwise. This path has so far only been tested against simulated discs." } },
           { "@type": "Question", "name": "What information leaves my computer?",
-            "acceptedAnswer": { "@type": "Answer", "text": "Search terms such as a disc's name and running times go to TMDB using your own key. Only if you turn them on, a disc fingerprint goes to TheDiscDB, a scan request to your Jellyfin server and a short message to your webhook. RoxTheRipper collects nothing about you." } },
+            "acceptedAnswer": { "@type": "Answer", "text": "Search terms such as a disc's name and running times go to TMDB using your own key. Only if you turn them on, a disc fingerprint goes to TheDiscDB, a scan request to your Jellyfin or Plex server and a short message to your webhook. Signing in with Plex happens on plex.tv. RoxTheRipper collects nothing about you." } },
           { "@type": "Question", "name": "Is it legal to rip my DVDs?",
             "acceptedAnswer": { "@type": "Answer", "text": "It depends on where you live. Copying discs, even ones you own, is unlawful in some countries; the United Kingdom, for example, has no private-copying exception. Checking that your use is lawful is your responsibility." } },
           { "@type": "Question", "name": "How much disk space do I need?",
             "acceptedAnswer": { "@type": "Answer", "text": "Allow 5 to 8 GB per DVD in the staging folder, which should be on a disk inside the computer. Finished films are then moved to your library folder, which can be an external drive or network share." } },
-          { "@type": "Question", "name": "Does it work with Plex or Emby?",
-            "acceptedAnswer": { "@type": "Answer", "text": "RoxTheRipper names files the way Jellyfin expects, for example The General (1926) [tmdbid-961]. Other media servers have not been tested." } }
+          { "@type": "Question", "name": "Does it work with Plex?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Yes. Choose Plex as the media server in Setup or Settings and files are named the way Plex reads them, for example The General (1926) {tmdb-961}. Sign in with Plex and your server scans for new discs after each one is filed. Plex support is new and has so far only been tested against a simulated Plex server. Emby has not been tested." } }
         ]
       }
     ]
@@ -106,10 +106,10 @@
   <section class="hero">
     <div class="wrap hero__inner">
       <p class="eyebrow">Free and open source · macOS, Windows, Linux</p>
-      <h1>Feed it DVDs.<br>Get a tidy <span class="grad">Jellyfin library</span>.</h1>
+      <h1>Feed it DVDs.<br>Get a tidy <span class="grad">Jellyfin or Plex library</span>.</h1>
       <p class="lede">
         RoxTheRipper rips each disc with MakeMKV, looks it up on TMDB to find the title, year and artwork,
-        then renames the file and files it in the folder Jellyfin expects. Then the tray opens for the next one.
+        then renames the file and files it in the folder Jellyfin or Plex expects. Then the tray opens for the next one.
       </p>
       <div class="cta">
         <a class="btn btn--primary" href="https://github.com/garbit/rox-the-ripper/releases/latest">Download RoxTheRipper</a>
@@ -151,7 +151,7 @@
       <p class="section__lede">
         Disc labels are cryptic and MakeMKV calls every file <code>title_t00.mkv</code>. RoxTheRipper looks each disc up on
         <a href="https://www.themoviedb.org">The Movie Database (TMDB)</a>, fetches its details, and renames and files it for you.
-        No typing names, no fixing them in Jellyfin afterwards.
+        No typing names, no fixing them in your media server afterwards.
       </p>
 
       <div class="flow" role="group" aria-label="Example: how a disc becomes a named file">
@@ -194,17 +194,19 @@
               </ul>
             </li>
           </ul>
+          <p class="flow__alt">Named for Plex instead: <span class="flow__mono">Bridget Jones's Diary (2001) <span class="nb">{tmdb-634}</span></span></p>
         </div>
       </div>
 
       <div class="grid grid--tmdb">
         <div class="card">
-          <h3>Files renamed the Jellyfin way</h3>
-          <p>Every film gets its own folder named <code>Title (Year) [tmdbid-N]</code>. TV goes into series and season folders, with episodes named <code>S02E03</code>.</p>
+          <h3>Named for Jellyfin or Plex</h3>
+          <p>Every film gets its own folder: <code>Title (Year) [tmdbid-N]</code> for Jellyfin, or <code>Title (Year) {tmdb-N}</code> for Plex.
+          You choose which in Setup. TV goes into series and season folders, with episodes named <code>S02E03</code>.</p>
         </div>
         <div class="card">
-          <h3>Jellyfin matches exactly</h3>
-          <p>The TMDB id in the name tells Jellyfin precisely which film it is, so you don't get the wrong remake, the wrong year or a missing poster.</p>
+          <h3>Your server matches exactly</h3>
+          <p>The TMDB id in the name tells Jellyfin or Plex precisely which film it is, so you don't get the wrong remake, the wrong year or a missing poster.</p>
         </div>
         <div class="card">
           <h3>Checked, not guessed</h3>
@@ -320,6 +322,30 @@
         </figure>
       </article>
 
+      <article class="feature">
+        <div class="feature__text">
+          <h3>Jellyfin or Plex, your choice</h3>
+          <p>
+            Pick your media server in Setup and every film, episode and extra is named the way it reads them:
+            <code>[tmdbid-N]</code> for Jellyfin, <code>{tmdb-N}</code> and <code>{edition-…}</code> for Plex.
+            Switching later never splits a film over two folders.
+          </p>
+          <p>
+            For Plex, click <strong>Sign in with Plex</strong> and approve RoxTheRipper on plex.tv. It finds your server and asks
+            it to scan as soon as each disc is filed. Your Plex password never passes through RoxTheRipper.
+          </p>
+          <p class="small">Plex support is new and so far tested only against a simulated Plex server.</p>
+        </div>
+        <figure class="window">
+          <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
+          <picture>
+            <source srcset="img/plex-dark.webp" media="(prefers-color-scheme: dark)">
+            <img src="img/plex-light.webp" width="1600" height="1031" loading="lazy"
+                 alt="Settings with a Plex server connected at 192.168.1.10:32400, beside the Jellyfin server and webhook options">
+          </picture>
+        </figure>
+      </article>
+
       <div class="grid">
         <div class="card">
           <h3>Only the tracks you want</h3>
@@ -327,15 +353,15 @@
         </div>
         <div class="card">
           <h3>Extras, sorted</h3>
-          <p>Turn on extras and bonus features are filed beside the film in Jellyfin's folders: featurettes, deleted scenes, trailers and so on.</p>
+          <p>Turn on extras and bonus features are filed beside the film in the folders your media server uses: featurettes, deleted scenes, trailers and so on.</p>
         </div>
         <div class="card">
           <h3>TheDiscDB, if you want it</h3>
           <p>Optionally ask <a href="https://thediscdb.com">TheDiscDB</a> what each title is, to name discs with useless labels, number episodes and file alternate cuts as versions.</p>
         </div>
         <div class="card">
-          <h3>Jellyfin refresh</h3>
-          <p>Give it your Jellyfin server and API key, and new discs show up in Jellyfin within a minute or so of being filed.</p>
+          <h3>Jellyfin and Plex refresh</h3>
+          <p>Click <strong>Sign in with Plex</strong>, or give it your Jellyfin server and API key, and new discs show up within a minute or so of being filed.</p>
         </div>
         <div class="card">
           <h3>Webhook notifications</h3>
@@ -430,8 +456,8 @@
               <li><strong>Add a TMDB key.</strong> Make a free account at
                 <a href="https://www.themoviedb.org/signup">themoviedb.org</a>, then Settings → API → request an API key,
                 and paste it in. About five minutes.</li>
-              <li><strong>Choose your folders.</strong> Point the films and series folders at your Jellyfin libraries
-                (an external drive or network share is fine), and choose a staging folder on a disk inside the computer,
+              <li><strong>Choose your folders.</strong> Choose Jellyfin or Plex, then point the films and series folders
+                at that server's libraries (an external drive or network share is fine), and choose a staging folder on a disk inside the computer,
                 with 5 to 8 GB free per disc.</li>
             </ul>
             <p class="small">On a Mac, Setup also offers to stop DVD Player opening by itself when a disc goes in.</p>
@@ -469,7 +495,7 @@
             <h3>Fine-tune in Settings (optional)</h3>
             <p>
               Choose which audio and subtitle languages to keep, whether to rip extras, and connect TheDiscDB,
-              your Jellyfin server or a webhook. Everything has a sensible default.
+              your Jellyfin or Plex server, or a webhook. Everything has a sensible default.
             </p>
           </div>
           <figure class="window">
@@ -525,7 +551,7 @@ rox-cli file ep.mkv --series 1668 --season 2 --episode 3</code></pre>
           <summary>Why does it need a TMDB key?</summary>
           <p>RoxTheRipper uses <a href="https://www.themoviedb.org">TMDB</a> to work out what each disc is and to fetch its title,
           year, running time, original language, poster and episode list. Those details become the folder and file names, so
-          Jellyfin recognises every film and episode straight away. The key is free: make an account, then Settings → API →
+          Jellyfin or Plex recognises every film and episode straight away. The key is free: make an account, then Settings → API →
           request an API key. Setup walks you through it.</p>
         </details>
         <details>
@@ -554,15 +580,19 @@ rox-cli file ep.mkv --series 1668 --season 2 --episode 3</code></pre>
           This path has so far only been tested against simulated discs.</p>
         </details>
         <details>
-          <summary>Does it work with Plex or Emby?</summary>
-          <p>RoxTheRipper names files the way Jellyfin expects, for example <code>The General (1926) [tmdbid-961]</code>.
-          Other media servers haven't been tested.</p>
+          <summary>Does it work with Plex?</summary>
+          <p>Yes. Choose <strong>Plex</strong> as the media server in Setup or Settings and files are named the way Plex reads them,
+          for example <code>The General (1926) {tmdb-961}</code>. Click <strong>Sign in with Plex</strong>, approve RoxTheRipper on
+          plex.tv, and your server scans for new discs after each one is filed. Your Plex password never passes through RoxTheRipper.
+          Use the Plex Movie and Plex TV Series agents, which read the <code>{tmdb-…}</code> tag.</p>
+          <p>Plex support is new and has so far only been tested against a simulated Plex server, so reports are welcome.
+          Emby hasn't been tested.</p>
         </details>
         <details>
           <summary>What information leaves my computer?</summary>
           <p>Search terms such as a disc's name and running times go to TMDB, using your own key. Only if you turn them on: a disc
-          fingerprint (made from the sizes of its files) goes to TheDiscDB, a scan request to your Jellyfin server, and a short
-          message to your webhook. RoxTheRipper collects nothing about you, and never uploads or shares video.</p>
+          fingerprint (made from the sizes of its files) goes to TheDiscDB, a scan request to your Jellyfin or Plex server, and a short
+          message to your webhook. Signing in with Plex happens on plex.tv. RoxTheRipper collects nothing about you, and never uploads or shares video.</p>
         </details>
         <details>
           <summary>How much disk space do I need?</summary>
@@ -618,7 +648,7 @@ rox-cli file ep.mkv --series 1668 --season 2 --episode 3</code></pre>
   <div class="wrap foot__inner">
     <p>
       RoxTheRipper is for making personal copies of discs you own, where the law where you live allows it.
-      It is not affiliated with MakeMKV, Jellyfin, TMDB, TheDiscDB or any rights holder.
+      It is not affiliated with MakeMKV, Jellyfin, Plex, TMDB, TheDiscDB or any rights holder.
       This product uses the TMDB API but is not endorsed or certified by TMDB.
     </p>
     <p>

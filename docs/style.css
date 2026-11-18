@@ -276,6 +276,9 @@ p.flow__mono { font-weight: 600; margin-bottom: 12px; }
 .tree { font-family: var(--mono); font-size: 0.82rem; line-height: 1.5; }
 .tree ul { margin-top: 6px; padding-left: 14px; border-left: 1px solid var(--line-strong); margin-left: 4px; }
 .tree li { overflow-wrap: break-word; }
+.flow__alt { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 0.82rem; color: var(--text-2); }
+.flow__alt .flow__mono { display: block; font-size: 0.82rem; color: var(--text); }
 .tree__dir { color: var(--text-2); }
 .tree__file { color: var(--text); font-weight: 600; }
 .credits { font-size: 0.78rem; line-height: 1.6; }
+.flow__alt .nb { white-space: nowrap; }
