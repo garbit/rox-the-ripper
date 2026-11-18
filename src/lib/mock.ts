@@ -823,6 +823,8 @@ export function mockBackend(): Backend {
       return later(undefined);
     },
     openTray() {
+      // Paused stays paused: the tray opens and nothing else changes.
+      if (status.paused) return later(undefined);
       setStatus({ kind: "waiting_for_disc", tray_open: true }, DRIVE);
       return later(undefined);
     },

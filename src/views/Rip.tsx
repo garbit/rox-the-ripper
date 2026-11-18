@@ -75,10 +75,17 @@ export function Rip() {
           headline: "RoxTheRipper is leaving the drive alone",
           detail: "Other apps, MakeMKV included, can use the drive. Discs you put in won't be ripped until you resume.",
           actions: (
-            <button type="button" className="btn btn--primary" onClick={run(() => backend.setPaused(false))}>
-              <Icon name="play" size={14} />
-              Resume
-            </button>
+            <>
+              <button type="button" className="btn btn--primary" onClick={run(() => backend.setPaused(false))}>
+                <Icon name="play" size={14} />
+                Resume
+              </button>
+              {/* The drive's own button does nothing while the computer has a disc mounted. */}
+              <button type="button" className="btn" disabled={action.busy} onClick={run(() => backend.openTray())}>
+                <Icon name="eject" size={14} />
+                Open tray
+              </button>
+            </>
           ),
         };
 
