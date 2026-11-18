@@ -2400,3 +2400,36 @@
   display: flex;
   gap: 8px;
 }
+
+/* ---- the website's demo ---- */
+
+/* The demo's strip sits above the window, which keeps the rest of the height. */
+.demo {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+}
+
+.demobar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--accent-soft);
+  font-size: 13px;
+}
+
+.demobar p {
+  flex: 1;
+  margin: 0;
+  color: var(--text-2);
+}
+
+.demobar strong {
+  color: var(--text);
+}
+
+.demobar a.btn {
+  text-decoration: none;
+}

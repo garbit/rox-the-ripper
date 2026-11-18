@@ -1,5 +1,7 @@
+import { DemoBar } from "./components/DemoBar";
 import { LegalGate } from "./components/LegalGate";
 import { Sidebar } from "./components/Sidebar";
+import { demo } from "./lib/backend";
 import { AppProvider, useApp } from "./lib/store";
 import { About } from "./views/About";
 import { History } from "./views/History";
@@ -33,13 +35,23 @@ function Screen() {
 }
 
 export default function App() {
+  const shell = (
+    <div className="shell">
+      <Sidebar />
+      <Screen />
+    </div>
+  );
   return (
     <LegalGate>
       <AppProvider>
-        <div className="shell">
-          <Sidebar />
-          <Screen />
-        </div>
+        {demo ? (
+          <div className="demo">
+            <DemoBar />
+            {shell}
+          </div>
+        ) : (
+          shell
+        )}
       </AppProvider>
     </LegalGate>
   );

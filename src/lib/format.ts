@@ -113,7 +113,8 @@ const TMDB_IMAGES = "https://image.tmdb.org/t/p/";
 
 export function posterUrl(path: string | null | undefined, width: 154 | 342 = 342): string | null {
   if (!path) return null;
-  if (path.startsWith("data:")) return path;
+  // Already a whole address: the stand-in's own pictures.
+  if (/^(data:|https?:)/.test(path)) return path;
   return `${TMDB_IMAGES}w${width}${path}`;
 }
 

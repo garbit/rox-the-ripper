@@ -1,7 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
-import { inTauri } from "./lib/backend";
+import { demo, inTauri } from "./lib/backend";
 import "./styles/base.css";
 import "./styles/app.css";
 
@@ -10,8 +10,15 @@ const mac = /Mac/i.test(navigator.userAgent);
 document.documentElement.dataset.platform = mac ? "macos" : "other";
 document.documentElement.dataset.shell = inTauri ? "app" : "browser";
 
-// Development only: `?theme=light` or `?theme=dark` overrides the system's choice.
-if (import.meta.env.DEV) {
+// The website's demo is a desktop window on a web page: name the tab for it, and
+// have a phone show the whole window, not a slice of it.
+if (demo) {
+  document.title = "RoxTheRipper demo";
+  document.querySelector('meta[name="viewport"]')?.setAttribute("content", "width=1100");
+}
+
+// Development and the demo: `?theme=light` or `?theme=dark` overrides the system's choice.
+if (import.meta.env.DEV || demo) {
   const theme = new URLSearchParams(window.location.search).get("theme");
   if (theme === "light") document.documentElement.dataset.theme = "light";
 }

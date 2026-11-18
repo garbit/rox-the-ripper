@@ -2,7 +2,8 @@
 //
 // Inside the app this talks to src-tauri. Opened in a plain browser during
 // development (`pnpm dev`), it is replaced by a scripted stand-in so screens
-// can be worked on without a drive.
+// can be worked on without a drive. The website's demo (`pnpm demo`) is that
+// stand-in, built as a page.
 
 import type {
   AppEvent,
@@ -117,6 +118,9 @@ export interface Backend {
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
 
+/** True in the website's demo (`pnpm demo`), which runs on the scripted stand-in. */
+export const demo = import.meta.env.MODE === "demo";
+
 /** True on a Mac, where MakeMKV can be installed for the user. */
 export const onMac = /Mac/.test(navigator.platform || navigator.userAgent);
 
@@ -218,7 +222,7 @@ async function tauriBackend(): Promise<Backend> {
 
 export async function loadBackend(): Promise<Backend> {
   if (inTauri) return tauriBackend();
-  if (import.meta.env.DEV) {
+  if (import.meta.env.DEV || demo) {
     const { mockBackend } = await import("./mock");
     return mockBackend();
   }

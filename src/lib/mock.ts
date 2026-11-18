@@ -1,15 +1,27 @@
-// A scripted stand-in for the Rust side, used only when the frontend is opened
-// in a plain browser during development (`pnpm dev`). It is never part of a
-// built app: `loadBackend` imports it only when `import.meta.env.DEV` is set.
+// A scripted stand-in for the Rust side. It is used when the frontend is opened
+// in a plain browser during development (`pnpm dev`), and it is the whole of
+// the demo on the website (`pnpm demo`). It is never part of a built app:
+// `loadBackend` imports it only in those two cases.
 //
 // Pick a starting point with `?scene=`:
 //   waiting (default), ripping, scanning, identifying, finished, paused,
 //   nodrive, expired, trouble, setup, empty, legal (the notice not yet accepted),
-//   drives (three drives, one ripping)
+//   drives (three drives, one ripping), demo (the website's demo: a disc goes
+//   in by itself and is filed in about half a minute)
 // Add `&server=plex` to start with files named for Plex and a Plex server
 // connected; signing in with Plex in the mock always finds two servers.
 
-import type { Backend } from "./backend";
+import { demo, type Backend } from "./backend";
+import bunny from "./mock-posters/bunny.jpg";
+import cosmos from "./mock-posters/cosmos.jpg";
+import elephants from "./mock-posters/elephants.jpg";
+import general from "./mock-posters/general.jpg";
+import goldrush from "./mock-posters/goldrush.jpg";
+import loneranger from "./mock-posters/loneranger.jpg";
+import phantom from "./mock-posters/phantom.jpg";
+import safety from "./mock-posters/safety.jpg";
+import sherlock from "./mock-posters/sherlock.jpg";
+import sintel from "./mock-posters/sintel.jpg";
 import type {
   Activity,
   AppEvent,
@@ -32,39 +44,29 @@ const NOW = Math.floor(Date.now() / 1000);
 const HOUR = 3600;
 const DAY = 24 * HOUR;
 
-/** A flat-colour poster so screens have something poster-shaped to show. */
-function poster(title: string, hue: number): string {
-  const words = title.split(" ");
-  const lines: string[] = [];
-  for (const word of words) {
-    const last = lines[lines.length - 1];
-    if (last !== undefined && (last + " " + word).length <= 11) {
-      lines[lines.length - 1] = `${last} ${word}`;
-    } else {
-      lines.push(word);
-    }
-  }
-  const text = lines
-    .map((line, i) => `<text x="24" y="${250 - (lines.length - 1 - i) * 30}">${line}</text>`)
-    .join("");
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 300">
-    <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="hsl(${hue} 55% 42%)"/>
-      <stop offset="1" stop-color="hsl(${(hue + 40) % 360} 60% 18%)"/>
-    </linearGradient></defs>
-    <rect width="200" height="300" fill="url(#g)"/>
-    <circle cx="150" cy="70" r="46" fill="hsl(${hue} 70% 70% / 0.25)"/>
-    <g font-family="Helvetica, Arial, sans-serif" font-weight="700" font-size="25" fill="#fff">${text}</g>
-  </svg>`;
-  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
-}
+// Every film here is free to show: Blender's open films and silent films now in
+// the public domain, with posters from Wikimedia Commons. `mock-posters/CREDITS.md`
+// lists each one's source and licence.
+const here = (file: string) => new URL(file, document.baseURI).href;
+const posters = {
+  bunny: here(bunny),
+  cosmos: here(cosmos),
+  elephants: here(elephants),
+  general: here(general),
+  goldrush: here(goldrush),
+  loneranger: here(loneranger),
+  phantom: here(phantom),
+  safety: here(safety),
+  sherlock: here(sherlock),
+  sintel: here(sintel),
+};
 
 function film(
   id: number,
   title: string,
   year: number,
   runtime: number,
-  hue: number,
+  posterPath: string,
   overview = "",
 ): MovieSummary & { runtime: number } {
   return {
@@ -73,22 +75,22 @@ function film(
     original_title: title,
     year,
     popularity: 50,
-    poster_path: poster(title, hue),
+    poster_path: posterPath,
     overview,
     runtime,
   };
 }
 
 const FILMS = {
-  fisherKing: film(177, "The Fisher King", 1991, 138, 28, "A radio DJ and a homeless man."),
-  bridget: film(634, "Bridget Jones's Diary", 2001, 97, 340),
-  alien: film(348, "Alien", 1979, 117, 190, "The crew of a commercial spacecraft."),
-  aliens: film(679, "Aliens", 1986, 137, 215),
-  alien3: film(8077, "Alien³", 1992, 114, 160),
-  bladeRunner: film(78, "Blade Runner", 1982, 118, 265),
-  amelie: film(194, "Amélie", 2001, 122, 5),
-  heat: film(949, "Heat", 1995, 170, 210),
-  paddington: film(116149, "Paddington", 2014, 96, 350),
+  general: film(961, "The General", 1926, 79, posters.general, "A train engineer chases the Union spies who stole his locomotive."),
+  cosmos: film(358332, "Cosmos Laundromat", 2015, 12, posters.cosmos, "A suicidal sheep is offered a chance at other lives."),
+  sintel: film(45745, "Sintel", 2010, 15, posters.sintel, "A girl searches for the baby dragon she raised."),
+  bunny: film(10378, "Big Buck Bunny", 2008, 10, posters.bunny, "A giant rabbit takes revenge on three bullies."),
+  elephants: film(9761, "Elephants Dream", 2006, 11, posters.elephants, "Two men explore a strange machine-filled world."),
+  phantom: film(964, "The Phantom of the Opera", 1925, 93, posters.phantom, "A masked figure haunts the Paris Opera House."),
+  sherlock: film(992, "Sherlock Jr.", 1924, 45, posters.sherlock, "A projectionist dreams himself into the film he is showing."),
+  goldrush: film(962, "The Gold Rush", 1925, 95, posters.goldrush, "A lone prospector heads for the Klondike."),
+  safety: film(22596, "Safety Last!", 1923, 74, posters.safety, "A shop clerk climbs a department store to win a bet."),
 };
 
 type Film = (typeof FILMS)[keyof typeof FILMS];
@@ -156,48 +158,48 @@ function done(id: string, ago: number, f: Film, extra: Partial<Job> = {}): Job {
 
 function history(): Job[] {
   return [
-    done("h-fisher", 40 * 60, FILMS.fisherKing, {
+    done("h-general", 40 * 60, FILMS.general, {
       label: "DVD_VIDEO",
       discdb: {
         content_hash: "76D0457408AAC02877621AF15F11BD41",
-        record: { title: "The Fisher King", year: 1991, release: "Criterion DVD", disc: "Disc 1" },
+        record: { title: "The General", year: 1926, release: "Restored edition", disc: "Disc 1" },
         used: true,
         skipped: null,
       },
     }),
-    job("r-alien", 2 * HOUR, {
+    job("r-sintel", 2 * HOUR, {
       state: "needs_review",
       review: "not_confident",
-      label: "ALIEN_SE",
-      disc_name: "Alien",
-      titles: ripped("r-alien", [116.4]),
+      label: "SINTEL_SE",
+      disc_name: "Sintel",
+      titles: ripped("r-sintel", [116.4]),
       candidates: [
-        candidate(FILMS.alien, 0.74, 0.6),
-        candidate(FILMS.aliens, 0.62, 20.6),
-        candidate(FILMS.alien3, 0.58, 2.4),
+        candidate(FILMS.sintel, 0.74, 0.6),
+        candidate(FILMS.bunny, 0.62, 20.6),
+        candidate(FILMS.elephants, 0.58, 2.4),
       ],
     }),
-    job("r-blade", 3 * HOUR, {
+    job("r-phantom", 3 * HOUR, {
       state: "needs_review",
       review: "several_features",
-      label: "BLADE_RUNNER",
-      disc_name: "Blade Runner",
-      titles: ripped("r-blade", [117.6, 112.9]),
-      candidates: [candidate(FILMS.bladeRunner, 0.93, 0.4)],
+      label: "PHANTOM_OPERA",
+      disc_name: "The Phantom of the Opera",
+      titles: ripped("r-phantom", [117.6, 112.9]),
+      candidates: [candidate(FILMS.phantom, 0.93, 0.4)],
       discdb: { content_hash: "6EA135E733DB603765376D13F02A2D9D", record: null, used: false, skipped: null },
-      scan_log: `${STAGING}/r-blade/makemkv-info.txt`,
+      scan_log: `${STAGING}/r-phantom/makemkv-info.txt`,
     }),
-    job("r-friends", 5 * HOUR, {
+    job("r-ranger", 5 * HOUR, {
       state: "needs_review",
       review: "tv",
       kind: "tv",
       main_title: null,
-      label: "FRIENDS_S2_D1",
-      disc_name: "Friends",
+      label: "LONE_RANGER_S2_D1",
+      disc_name: "The Lone Ranger",
       disc_hash: "61485B316D32A8ECF5961523172045BF",
-      scan_log: `${STAGING}/r-friends/makemkv-info.txt`,
+      scan_log: `${STAGING}/r-ranger/makemkv-info.txt`,
       tv: {
-        candidates: [{ series: { id: 1668, name: "Friends", year: 1994 }, title_score: 1 }],
+        candidates: [{ series: { id: 31179, name: "The Lone Ranger", year: 1949 }, title_score: 1 }],
         season: 2,
         assignments: [0, 1, 2, 3, 4, 5].map((i) => ({
           title_id: i,
@@ -207,34 +209,34 @@ function history(): Job[] {
         })),
         doubts: ["start_unknown"],
       },
-      titles: ripped("r-friends", [22.4, 22.1, 22.8, 21.9, 22.5, 22.2]),
+      titles: ripped("r-ranger", [22.4, 22.1, 22.8, 21.9, 22.5, 22.2]),
     }),
-    job("w-heat", 6 * HOUR, {
+    job("w-goldrush", 6 * HOUR, {
       state: "waiting_for_library",
-      label: "HEAT",
-      disc_name: "Heat",
-      choice: choice(FILMS.heat),
-      titles: ripped("w-heat", [170.2]),
+      label: "GOLD_RUSH",
+      disc_name: "The Gold Rush",
+      choice: choice(FILMS.goldrush),
+      titles: ripped("w-goldrush", [170.2]),
       note: `Waiting for ${MOVIES}`,
     }),
     job("f-dvd", DAY + 2 * HOUR, {
       state: "failed",
       label: "DVD_VIDEO",
-      disc_name: "Paddington",
-      choice: choice(FILMS.paddington),
+      disc_name: "Safety Last!",
+      choice: choice(FILMS.safety),
       error:
         "The ripped file runs for 0:41:12 but the disc said 1:35:40, so the rip is incomplete.",
       finished_at: NOW - DAY - HOUR,
     }),
-    done("h-bridget", DAY + 4 * HOUR, FILMS.bridget),
+    done("h-cosmos", DAY + 4 * HOUR, FILMS.cosmos),
     job("c-stopped", DAY + 5 * HOUR, {
       state: "cancelled",
-      label: "THE_MATRIX",
-      disc_name: "The Matrix",
+      label: "TEARS_OF_STEEL",
+      disc_name: "Tears of Steel",
       finished_at: NOW - DAY - 5 * HOUR + 400,
     }),
-    done("h-amelie", 3 * DAY, FILMS.amelie, {
-      label: "AMELIE",
+    done("h-sherlock", 3 * DAY, FILMS.sherlock, {
+      label: "SHERLOCK_JR",
       note: "An identical file was already in the library.",
     }),
     job("i-cut", 3 * DAY + HOUR, {
@@ -247,14 +249,14 @@ function history(): Job[] {
       label: "HOME_MOVIES",
       finished_at: NOW - 9 * DAY + 4000,
     }),
-    done("h-old", 400 * DAY, FILMS.aliens),
+    done("h-old", 400 * DAY, FILMS.bunny),
   ];
 }
 
 const DRIVE = { index: 0, name: "ASUS SDRW-08U9M-U", state: "empty_open" as const, disc_label: "" };
 
 export function mockBackend(): Backend {
-  const scene = new URLSearchParams(window.location.search).get("scene") ?? "waiting";
+  const scene = new URLSearchParams(window.location.search).get("scene") ?? (demo ? "demo" : "waiting");
   let legalAccepted = scene !== "legal";
   const listeners = new Set<(event: AppEvent) => void>();
   const emit = (event: AppEvent) => listeners.forEach((listener) => listener(event));
@@ -293,6 +295,8 @@ export function mockBackend(): Backend {
   let undoable = 0;
 
   let jobs: Job[] = scene === "empty" || scene === "setup" ? [] : history();
+  // The demo plays these two discs itself, so they are not already in the list.
+  if (scene === "demo") jobs = jobs.filter((j) => j.id !== "h-general" && j.id !== "r-sintel");
   let status: Status = {
     activity: { kind: "waiting_for_disc", tray_open: true },
     paused: false,
@@ -317,12 +321,23 @@ export function mockBackend(): Backend {
   const inDrive = { ...DRIVE, state: "inserted" as const, disc_label: "DVD_VIDEO" };
 
   /** A disc going through the motions, faster than life. */
-  function playDisc(from: "scanning" | "identifying" | "ripping", unsure = false) {
-    const id = "live-disc";
-    const f = unsure ? FILMS.alien : FILMS.fisherKing;
+  function playDisc(
+    from: "scanning" | "identifying" | "ripping",
+    unsure = false,
+    f: Film = unsure ? FILMS.sintel : FILMS.general,
+    id = "live-disc",
+  ) {
+    // The demo runs a whole disc in about half a minute.
+    const quick = scene === "demo";
+    const seconds = f.runtime * 60 - 11;
+    const bytes = f.runtime * 52_000_000;
+    const stopped = () => jobs.find((j) => j.id === id)?.state === "cancelled";
     const started = Date.now();
     const elapsed = () => Math.round((Date.now() - started) / 1000) + (from === "ripping" ? 260 : 0);
-    putJob(job(id, 0, { state: "scanning", label: unsure ? "ALIEN_SE" : "DVD_VIDEO", titles: [] }));
+    putJob({
+      ...job(id, 0, { state: "scanning", label: unsure ? "SINTEL_SE" : "DVD_VIDEO", titles: [] }),
+      created_at: Math.floor(Date.now() / 1000),
+    });
     setStatus({ kind: "working", job_id: id }, inDrive);
     const progress = (patch: Partial<Progress>) =>
       emit({
@@ -344,14 +359,16 @@ export function mockBackend(): Backend {
       });
 
     const identify = () => {
+      if (stopped()) return;
       patchJob(id, {
         state: "identifying",
         disc_name: f.title,
-        titles: [{ title_id: 0, duration_secs: 7909, size_bytes: 7_051_618_304, file: null }],
+        titles: [{ title_id: 0, duration_secs: seconds, size_bytes: bytes, file: null }],
       });
-      setTimeout(rip, from === "identifying" ? 600_000 : 1800);
+      setTimeout(rip, from === "identifying" ? 600_000 : quick ? 2600 : 1800);
     };
     const rip = () => {
+      if (stopped()) return;
       patchJob(
         id,
         unsure
@@ -360,7 +377,7 @@ export function mockBackend(): Backend {
               kind: "movie",
               main_title: 0,
               choice: null,
-              candidates: [candidate(f, 0.82, 1.2), candidate(FILMS.aliens, 0.74, 3.5), candidate(FILMS.heat, 0.31, 40)],
+              candidates: [candidate(f, 0.82, 1.2), candidate(FILMS.bunny, 0.74, 3.5), candidate(FILMS.goldrush, 0.31, 40)],
             }
           : {
               state: "ripping",
@@ -368,14 +385,18 @@ export function mockBackend(): Backend {
               main_title: 0,
               choice: choice(f),
               candidates: [candidate(f, 0.97, 0.7)],
-              titles: [{ title_id: 0, duration_secs: 7909, size_bytes: 7_051_618_304, file: null, target: filedAt(f) }],
+              titles: [{ title_id: 0, duration_secs: seconds, size_bytes: bytes, file: null, target: filedAt(f) }],
             },
       );
       progress({ task: "Opening DVD disc", phase_fraction: 0.4, phase_number: 2 });
       let fraction = from === "ripping" ? 0.37 : 0;
       const total = 26 * 60;
       const tick = setInterval(() => {
-        fraction += 0.004;
+        fraction += quick ? 0.02 : 0.004;
+        if (stopped()) {
+          clearInterval(tick);
+          return;
+        }
         if (fraction >= 1) {
           clearInterval(tick);
           finish();
@@ -392,15 +413,32 @@ export function mockBackend(): Backend {
       }, 400);
     };
     const finish = () => {
-      patchJob(id, { state: "moving" });
+      const picked = jobs.find((j) => j.id === id)?.choice ?? null;
       setStatus({ kind: "waiting_for_disc", tray_open: true }, DRIVE);
+      // Nobody said which film it is, so it is kept for review, not guessed.
+      if (unsure && !picked) {
+        patchJob(id, {
+          state: "needs_review",
+          review: "not_confident",
+          titles: [{ title_id: 0, duration_secs: seconds, size_bytes: bytes, file: `${STAGING}/${id}/title_t00.mkv` }],
+        });
+        return;
+      }
+      patchJob(id, { state: "moving" });
       setTimeout(() => {
-        patchJob(id, { state: "done", target: filedAt(f), finished_at: NOW + 60 });
+        const name = picked
+          ? `${picked.title}${picked.year ? ` (${picked.year})` : ""} [tmdbid-${picked.tmdb_id}]`
+          : null;
+        patchJob(id, {
+          state: "done",
+          target: name ? `${MOVIES}/${name}/${name}.mkv` : filedAt(f),
+          finished_at: Math.floor(Date.now() / 1000),
+        });
         emit({
           type: "notice",
           data: {
             kind: "done",
-            title: `Filed: ${f.title} (${f.year})`,
+            title: `Filed: ${picked?.title ?? f.title} (${picked?.year ?? f.year})`,
             body: "Saved in Movies.",
             job_id: id,
           },
@@ -411,7 +449,7 @@ export function mockBackend(): Backend {
     if (from === "ripping") {
       patchJob(id, {
         disc_name: f.title,
-        titles: [{ title_id: 0, duration_secs: 7909, size_bytes: 7_051_618_304, file: null }],
+        titles: [{ title_id: 0, duration_secs: seconds, size_bytes: bytes, file: null }],
       });
       rip();
     } else if (from === "identifying") {
@@ -438,15 +476,29 @@ export function mockBackend(): Backend {
             phase_number: phase + 1,
           },
         });
-      }, 700);
+      }, quick ? 80 : 700);
       setTimeout(() => {
         clearInterval(tick);
         identify();
-      }, 600_000);
+      }, quick ? 4800 : 600_000);
     }
   }
 
+  // The demo's discs, in the order they go in: one named with confidence, one
+  // that asks which film it is while it copies, then a short one.
+  let demoDiscs = 0;
+  function nextDemoDisc() {
+    if (status.activity.kind === "working") return;
+    const turn = demoDiscs % 3;
+    demoDiscs += 1;
+    const f = [FILMS.general, FILMS.sintel, FILMS.elephants][turn] ?? FILMS.general;
+    playDisc("scanning", turn === 1, f, `demo-${demoDiscs}`);
+  }
+
   switch (scene) {
+    case "demo":
+      setTimeout(nextDemoDisc, 2500);
+      break;
     case "ripping":
     case "scanning":
     case "identifying":
@@ -459,8 +511,8 @@ export function mockBackend(): Backend {
       status.drives = [
         { drive: { ...inDrive, index: 0 }, activity: { kind: "working", job_id: "live-disc" } },
         {
-          drive: { index: 1, name: "LG WH16NS40", state: "inserted", disc_label: "FISHER_KING" },
-          activity: { kind: "disc_finished", job_id: "h-fisher" },
+          drive: { index: 1, name: "LG WH16NS40", state: "inserted", disc_label: "THE_GENERAL" },
+          activity: { kind: "disc_finished", job_id: "h-general" },
         },
         {
           drive: { index: 2, name: "Pioneer BDR-XD08", state: "empty_open", disc_label: "" },
@@ -476,7 +528,7 @@ export function mockBackend(): Backend {
       status.drive = null;
       break;
     case "finished":
-      status.activity = { kind: "disc_finished", job_id: "h-fisher" };
+      status.activity = { kind: "disc_finished", job_id: "h-general" };
       status.drive = inDrive;
       break;
     case "paused":
@@ -581,11 +633,11 @@ export function mockBackend(): Backend {
       duration_secs: f ? f.runtime * 60 - 220 : 1290,
       embedded_title: null,
     });
-    const friends = (n: number) => ({
-      ...row(`FRIENDS_S2_D1/title_t0${n - 1}.mkv`, "ready" as const, null),
-      target: `${settings.shows_dir}/Friends (1994) [tmdbid-1668]/Season 02/Friends (1994) S02E0${n}.mkv`,
+    const ranger = (n: number) => ({
+      ...row(`LONE_RANGER_S2_D1/title_t0${n - 1}.mkv`, "ready" as const, null),
+      target: `${settings.shows_dir}/The Lone Ranger (1949) [tmdbid-31179]/Season 02/The Lone Ranger (1949) S02E0${n}.mkv`,
       tv: {
-        series: { id: 1668, name: "Friends", year: 1994, poster_path: poster("Friends", 40) },
+        series: { id: 31179, name: "The Lone Ranger", year: 1949, poster_path: posters.loneranger },
         season: 2,
         episode: n,
         last_episode: null,
@@ -597,22 +649,22 @@ export function mockBackend(): Backend {
       movies_root: settings.movies_dir,
       shows_root: settings.shows_dir,
       proposals: [
-        row("HEAT/title_t00.mkv", "ready", FILMS.heat),
-        row("Amelie (2001).mkv", "ready", FILMS.amelie),
-        row("PADDINGTON/title_t00.mkv", "ready", FILMS.paddington),
-        row("ALIEN_SE/title_t00.mkv", "needs_choice", FILMS.alien, "not certain enough to file without a check"),
-        row("BLADE_RUNNER/title_t00.mkv", "needs_choice", FILMS.bladeRunner, "this folder holds 2 feature-length titles; choose which to keep"),
-        row("BLADE_RUNNER/title_t01.mkv", "needs_choice", null, "another feature-length title from the same disc"),
-        row("Bridget Jones's Diary.mkv", "conflict", FILMS.bridget, "a file is already at the destination"),
-        friends(1),
-        friends(2),
+        row("GOLD_RUSH/title_t00.mkv", "ready", FILMS.goldrush),
+        row("Sherlock Jr (1924).mkv", "ready", FILMS.sherlock),
+        row("SAFETY_LAST/title_t00.mkv", "ready", FILMS.safety),
+        row("SINTEL_SE/title_t00.mkv", "needs_choice", FILMS.sintel, "not certain enough to file without a check"),
+        row("PHANTOM_OPERA/title_t00.mkv", "needs_choice", FILMS.phantom, "this folder holds 2 feature-length titles; choose which to keep"),
+        row("PHANTOM_OPERA/title_t01.mkv", "needs_choice", null, "another feature-length title from the same disc"),
+        row("Cosmos Laundromat.mkv", "conflict", FILMS.cosmos, "a file is already at the destination"),
+        ranger(1),
+        ranger(2),
         row("DVD_VIDEO/title_t00.mkv", "unmatched", null, "the name says nothing about the content"),
         row("holiday-2009.mkv", "unmatched", null, "34 minutes long: too short to be a film, so it may be an episode or an extra"),
-        row("HEAT/title_t01.mkv", "skipped", null, "bonus material; left in place"),
-        row("HEAT/title_t02.mkv", "skipped", null, "bonus material; left in place"),
+        row("GOLD_RUSH/title_t01.mkv", "skipped", null, "bonus material; left in place"),
+        row("GOLD_RUSH/title_t02.mkv", "skipped", null, "bonus material; left in place"),
         row("half-a-rip/title_t00.mkv", "unreadable", null, "no running time is recorded; the rip was probably interrupted"),
-        row("Movies/The Fisher King (1991)/The Fisher King (1991).mkv", "organised", null),
-        row("Movies/Aliens (1986)/Aliens (1986).mkv", "organised", null),
+        row("Movies/The General (1926)/The General (1926).mkv", "organised", null),
+        row("Movies/Big Buck Bunny (2008)/Big Buck Bunny (2008).mkv", "organised", null),
       ],
     };
   };
@@ -729,7 +781,8 @@ export function mockBackend(): Backend {
       return later(undefined);
     },
     ripAgain() {
-      playDisc("scanning");
+      if (scene === "demo") nextDemoDisc();
+      else playDisc("scanning");
       return later(undefined);
     },
     checkAgain() {
@@ -742,7 +795,7 @@ export function mockBackend(): Backend {
       patchJob(jobId, {
         state: "moving",
         review: null,
-        note: "Friends (1994), season 2",
+        note: "The Lone Ranger (1949), season 2",
       });
       setTimeout(() => patchJob(jobId, { state: "done", finished_at: Math.round(Date.now() / 1000) }), 1200);
       return later(true, 600);
@@ -787,7 +840,7 @@ export function mockBackend(): Backend {
     searchSeries(query) {
       const shows = [
         { id: 7246, name: "Blackadder", year: 1983 },
-        { id: 1668, name: "Friends", year: 1994 },
+        { id: 31179, name: "The Lone Ranger", year: 1949 },
         { id: 1972, name: "Black Books", year: 2000 },
       ].map((s) => ({ ...s, original_name: null, popularity: 1, vote_count: 0, poster_path: null, original_language: "en" }));
       const q = query.trim().toLowerCase();
@@ -861,18 +914,18 @@ export function mockBackend(): Backend {
         files: [file(`${settings.movies_dir}/DVD_VIDEO/title_t00.mkv`, 104, 1)],
         extras: 0,
       });
-      const friendsFolder = `${settings.shows_dir}/Friends (1994) [tmdbid-1668]`;
-      const oldFriends = `${settings.shows_dir}/Friends Series 4`;
+      const rangerFolder = `${settings.shows_dir}/The Lone Ranger (1949) [tmdbid-31179]`;
+      const oldRanger = `${settings.shows_dir}/The Lone Ranger Series 4`;
       const ep = (n: number) => ({
         episode: n,
         last_episode: n,
-        file: file(`${friendsFolder}/Season 02/Friends (1994) S02E0${n}.mkv`, 22, 2),
-        ...(n === 3 ? { copies: [file(`${oldFriends}/Friends 2x03.mkv`, 22, 40)] } : {}),
+        file: file(`${rangerFolder}/Season 02/The Lone Ranger (1949) S02E0${n}.mkv`, 22, 2),
+        ...(n === 3 ? { copies: [file(`${oldRanger}/The Lone Ranger 2x03.mkv`, 22, 40)] } : {}),
       });
       const ep4 = (n: number) => ({
         episode: n,
         last_episode: n,
-        file: file(`${oldFriends}/Friends S04E0${n}.mkv`, 22, 40),
+        file: file(`${oldRanger}/The Lone Ranger S04E0${n}.mkv`, 22, 40),
       });
       libraryDetails = Object.fromEntries(
         films.slice(0, 4).map((f) => [
@@ -892,11 +945,11 @@ export function mockBackend(): Backend {
           films: entries,
           shows: [
             {
-              folder: friendsFolder,
-              title: "Friends",
-              year: 1994,
-              tmdb_id: 1668,
-              folders: [friendsFolder, oldFriends],
+              folder: rangerFolder,
+              title: "The Lone Ranger",
+              year: 1949,
+              tmdb_id: 31179,
+              folders: [rangerFolder, oldRanger],
               seasons: [
                 { number: 2, episodes: [1, 2, 3, 5].map(ep), gaps: [4] },
                 { number: 4, episodes: [1, 2].map(ep4), gaps: [] },
@@ -922,11 +975,11 @@ export function mockBackend(): Backend {
           season_sizes: [],
         };
       }
-      libraryDetails["tv:1668"] = {
-        title: "Friends",
-        year: 1994,
-        poster_path: poster("Friends", 40),
-        overview: "Six friends in New York.",
+      libraryDetails["tv:31179"] = {
+        title: "The Lone Ranger",
+        year: 1949,
+        poster_path: posters.loneranger,
+        overview: "A masked former Texas Ranger rights wrongs with his friend Tonto.",
         runtime_mins: null,
         season_sizes: [[1, 24], [2, 24], [3, 25], [4, 24]],
       };
