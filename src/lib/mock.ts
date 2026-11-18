@@ -906,7 +906,8 @@ export function mockBackend(): Backend {
           extras: i === 1 ? 2 : 0,
         };
       });
-      entries.push({
+      // The website demo leaves out the unidentified folder: a blank tile looks broken there.
+      if (import.meta.env.MODE !== "demo") entries.push({
         folder: `${settings.movies_dir}/DVD_VIDEO`,
         title: "DVD_VIDEO",
         year: null as unknown as number,
