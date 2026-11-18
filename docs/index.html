@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>RoxTheRipper: rip DVDs straight into a tidy Jellyfin or Plex library</title>
-  <meta name="description" content="RoxTheRipper is a free, open-source desktop app for macOS, Windows and Linux. Feed it DVDs and it rips each one with MakeMKV, fetches the title, year and artwork from TMDB, renames the file and files it the way Jellyfin or Plex expects.">
+  <title>RoxTheRipper: free automatic DVD ripper for Plex and Jellyfin</title>
+  <meta name="description" content="Free, open-source DVD ripper for Mac, Windows and Linux. It rips each disc with MakeMKV, identifies it with TMDB and files it named for Plex or Jellyfin.">
+  <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://garbit.github.io/rox-the-ripper/">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f4f4f6" media="(prefers-color-scheme: light)">
@@ -14,18 +15,20 @@
 
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="RoxTheRipper">
-  <meta property="og:title" content="RoxTheRipper: feed it DVDs, get a tidy Jellyfin or Plex library">
-  <meta property="og:description" content="Free, open-source DVD ripper that identifies each disc with TMDB and files it for Jellyfin or Plex. Disc in, tray out, next disc.">
+  <meta property="og:title" content="RoxTheRipper: feed it DVDs, get a tidy Plex or Jellyfin library">
+  <meta property="og:description" content="Free, open-source DVD ripper. It rips each disc with MakeMKV, names it with TMDB and files it for Plex or Jellyfin. Disc in, tray out, next disc.">
   <meta property="og:url" content="https://garbit.github.io/rox-the-ripper/">
   <meta property="og:image" content="https://garbit.github.io/rox-the-ripper/img/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="RoxTheRipper ripping The General (1926), showing progress and the five steps from read to file">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:alt" content="RoxTheRipper: Feed it DVDs. Get a tidy Plex or Jellyfin library. Beside it, the app ripping The General (1926).">
   <meta property="og:locale" content="en_GB">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="RoxTheRipper: feed it DVDs, get a tidy Jellyfin or Plex library">
-  <meta name="twitter:description" content="Free, open-source DVD ripper that identifies each disc with TMDB and files it for Jellyfin or Plex.">
+  <meta name="twitter:title" content="RoxTheRipper: feed it DVDs, get a tidy Plex or Jellyfin library">
+  <meta name="twitter:description" content="Free, open-source DVD ripper. It rips each disc with MakeMKV, names it with TMDB and files it for Plex or Jellyfin. Disc in, tray out, next disc.">
   <meta name="twitter:image" content="https://garbit.github.io/rox-the-ripper/img/og.png">
+  <meta name="twitter:image:alt" content="RoxTheRipper: Feed it DVDs. Get a tidy Plex or Jellyfin library. Beside it, the app ripping The General (1926).">
 
   <link rel="stylesheet" href="style.css">
 
@@ -34,10 +37,19 @@
     "@context": "https://schema.org",
     "@graph": [
       {
+        "@type": "WebSite",
+        "@id": "https://garbit.github.io/rox-the-ripper/#website",
+        "name": "RoxTheRipper",
+        "url": "https://garbit.github.io/rox-the-ripper/",
+        "inLanguage": "en-GB"
+      },
+      {
         "@type": "SoftwareApplication",
         "@id": "https://garbit.github.io/rox-the-ripper/#app",
         "name": "RoxTheRipper",
-        "description": "Desktop app that rips DVDs with MakeMKV, fetches metadata from TMDB to identify and rename each one, and files it into a Jellyfin or Plex library.",
+        "description": "Free, open-source DVD ripper for macOS, Windows and Linux. It rips each disc with MakeMKV, identifies it with TMDB and files it in a Plex or Jellyfin library, named the way the media server expects.",
+        "applicationSubCategory": "DVD ripper",
+        "isAccessibleForFree": true,
         "applicationCategory": "MultimediaApplication",
         "operatingSystem": "macOS, Windows 10, Windows 11, Linux",
         "softwareVersion": "0.1.0",
@@ -46,7 +58,23 @@
         "downloadUrl": "https://github.com/garbit/rox-the-ripper/releases/latest",
         "codeRepository": "https://github.com/garbit/rox-the-ripper",
         "image": "https://garbit.github.io/rox-the-ripper/img/og.png",
-        "screenshot": "https://garbit.github.io/rox-the-ripper/img/rip-light.webp",
+        "screenshot": [
+          "https://garbit.github.io/rox-the-ripper/img/rip-light.webp",
+          "https://garbit.github.io/rox-the-ripper/img/review-light.webp",
+          "https://garbit.github.io/rox-the-ripper/img/library-light.webp",
+          "https://garbit.github.io/rox-the-ripper/img/organise-light.webp"
+        ],
+        "featureList": [
+          "Rips DVDs one after another with MakeMKV, opening the tray for the next disc",
+          "Identifies each film or TV episode with TMDB and checks running times",
+          "Names and files rips for Plex or Jellyfin, with the TMDB id in the folder name",
+          "Keeps only the audio and subtitle languages you choose",
+          "Discs it is unsure about wait in a review list instead of stopping the queue",
+          "Renames and files existing rips with Organise a folder",
+          "Asks Plex or Jellyfin to scan as soon as a disc is filed",
+          "Several drives at once, webhook notifications and a command-line tool"
+        ],
+        "keywords": "DVD ripper, Plex, Jellyfin, MakeMKV, TMDB, rip DVD to MKV, automatic DVD ripping, media library organiser",
         "offers": { "@type": "Offer", "price": "0", "priceCurrency": "GBP" },
         "author": { "@type": "Person", "name": "Andy Garbett" }
       },
@@ -105,7 +133,7 @@
   <!-- Hero -->
   <section class="hero">
     <div class="wrap hero__inner">
-      <p class="eyebrow">Free and open source · macOS, Windows, Linux</p>
+      <p class="eyebrow">Free, open-source DVD ripper for Plex and Jellyfin</p>
       <h1>Feed it DVDs.<br>Get a tidy <span class="grad">media library</span>.</h1>
       <p class="lede">
         Copying DVDs is easy. Naming every file so Jellyfin or Plex recognises it is the slow part.
