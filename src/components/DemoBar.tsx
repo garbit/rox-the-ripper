@@ -19,7 +19,7 @@ export function DemoBar() {
       </p>
       <button
         type="button"
-        className="btn btn--sm btn--primary"
+        className="btn btn--sm"
         disabled={busy}
         onClick={() => {
           go("rip");
@@ -29,7 +29,7 @@ export function DemoBar() {
         <Icon name="disc" size={13} />
         {busy ? "Disc in the drive" : "Insert a disc"}
       </button>
-      <a className="btn btn--sm" href={RELEASES}>
+      <a className="btn btn--sm btn--primary" href={RELEASES}>
         <Icon name="download" size={13} />
         Download free
       </a>
