@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>RoxTheRipper: rip DVDs straight into a tidy Jellyfin library</title>
-  <meta name="description" content="RoxTheRipper is a free, open-source desktop app for macOS, Windows and Linux. Feed it DVDs and it rips each one with MakeMKV, names it using TMDB and files it the way Jellyfin expects, then opens the tray for the next disc.">
+  <meta name="description" content="RoxTheRipper is a free, open-source desktop app for macOS, Windows and Linux. Feed it DVDs and it rips each one with MakeMKV, fetches the title, year and artwork from TMDB, renames the file and files it the way Jellyfin expects.">
   <link rel="canonical" href="https://garbit.github.io/rox-the-ripper/">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f4f4f6" media="(prefers-color-scheme: light)">
@@ -37,7 +37,7 @@
         "@type": "SoftwareApplication",
         "@id": "https://garbit.github.io/rox-the-ripper/#app",
         "name": "RoxTheRipper",
-        "description": "Desktop app that rips DVDs with MakeMKV, identifies them with TMDB and files them into a Jellyfin library.",
+        "description": "Desktop app that rips DVDs with MakeMKV, fetches metadata from TMDB to identify and rename each one, and files it into a Jellyfin library.",
         "applicationCategory": "MultimediaApplication",
         "operatingSystem": "macOS, Windows 10, Windows 11, Linux",
         "softwareVersion": "0.1.0",
@@ -56,6 +56,8 @@
         "mainEntity": [
           { "@type": "Question", "name": "Is RoxTheRipper free?",
             "acceptedAnswer": { "@type": "Answer", "text": "Yes. RoxTheRipper is free and open source under the MIT licence. It needs MakeMKV, which is free while in beta using the key MakeMKV posts on its forum, or you can buy a MakeMKV licence. A TMDB API key is also free." } },
+          { "@type": "Question", "name": "Why does RoxTheRipper need a TMDB key?",
+            "acceptedAnswer": { "@type": "Answer", "text": "RoxTheRipper uses TMDB to work out what each disc is and to fetch its title, year, running time, original language, poster and episode list. Those details become the folder and file names, so Jellyfin recognises every film and episode straight away. The key is free from themoviedb.org." } },
           { "@type": "Question", "name": "Does RoxTheRipper break copy protection?",
             "acceptedAnswer": { "@type": "Answer", "text": "No. RoxTheRipper contains no decryption code and no keys. Copying is done by MakeMKV, separate software you licence yourself. RoxTheRipper starts your copy of MakeMKV, then names and files what it produces." } },
           { "@type": "Question", "name": "Which systems does it run on?",
@@ -106,8 +108,8 @@
       <p class="eyebrow">Free and open source · macOS, Windows, Linux</p>
       <h1>Feed it DVDs.<br>Get a tidy <span class="grad">Jellyfin library</span>.</h1>
       <p class="lede">
-        RoxTheRipper opens the tray, waits for a disc, rips it with MakeMKV, works out what it is
-        using TMDB and files it under the name Jellyfin expects. Then the tray opens again for the next one.
+        RoxTheRipper rips each disc with MakeMKV, looks it up on TMDB to find the title, year and artwork,
+        then renames the file and files it in the folder Jellyfin expects. Then the tray opens for the next one.
       </p>
       <div class="cta">
         <a class="btn btn--primary" href="https://github.com/garbit/rox-the-ripper/releases/latest">Download RoxTheRipper</a>
@@ -134,26 +136,98 @@
       <p class="section__lede">Put a disc in and walk away. Each one goes through the same five steps.</p>
       <ol class="steps">
         <li><span class="steps__n">1</span><h3>Read</h3><p>MakeMKV reads the disc's titles, lengths and tracks.</p></li>
-        <li><span class="steps__n">2</span><h3>Identify</h3><p>The disc's name and running times are matched against TMDB.</p></li>
+        <li><span class="steps__n">2</span><h3>Identify</h3><p>The disc's label and running times are looked up on TMDB to find the film or episodes.</p></li>
         <li><span class="steps__n">3</span><h3>Copy</h3><p>The main feature is ripped, with only the audio and subtitles you want.</p></li>
         <li><span class="steps__n">4</span><h3>Check</h3><p>The file's running time is checked against the disc, so a partial rip is never filed.</p></li>
-        <li><span class="steps__n">5</span><h3>File</h3><p>It is moved into your library and the tray opens for the next disc.</p></li>
+        <li><span class="steps__n">5</span><h3>File</h3><p>It is renamed from TMDB's details, moved into your library, and the tray opens for the next disc.</p></li>
       </ol>
-      <div class="path">
-        <p class="path__label">What lands in your library</p>
-        <pre><code>Movies/
-└── Bridget Jones's Diary (2001) [tmdbid-634]/
-    └── Bridget Jones's Diary (2001) [tmdbid-634].mkv
-Shows/
-└── Friends (1994) [tmdbid-1668]/
-    └── Season 02/
-        └── Friends (1994) S02E01.mkv</code></pre>
+    </div>
+  </section>
+
+  <!-- TMDB -->
+  <section id="tmdb" class="section section--alt">
+    <div class="wrap">
+      <h2 class="section__title">Named and filed for you, using TMDB</h2>
+      <p class="section__lede">
+        Disc labels are cryptic and MakeMKV calls every file <code>title_t00.mkv</code>. RoxTheRipper looks each disc up on
+        <a href="https://www.themoviedb.org">The Movie Database (TMDB)</a>, fetches its details, and renames and files it for you.
+        No typing names, no fixing them in Jellyfin afterwards.
+      </p>
+
+      <div class="flow" role="group" aria-label="Example: how a disc becomes a named file">
+        <div class="flow__card">
+          <p class="flow__label">On the disc</p>
+          <p class="flow__mono">BRIDGET_JONES_DIARY</p>
+          <dl class="facts">
+            <div><dt>Main title</dt><dd>1 h 33 min</dd></div>
+            <div><dt>Ripped as</dt><dd class="flow__mono">title_t00.mkv</dd></div>
+          </dl>
+        </div>
+        <span class="flow__arrow" aria-hidden="true"></span>
+        <div class="flow__card flow__card--match">
+          <p class="flow__label">Found on TMDB</p>
+          <div class="match">
+            <span class="match__poster" aria-hidden="true">Bridget Jones's Diary</span>
+            <div>
+              <p class="match__title">Bridget Jones's Diary</p>
+              <dl class="facts">
+                <div><dt>Year</dt><dd>2001</dd></div>
+                <div><dt>Length</dt><dd>97 min</dd></div>
+                <div><dt>On PAL</dt><dd>93 min <span class="facts__note">✓ matches</span></dd></div>
+                <div><dt>Language</dt><dd>English</dd></div>
+                <div><dt>TMDB id</dt><dd>634</dd></div>
+              </dl>
+            </div>
+          </div>
+        </div>
+        <span class="flow__arrow" aria-hidden="true"></span>
+        <div class="flow__card">
+          <p class="flow__label">In your library</p>
+          <ul class="tree">
+            <li class="tree__dir">Movies/
+              <ul>
+                <li class="tree__dir">Bridget Jones's Diary (2001) [tmdbid-634]/
+                  <ul>
+                    <li class="tree__file">Bridget Jones's Diary (2001) [tmdbid-634].mkv</li>
+                  </ul>
+                </li>
+              </ul>
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="grid grid--tmdb">
+        <div class="card">
+          <h3>Files renamed the Jellyfin way</h3>
+          <p>Every film gets its own folder named <code>Title (Year) [tmdbid-N]</code>. TV goes into series and season folders, with episodes named <code>S02E03</code>.</p>
+        </div>
+        <div class="card">
+          <h3>Jellyfin matches exactly</h3>
+          <p>The TMDB id in the name tells Jellyfin precisely which film it is, so you don't get the wrong remake, the wrong year or a missing poster.</p>
+        </div>
+        <div class="card">
+          <h3>Checked, not guessed</h3>
+          <p>The disc's running time must agree with TMDB's, allowing for PAL discs playing 4% fast. When the match isn't clear, the disc is ripped and kept for review instead.</p>
+        </div>
+        <div class="card">
+          <h3>Details used throughout</h3>
+          <p>The film's original language decides which audio is kept. Posters and summaries fill the Library and Review screens. Episode lists number TV discs.</p>
+        </div>
+        <div class="card">
+          <h3>Old rips renamed too</h3>
+          <p>Organise a folder runs the same lookups on files you ripped before, matching each on its name and length, and renames them after you approve.</p>
+        </div>
+        <div class="card">
+          <h3>Your own free key</h3>
+          <p>Lookups use a free TMDB API key you get in about five minutes. Only search terms are sent: a disc's name and running times, never your files.</p>
+        </div>
       </div>
     </div>
   </section>
 
   <!-- Features -->
-  <section id="features" class="section section--alt">
+  <section id="features" class="section">
     <div class="wrap">
       <h2 class="section__title">Built for a stack of discs</h2>
       <p class="section__lede">Everything is there so a pile of DVDs can go through in one sitting, without one awkward disc holding up the rest.</p>
@@ -288,7 +362,7 @@ Shows/
   </section>
 
   <!-- Setup -->
-  <section id="setup" class="section">
+  <section id="setup" class="section section--alt">
     <div class="wrap">
       <h2 class="section__title">Set up in about ten minutes</h2>
       <p class="section__lede">The app walks you through everything. Here's what to expect.</p>
@@ -411,7 +485,7 @@ Shows/
   </section>
 
   <!-- CLI -->
-  <section id="cli" class="section section--alt">
+  <section id="cli" class="section">
     <div class="wrap cli">
       <div>
         <h2 class="section__title">Prefer a terminal?</h2>
@@ -438,7 +512,7 @@ rox-cli file ep.mkv --series 1668 --season 2 --episode 3</code></pre>
   </section>
 
   <!-- FAQ -->
-  <section id="faq" class="section">
+  <section id="faq" class="section section--alt">
     <div class="wrap wrap--narrow">
       <h2 class="section__title">Questions</h2>
       <div class="faq">
@@ -446,6 +520,13 @@ rox-cli file ep.mkv --series 1668 --season 2 --episode 3</code></pre>
           <summary>Is RoxTheRipper free?</summary>
           <p>Yes. It's free and open source under the MIT licence. It needs MakeMKV, which is free while in beta using the key
           MakeMKV posts on its forum (the app links to it), or you can buy a MakeMKV licence. A TMDB API key is free too.</p>
+        </details>
+        <details>
+          <summary>Why does it need a TMDB key?</summary>
+          <p>RoxTheRipper uses <a href="https://www.themoviedb.org">TMDB</a> to work out what each disc is and to fetch its title,
+          year, running time, original language, poster and episode list. Those details become the folder and file names, so
+          Jellyfin recognises every film and episode straight away. The key is free: make an account, then Settings → API →
+          request an API key. Setup walks you through it.</p>
         </details>
         <details>
           <summary>Does it break copy protection?</summary>
