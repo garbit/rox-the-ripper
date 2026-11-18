@@ -377,7 +377,7 @@ pnpm build           # type-checks and builds the window
 ```
 
 `pnpm dev` needs no drive: open `http://localhost:1420/?scene=ripping` (or
-`scanning`, `identifying`, `unsure`, `drives`, `waiting`, `setup`,
+`scanning`, `unlocking`, `identifying`, `unsure`, `drives`, `waiting`, `setup`,
 `nomakemkv`, `finished`, `paused`, `nodrive`, `closed`, `loading`, `expired`,
 `keyexpired`, `keylapsed`, `trouble`, `legal`, `empty`) to see a screen in that state, and add
 `&theme=light` to see it in light mode.

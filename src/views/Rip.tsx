@@ -295,10 +295,14 @@ function bytesRead(job: Job, progress: Progress | undefined): { done: number; to
   return { done: fraction * total, total };
 }
 
-/** What MakeMKV is doing before the copy proper, in plain words. */
+const UNLOCKING = "Unlocking the disc";
+/** Shown beside it: the step is silent, and long enough on some discs to look stuck. */
+const UNLOCKING_NOTE = "Some discs take ten minutes or so to unlock. Nothing is stuck.";
+
+/** What MakeMKV is doing before the copy proper, in plain words. Kept short: it sits in a tile. */
 function preparing(progress: Progress | undefined): string {
   const task = progress?.task.toLowerCase() ?? "";
-  if (task.includes("decrypt")) return "Unlocking the disc (some discs take ten minutes)";
+  if (task.includes("decrypt")) return UNLOCKING;
   if (task.includes("title")) return "Reading the list of titles";
   if (task.includes("segment")) return "Working out how the film is stitched together";
   if (task.includes("cd-rom") || task.includes("device")) return "Finding the drive";
@@ -322,6 +326,7 @@ function working(job: Job | undefined, progress: Progress | undefined, stop: Rea
       fraction: null,
       eyebrow: "Reading the disc",
       headline: name,
+      detail: preparing(progress) === UNLOCKING ? UNLOCKING_NOTE : undefined,
       stats: [
         ["Now", preparing(progress)],
         ["Time so far", elapsed != null ? clockTime(elapsed) : "0:00"],

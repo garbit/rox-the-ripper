@@ -4,7 +4,8 @@
 // `loadBackend` imports it only in those two cases.
 //
 // Pick a starting point with `?scene=`:
-//   waiting (default), ripping, scanning, identifying, finished, paused,
+//   waiting (default), ripping, scanning, unlocking (a scan stuck on a slow
+//   disc's keys), identifying, finished, paused,
 //   nodrive, expired, keyexpired (MakeMKV's key ran out and it refused a disc),
 //   keylapsed (the key ran out but MakeMKV carries on), trouble, setup, empty,
 //   legal (the notice not yet accepted),
@@ -508,6 +509,28 @@ export function mockBackend(): Backend {
     case "scanning":
     case "identifying":
       setTimeout(() => playDisc(scene), 0);
+      break;
+    case "unlocking":
+      // A disc whose keys take MakeMKV minutes to work out: it stays here.
+      setTimeout(() => {
+        putJob({ ...job("unlocking", 0, { state: "scanning", label: "DODGEBALL", titles: [] }), created_at: NOW });
+        setStatus({ kind: "working", job_id: "unlocking" }, inDrive);
+        emit({
+          type: "progress",
+          data: {
+            job_id: "unlocking",
+            stage: "scan",
+            task: "Decrypting data",
+            fraction: null,
+            title_index: 1,
+            title_count: 1,
+            eta_secs: null,
+            elapsed_secs: 45,
+            phase_fraction: 1,
+            phase_number: 2,
+          },
+        });
+      }, 0);
       break;
     case "unsure":
       setTimeout(() => playDisc("ripping", true), 0);
