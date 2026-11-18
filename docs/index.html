@@ -20,7 +20,7 @@
   <meta property="og:image" content="https://garbit.github.io/rox-the-ripper/img/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="RoxTheRipper ripping The Fisher King, showing progress and the five steps from read to file">
+  <meta property="og:image:alt" content="RoxTheRipper ripping The General (1926), showing progress and the five steps from read to file">
   <meta property="og:locale" content="en_GB">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="RoxTheRipper: feed it DVDs, get a tidy Jellyfin library">
@@ -75,7 +75,7 @@
           { "@type": "Question", "name": "How much disk space do I need?",
             "acceptedAnswer": { "@type": "Answer", "text": "Allow 5 to 8 GB per DVD in the staging folder, which should be on a disk inside the computer. Finished films are then moved to your library folder, which can be an external drive or network share." } },
           { "@type": "Question", "name": "Does it work with Plex or Emby?",
-            "acceptedAnswer": { "@type": "Answer", "text": "RoxTheRipper names files the way Jellyfin expects, for example Heat (1995) [tmdbid-949]. Other media servers have not been tested." } }
+            "acceptedAnswer": { "@type": "Answer", "text": "RoxTheRipper names files the way Jellyfin expects, for example The General (1926) [tmdbid-961]. Other media servers have not been tested." } }
         ]
       }
     ]
@@ -123,7 +123,7 @@
         <picture>
           <source srcset="img/rip-dark.webp" media="(prefers-color-scheme: dark)">
           <img src="img/rip-light.webp" width="1600" height="1031" fetchpriority="high"
-               alt="The Rip screen copying The Fisher King (1991): 41% copied, 4.3 MB/s, 15 minutes left, with steps Read, Identify, Copy, Check and File">
+               alt="The Rip screen copying The General (1926) with its poster: 42% copied, 4.3 MB/s, 15 minutes left, with steps Read, Identify, Copy, Check and File">
         </picture>
       </figure>
     </div>
@@ -251,7 +251,7 @@
           <picture>
             <source srcset="img/review-dark.webp" media="(prefers-color-scheme: dark)">
             <img src="img/review-light.webp" width="1600" height="1031" loading="lazy"
-                 alt="The Needs review screen, listing three rips and asking which film one of them is">
+                 alt="The Needs review screen asking which film a disc labelled SINTEL_SE is, with Sintel, Big Buck Bunny and Elephants Dream as candidates">
           </picture>
         </figure>
       </article>
@@ -273,7 +273,7 @@
           <picture>
             <source srcset="img/library-dark.webp" media="(prefers-color-scheme: dark)">
             <img src="img/library-light.webp" width="1600" height="1031" loading="lazy"
-                 alt="The Library screen, a grid of film posters with years and running times">
+                 alt="The Library screen: posters for Big Buck Bunny, The General, The Gold Rush, Safety Last!, Sherlock Jr., Sintel and more, with years and running times">
           </picture>
         </figure>
       </article>
@@ -296,7 +296,7 @@
           <picture>
             <source srcset="img/organise-dark.webp" media="(prefers-color-scheme: dark)">
             <img src="img/organise-light.webp" width="1600" height="1031" loading="lazy"
-                 alt="Organise a folder previewing 16 files: Heat, Amélie, Paddington and two Friends episodes, each with the path it will be filed under">
+                 alt="Organise a folder previewing 16 files: The Gold Rush, Sherlock Jr., Safety Last! and two episodes of The Lone Ranger, each with the path it will be filed under">
           </picture>
         </figure>
       </article>
@@ -555,7 +555,7 @@ rox-cli file ep.mkv --series 1668 --season 2 --episode 3</code></pre>
         </details>
         <details>
           <summary>Does it work with Plex or Emby?</summary>
-          <p>RoxTheRipper names files the way Jellyfin expects, for example <code>Heat (1995) [tmdbid-949]</code>.
+          <p>RoxTheRipper names files the way Jellyfin expects, for example <code>The General (1926) [tmdbid-961]</code>.
           Other media servers haven't been tested.</p>
         </details>
         <details>
@@ -625,6 +625,22 @@ rox-cli file ep.mkv --series 1668 --season 2 --episode 3</code></pre>
       <a href="https://github.com/garbit/rox-the-ripper">GitHub</a> ·
       <a href="https://github.com/garbit/rox-the-ripper/blob/main/LEGAL.md">Legal notice</a> ·
       <a href="https://github.com/garbit/rox-the-ripper/blob/main/LICENSE">MIT licence</a>
+    </p>
+    <p class="credits">
+      Screenshots use example data. Posters:
+      <a href="https://commons.wikimedia.org/wiki/File:Big_buck_bunny_poster_big.jpg">Big Buck Bunny</a> and
+      <a href="https://commons.wikimedia.org/wiki/File:Sintel_poster.jpg">Sintel</a> © Blender Foundation,
+      <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>;
+      <a href="https://commons.wikimedia.org/wiki/File:ElephantsDreamPoster.jpg">Elephants Dream</a> by Bassam Kurdali, Andy Goralczyk and the Blender Foundation and
+      <a href="https://commons.wikimedia.org/wiki/File:CosmosLaundromatPoster.jpg">Cosmos Laundromat</a> by Andy Goralczyk and the Blender Foundation,
+      <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
+      Public domain:
+      <a href="https://commons.wikimedia.org/wiki/File:The_General_(1926)_-_Movie_Poster_2.png">The General</a>,
+      <a href="https://commons.wikimedia.org/wiki/File:Gold_rush_poster.jpg">The Gold Rush</a>,
+      <a href="https://commons.wikimedia.org/wiki/File:Phantom_of_the_opera_1925_poster.jpg">The Phantom of the Opera</a>,
+      <a href="https://commons.wikimedia.org/wiki/File:Safety_last_poster.jpg">Safety Last!</a>,
+      <a href="https://commons.wikimedia.org/wiki/File:Sherlock_jr_poster.jpg">Sherlock Jr.</a> and
+      <a href="https://commons.wikimedia.org/wiki/File:Lone_Ranger_and_Silver_1955.JPG">The Lone Ranger</a>, via Wikimedia Commons.
     </p>
   </div>
 </footer>

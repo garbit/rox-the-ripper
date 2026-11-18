@@ -278,3 +278,4 @@ p.flow__mono { font-weight: 600; margin-bottom: 12px; }
 .tree li { overflow-wrap: break-word; }
 .tree__dir { color: var(--text-2); }
 .tree__file { color: var(--text); font-weight: 600; }
+.credits { font-size: 0.78rem; line-height: 1.6; }
