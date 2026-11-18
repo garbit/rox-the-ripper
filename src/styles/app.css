@@ -311,7 +311,10 @@
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-rows: minmax(0, 1fr) auto;
-  align-items: start;
+  /* Disc, text and poster share a centre line in the space above the steps,
+     so a state with little to say doesn't leave the panel's lower half empty
+     and the disc stays put from state to state. */
+  align-items: center;
   /* Between the text and the poster the space belongs to the poster, so a
      panel without one doesn't keep an empty gap at its edge. */
   --stage-gap: 30px;
@@ -1436,9 +1439,9 @@
   margin-left: var(--stage-gap);
 }
 
-/* Nothing is being ripped: the steps keep their room but aren't shown. */
+/* Nothing is being ripped: the steps stay, quieter, as what's to come. */
 .ripsteps--idle {
-  visibility: hidden;
+  opacity: 0.7;
 }
 
 .ripsteps {

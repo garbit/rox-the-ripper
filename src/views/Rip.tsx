@@ -231,7 +231,7 @@ export function Rip() {
         {scene.poster?.choice && (
           <Poster path={scene.poster.choice.poster_path} title={scene.poster.choice.title} size="lg" />
         )}
-        <RipSteps job={current} />
+        <RipSteps job={current} done={activity.kind === "disc_finished"} />
       </section>
 
       {(status.drives?.length ?? 0) > 1 && <Drives />}
@@ -355,11 +355,16 @@ function working(job: Job | undefined, progress: Progress | undefined, stop: Rea
 }
 
 /**
- * The steps of a disc, with where it is now. With no disc the row is still
- * laid out, unseen, so the panel doesn't change size when one goes in.
+ * The steps of a disc, with where it is now. With no disc the row still
+ * shows, every step yet to come: it says what will happen to the next disc,
+ * and the panel keeps its shape when one goes in. A finished disc still in
+ * the drive has every step ticked.
  */
-function RipSteps({ job }: { job: Job | undefined }) {
-  const at = !job
+function RipSteps({ job, done }: { job: Job | undefined; done: boolean }) {
+  const steps = ["Read", "Identify", "Copy", "Check", "File"];
+  const at = done
+    ? steps.length
+    : !job
     ? -1
     : job.state === "scanning"
       ? 0
@@ -368,12 +373,10 @@ function RipSteps({ job }: { job: Job | undefined }) {
         : job.state === "ripping"
           ? 2
           : 3;
-  const steps = ["Read", "Identify", "Copy", "Check", "File"];
   return (
     <ol
-      className={`ripsteps${job ? "" : " ripsteps--idle"}`}
-      aria-label={job ? "Progress through this disc" : undefined}
-      aria-hidden={job ? undefined : true}
+      className={`ripsteps${job || done ? "" : " ripsteps--idle"}`}
+      aria-label={job || done ? "Progress through this disc" : "What happens to each disc"}
     >
       {steps.map((label, index) => {
         const state = index < at ? "done" : index === at ? "now" : "next";
