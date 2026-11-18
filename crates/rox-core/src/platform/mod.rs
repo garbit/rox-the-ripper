@@ -155,6 +155,25 @@ async fn eject_impl(_device: Option<&str>) -> Result<(), EjectError> {
     Err(EjectError::Unsupported)
 }
 
+/// A mark that stays the same for as long as one disc sits in the drive
+/// `device` (as reported by MakeMKV), read without waking the drive. `None`
+/// when no disc is there, or where this cannot be told that cheaply.
+///
+/// On macOS the disc's device node appears when a disc goes in and goes when
+/// it comes out, so the time it appeared marks that insertion.
+#[cfg(target_os = "macos")]
+pub fn disc_mark(device: &str) -> Option<String> {
+    let appeared = std::fs::metadata(device).ok()?.modified().ok()?;
+    let since = appeared.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{device}@{}", since.as_nanos()))
+}
+
+/// Elsewhere the node stays whether or not a disc is in the drive.
+#[cfg(not(target_os = "macos"))]
+pub fn disc_mark(_device: &str) -> Option<String> {
+    None
+}
+
 /// Where the disc in the drive `device` (as reported by MakeMKV) is mounted,
 /// so its files can be read. `None` when it is not mounted, as when Linux
 /// has not been set up to mount discs by itself.

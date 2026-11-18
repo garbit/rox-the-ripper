@@ -71,6 +71,13 @@ pub trait Host: Send + Sync + 'static {
     fn rip_running_into(&self, dir: &Path) -> impl Future<Output = bool> + Send {
         platform::makemkv_writing_into(dir)
     }
+
+    /// A mark that stays the same while one disc sits in the drive `device`,
+    /// read without waking the drive; `None` when there is no disc or no
+    /// cheap way to tell.
+    fn disc_mark(&self, device: &str) -> Option<String> {
+        platform::disc_mark(device)
+    }
 }
 
 /// The real thing: TMDB over the network and this computer's drive.
@@ -222,6 +229,18 @@ struct Shared {
     /// latest one finished may still show that disc in its drive (the tray
     /// opened while MakeMKV was looking), so it is not acted on.
     finished_discs: u64,
+    /// The only drive, while a disc that has been dealt with sits in it.
+    /// Until that disc goes, MakeMKV is not asked about the drive: each
+    /// listing reads the disc and would keep it spinning.
+    resting: Option<Resting>,
+}
+
+/// A finished disc left in the drive, as MakeMKV last confirmed it.
+struct Resting {
+    drive: u32,
+    device: String,
+    /// The host's mark for the disc; a different one is a different disc.
+    mark: String,
 }
 
 /// One drive as last seen.
@@ -382,6 +401,7 @@ impl Engine {
                     seen: BTreeSet::new(),
                     drive_count: 0,
                     finished_discs: 0,
+                    resting: None,
                 }),
                 save_lock: Mutex::new(()),
                 events,
@@ -1317,6 +1337,10 @@ impl Engine {
                 self.idle(options.poll_interval).await;
                 continue;
             }
+            if only_drive && self.finished_disc_is_resting(&**host) {
+                self.idle(options.poll_interval).await;
+                continue;
+            }
 
             let finished_before = self.lock().finished_discs;
             let drives = tokio::select! {
@@ -1364,6 +1388,21 @@ impl Engine {
         while discs.join_next().await.is_some() {}
     }
 
+    /// True while the disc MakeMKV last saw finished in the only drive is
+    /// still there, going by the host's mark and so without waking the drive.
+    /// Asking for it to be ripped again, or the disc going, ends the rest.
+    fn finished_disc_is_resting<H: Host>(&self, host: &H) -> bool {
+        let mut shared = self.lock();
+        let still = shared.resting.as_ref().is_some_and(|resting| {
+            shared.handled.contains_key(&resting.drive)
+                && host.disc_mark(&resting.device).as_deref() == Some(resting.mark.as_str())
+        });
+        if !still {
+            shared.resting = None;
+        }
+        still
+    }
+
     async fn on_drives<H: Host>(
         &self,
         host: &Arc<H>,
@@ -1375,6 +1414,7 @@ impl Engine {
         {
             let mut shared = self.lock();
             shared.drive_count = drives.len();
+            shared.resting = None;
             // Forget drives that have gone, unless one is still reading.
             let listed: BTreeSet<u32> = drives.iter().map(|d| d.index).collect();
             let busy: BTreeSet<u32> = shared.busy.keys().copied().collect();
@@ -1430,6 +1470,18 @@ impl Engine {
                                 .await;
                         });
                         continue;
+                    }
+                    // The finished disc is still here. With one drive there is
+                    // nothing else to watch, so leave it in peace until it goes.
+                    if drives.len() == 1
+                        && let Some(device) = &drive.device
+                        && let Some(mark) = host.disc_mark(device)
+                    {
+                        self.lock().resting = Some(Resting {
+                            drive: drive.index,
+                            device: device.clone(),
+                            mark,
+                        });
                     }
                     // Keep pointing at the job that was just finished, if any.
                     let current = self
@@ -2940,7 +2992,7 @@ for arg in "$@"; do
 done
 if [ "$mode" = "info" ]; then
   case "$last" in
-    disc:9999) cat "$dir/drives.txt" ;;
+    disc:9999) echo x >> "$dir/listings"; cat "$dir/drives.txt" ;;
     *) cat "$dir/scan.txt" ;;
   esac
 else
@@ -3013,6 +3065,11 @@ fi
 
             async fn rip_running_into(&self, _dir: &Path) -> bool {
                 self.leftover.load(Ordering::SeqCst)
+            }
+
+            /// Whatever the test wrote in `disc-mark`; none without it.
+            fn disc_mark(&self, _device: &str) -> Option<String> {
+                fs::read_to_string(self.tools.join("disc-mark")).ok()
             }
         }
 
@@ -3463,6 +3520,65 @@ fi
             tokio::time::timeout(Duration::from_secs(20), wait)
                 .await
                 .expect("a disc put back in is ripped");
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_finished_disc_left_in_the_drive_is_not_kept_spinning() {
+            let listings = |tools: &Path| {
+                fs::read_to_string(tools.join("listings"))
+                    .map(|text| text.lines().count())
+                    .unwrap_or(0)
+            };
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| fs::write(tools.join("disc-mark"), "first").unwrap(),
+            );
+            bench.stuck_tray.store(true, Ordering::SeqCst);
+            let tools = bench._dir.path().join("tools");
+            bench.job_in(JobState::Done).await;
+
+            // Once MakeMKV has seen the finished disc still there, it is not
+            // asked again while the same disc stays put.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let settled = listings(&tools);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(listings(&tools), settled, "MakeMKV left alone");
+            assert_eq!(bench.engine.snapshot().jobs.len(), 1, "ripped once");
+
+            // Asking for it again wakes MakeMKV and rips it.
+            bench.engine.rip_again(None);
+            let wait = async {
+                while bench.engine.snapshot().jobs.len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), wait)
+                .await
+                .expect("ripped again on request");
+            bench.job_in(JobState::Done).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let settled = listings(&tools);
+
+            // A different disc in its place is noticed and ripped.
+            fs::write(tools.join("disc-mark"), "second").unwrap();
+            fs::write(
+                tools.join("drives.txt"),
+                DRIVES_INSERTED.replace("\"DVD_VIDEO\"", "\"ANOTHER_DISC\""),
+            )
+            .unwrap();
+            let wait = async {
+                while bench.engine.snapshot().jobs.len() < 3 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), wait)
+                .await
+                .expect("a different disc is ripped");
+            assert!(listings(&tools) > settled, "MakeMKV asked again");
             bench.engine.shutdown();
         }
 
