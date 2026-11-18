@@ -57,13 +57,20 @@ export function Poster({
   const [failed, setFailed] = useState(false);
   const url = posterUrl(path, size === "sm" ? 154 : 342);
   useEffect(() => setFailed(false), [url]);
-  return (
-    <div className={`poster poster--${size}`}>
-      {url && !failed ? (
+  if (url && !failed) {
+    return (
+      <div className={`poster poster--${size}`}>
         <img src={url} alt={`Poster for ${title}`} onError={() => setFailed(true)} draggable={false} />
-      ) : (
-        <Icon name="film" size={size === "sm" ? 16 : 26} />
-      )}
+      </div>
+    );
+  }
+  // No artwork: a title card, so the tile reads as a film without a poster
+  // and not as an image that failed to load. The small size has room only
+  // for the icon.
+  return (
+    <div className={`poster poster--${size} poster--none`}>
+      <Icon name="film" size={size === "sm" ? 16 : 26} />
+      {size !== "sm" && <span className="poster__name">{title}</span>}
     </div>
   );
 }

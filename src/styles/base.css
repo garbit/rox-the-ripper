@@ -512,6 +512,32 @@ button {
   object-fit: cover;
 }
 
+/* No artwork: a title card in place of the poster. */
+.poster--none {
+  align-content: center;
+  gap: 8px;
+  padding: 10px;
+  background: linear-gradient(160deg, var(--well), var(--line));
+}
+
+.poster__name {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  max-width: 100%;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.poster--sm.poster--none {
+  padding: 0;
+}
+
 .poster--sm {
   width: 32px;
   border-radius: 4px;

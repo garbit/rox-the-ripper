@@ -258,6 +258,9 @@ const DRIVE = { index: 0, name: "ASUS SDRW-08U9M-U", state: "empty_open" as cons
 export function mockBackend(): Backend {
   const scene = new URLSearchParams(window.location.search).get("scene") ?? (demo ? "demo" : "waiting");
   let legalAccepted = scene !== "legal";
+  // The website's demo scene has no unidentified DVD_VIDEO folder, in the
+  // library or in an organise scan: it shows a library that Rox filed itself.
+  const tidyLibrary = scene === "demo";
   const listeners = new Set<(event: AppEvent) => void>();
   const emit = (event: AppEvent) => listeners.forEach((listener) => listener(event));
   const later = <T>(value: T, ms = 120) =>
@@ -658,7 +661,9 @@ export function mockBackend(): Backend {
         row("Cosmos Laundromat.mkv", "conflict", FILMS.cosmos, "a file is already at the destination"),
         ranger(1),
         ranger(2),
-        row("DVD_VIDEO/title_t00.mkv", "unmatched", null, "the name says nothing about the content"),
+        ...(tidyLibrary
+          ? []
+          : [row("DVD_VIDEO/title_t00.mkv", "unmatched", null, "the name says nothing about the content")]),
         row("holiday-2009.mkv", "unmatched", null, "34 minutes long: too short to be a film, so it may be an episode or an extra"),
         row("GOLD_RUSH/title_t01.mkv", "skipped", null, "bonus material; left in place"),
         row("GOLD_RUSH/title_t02.mkv", "skipped", null, "bonus material; left in place"),
@@ -906,15 +911,16 @@ export function mockBackend(): Backend {
           extras: i === 1 ? 2 : 0,
         };
       });
-      // The website demo leaves out the unidentified folder: a blank tile looks broken there.
-      if (import.meta.env.MODE !== "demo") entries.push({
-        folder: `${settings.movies_dir}/DVD_VIDEO`,
-        title: "DVD_VIDEO",
-        year: null as unknown as number,
-        tmdb_id: null as unknown as number,
-        files: [file(`${settings.movies_dir}/DVD_VIDEO/title_t00.mkv`, 104, 1)],
-        extras: 0,
-      });
+      if (!tidyLibrary) {
+        entries.push({
+          folder: `${settings.movies_dir}/DVD_VIDEO`,
+          title: "DVD_VIDEO",
+          year: null as unknown as number,
+          tmdb_id: null as unknown as number,
+          files: [file(`${settings.movies_dir}/DVD_VIDEO/title_t00.mkv`, 104, 1)],
+          extras: 0,
+        });
+      }
       const rangerFolder = `${settings.shows_dir}/The Lone Ranger (1949) [tmdbid-31179]`;
       const oldRanger = `${settings.shows_dir}/The Lone Ranger Series 4`;
       const ep = (n: number) => ({
