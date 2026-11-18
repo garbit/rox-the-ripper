@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useApp } from "../lib/store";
 import { Icon } from "./Icon";
 
@@ -33,5 +34,24 @@ export function DemoBar() {
         Download free
       </a>
     </div>
+  );
+}
+
+/** The download card in the demo's bottom-right corner. It is not part of the app. */
+export function DemoDownload() {
+  const [open, setOpen] = useState(true);
+  if (!open) return null;
+  return (
+    <aside className="demo-download" aria-label="Download RoxTheRipper">
+      <button type="button" className="demo-download__close" aria-label="Hide" onClick={() => setOpen(false)}>
+        <Icon name="x" size={14} />
+      </button>
+      <p className="demo-download__title">Rip your own discs</p>
+      <p className="demo-download__text">Free for macOS, Windows and Linux.</p>
+      <a className="btn btn--primary demo-download__btn" href={RELEASES}>
+        <Icon name="download" size={15} />
+        Download RoxTheRipper
+      </a>
+    </aside>
   );
 }

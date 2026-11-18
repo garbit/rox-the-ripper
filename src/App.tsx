@@ -1,4 +1,4 @@
-import { DemoBar } from "./components/DemoBar";
+import { DemoBar, DemoDownload } from "./components/DemoBar";
 import { LegalGate } from "./components/LegalGate";
 import { Sidebar } from "./components/Sidebar";
 import { demo } from "./lib/backend";
@@ -48,6 +48,7 @@ export default function App() {
           <div className="demo">
             <DemoBar />
             {shell}
+            <DemoDownload />
           </div>
         ) : (
           shell
