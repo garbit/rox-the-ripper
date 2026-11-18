@@ -123,6 +123,7 @@
       <a href="#features">Features</a>
       <a href="#setup">Setup</a>
       <a href="#faq">FAQ</a>
+      <a class="top__demo" href="demo/">Try the demo</a>
       <a class="btn btn--small" href="https://github.com/garbit/rox-the-ripper/releases/latest">Download</a>
     </nav>
   </div>
@@ -142,20 +143,21 @@
       </p>
       <div class="cta">
         <a class="btn btn--primary" href="https://github.com/garbit/rox-the-ripper/releases/latest">Download free</a>
-        <a class="btn" href="demo/">Try the demo</a>
-        <a class="btn" href="https://github.com/garbit/rox-the-ripper">View source on GitHub</a>
+        <a class="btn btn--demo" href="demo/"><span class="play" aria-hidden="true"></span>Try it in your browser</a>
       </div>
-      <p class="note">For macOS, Windows and Linux. Version 0.1: <a href="#tested">see what's been tested so far</a>.</p>
+      <p class="note">For macOS, Windows and Linux. Version 0.1: <a href="#tested">see what's been tested so far</a>.
+        <a href="https://github.com/garbit/rox-the-ripper">Source on GitHub</a>.</p>
     </div>
     <div class="wrap">
-      <figure class="window window--hero">
+      <a class="window window--hero window--link" href="demo/" aria-label="Open the live demo">
         <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
         <video class="window__video" width="1200" height="750" autoplay muted loop playsinline preload="metadata"
                aria-label="A 27-second recording, sped up: a disc goes in, RoxTheRipper reads it, identifies it as The General (1926), copies it and files it, and the film then appears in the Library with its poster">
           <source src="img/demo-dark.mp4" type="video/mp4" media="(prefers-color-scheme: dark)">
           <source src="img/demo-light.mp4" type="video/mp4">
         </video>
-      </figure>
+        <span class="window__cta" aria-hidden="true"><span class="play"></span>Try the live demo</span>
+      </a>
       <p class="note">A recording of the <a href="demo/">demo</a>, sped up. A real DVD takes about half an hour.</p>
     </div>
   </section>
@@ -172,6 +174,24 @@
         <li><span class="steps__n">4</span><h3>Check</h3><p>The file's running time is checked against the disc, so a partial rip is never filed.</p></li>
         <li><span class="steps__n">5</span><h3>Organise</h3><p>It is renamed from TMDB's details, moved into the right folder in your library, and the tray opens for the next disc.</p></li>
       </ol>
+
+      <div id="demo" class="try">
+        <div class="try__text">
+          <h3>Try it before you install</h3>
+          <p>The demo is the real RoxTheRipper window running in your browser, with example films. Nothing is installed,
+          no drive is used and no file is touched.</p>
+          <ul class="ticks">
+            <li>Click <strong>Put in a disc</strong> and watch one go from Read to File in about half a minute</li>
+            <li>Open <strong>Needs review</strong> and pick the right film for a disc it wasn't sure about</li>
+            <li>Browse the <strong>Library</strong>, then tidy a folder of old rips with <strong>Organise a folder</strong></li>
+            <li>Look round <strong>Settings</strong>, including the choice of Plex or Jellyfin</li>
+          </ul>
+        </div>
+        <div class="try__action">
+          <a class="btn btn--primary btn--lg" href="demo/"><span class="play" aria-hidden="true"></span>Open the demo</a>
+          <p class="small">Works best on a computer. On a phone, watch the recording at the top of the page.</p>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -690,10 +710,10 @@ rox-cli file ep.mkv --series 31179 --season 2 --episode 3</code></pre>
     <div class="wrap end__inner">
       <span class="logo__mark logo__mark--lg" aria-hidden="true"></span>
       <h2>Clear the shelf.</h2>
-      <p>Download RoxTheRipper, set it up once, and start feeding it discs.</p>
+      <p>Download RoxTheRipper, set it up once, and start feeding it discs. Or try it first, in your browser.</p>
       <div class="cta cta--center">
         <a class="btn btn--primary" href="https://github.com/garbit/rox-the-ripper/releases/latest">Download free</a>
-        <a class="btn" href="https://github.com/garbit/rox-the-ripper">View source on GitHub</a>
+        <a class="btn btn--demo" href="demo/"><span class="play" aria-hidden="true"></span>Try the demo</a>
       </div>
     </div>
   </section>
