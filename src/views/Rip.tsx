@@ -5,6 +5,7 @@ import type { IconName } from "../components/Icon";
 import { Icon } from "../components/Icon";
 import { JobRow, jobStatus } from "../components/JobRow";
 import { Banner, Chip, ConfirmButton, Page, Poster, ProgressBar, useAction } from "../components/ui";
+import { demo } from "../lib/backend";
 import { blockerCopy } from "../lib/copy";
 import { clockTime, dayLabel, jobName, percent, plural, sizeOf, speed, timeLeftShort, timeOfDay } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
@@ -90,7 +91,15 @@ export function Rip() {
               disc: "inviting",
               eyebrow: "Ready",
               headline: "Put a disc in",
-              detail: "Push the tray shut and RoxTheRipper takes it from there. The tray opens again when the disc is done.",
+              detail: demo
+                ? "This is the demo, so there's no real drive. Insert an example disc and watch it go from Read to File."
+                : "Push the tray shut and RoxTheRipper takes it from there. The tray opens again when the disc is done.",
+              actions: demo ? (
+                <button type="button" className="btn btn--primary" disabled={action.busy} onClick={run(() => backend.ripAgain())}>
+                  <Icon name="disc" size={14} />
+                  Insert a disc
+                </button>
+              ) : undefined,
             }
           : {
               disc: "inviting",
