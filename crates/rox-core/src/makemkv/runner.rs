@@ -27,6 +27,9 @@ pub const DEFAULT_MIN_LENGTH_SECS: u32 = 120;
 const DRIVE_LIST_STALL: Duration = Duration::from_secs(60);
 const SCAN_STALL: Duration = Duration::from_secs(300);
 const RIP_STALL: Duration = Duration::from_secs(600);
+/// How long MakeMKV may say nothing while it works out a disc's keys. That
+/// step is silent and has taken eight minutes on a healthy drive.
+const DECRYPT_STALL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -468,10 +471,23 @@ impl MakeMkv {
     ///
     /// The process is killed if `cancel` fires or if it prints nothing for
     /// `stall` (a damaged disc can leave MakeMKV retrying indefinitely).
+    /// While it works out a disc's keys it is given [`DECRYPT_STALL`].
     async fn run(
         &self,
         args: Vec<OsString>,
         stall: Duration,
+        cancel: &CancellationToken,
+        on_line: impl FnMut(RobotLine, &str),
+    ) -> Result<(), Error> {
+        self.run_with(args, stall, DECRYPT_STALL.max(stall), cancel, on_line)
+            .await
+    }
+
+    async fn run_with(
+        &self,
+        args: Vec<OsString>,
+        stall: Duration,
+        decrypt_stall: Duration,
         cancel: &CancellationToken,
         mut on_line: impl FnMut(RobotLine, &str),
     ) -> Result<(), Error> {
@@ -515,18 +531,22 @@ impl MakeMkv {
                 read = tokio::time::timeout_at(deadline, reader.read_until(b'\n', &mut buf)) => match read {
                     Err(_) => {
                         let _ = child.kill().await;
-                        return Err(Error::Stalled(stall, doing.describe()));
+                        return Err(Error::Stalled(doing.allowance(stall, decrypt_stall), doing.describe()));
                     }
                     Ok(Err(e)) => return Err(Error::Io(e)),
                     Ok(Ok(0)) => break,
                     Ok(Ok(_)) => {
-                        if buf != last {
-                            deadline = tokio::time::Instant::now() + stall;
+                        let fresh = buf != last;
+                        if fresh {
                             last.clone_from(&buf);
                         }
                         let raw = String::from_utf8_lossy(&buf);
                         let line = parse_line(&raw);
                         doing.note(&line);
+                        if fresh {
+                            deadline = tokio::time::Instant::now()
+                                + doing.allowance(stall, decrypt_stall);
+                        }
                         on_line(line, &raw);
                     }
                 },
@@ -543,6 +563,7 @@ impl MakeMkv {
 struct Doing {
     task: Option<String>,
     step: Option<String>,
+    step_code: Option<u32>,
     progress: Option<(u32, u32)>,
     said: Option<String>,
 }
@@ -551,10 +572,22 @@ impl Doing {
     fn note(&mut self, line: &RobotLine) {
         match line {
             RobotLine::TotalTask { name, .. } => self.task = Some(name.clone()),
-            RobotLine::CurrentTask { name, .. } => self.step = Some(name.clone()),
+            RobotLine::CurrentTask { code, name, .. } => {
+                self.step = Some(name.clone());
+                self.step_code = Some(*code);
+            }
             RobotLine::Progress { current, max, .. } => self.progress = Some((*current, *max)),
             RobotLine::Message { text, .. } => self.said = Some(text.clone()),
             _ => {}
+        }
+    }
+
+    /// How long MakeMKV may now go without saying anything new.
+    fn allowance(&self, usual: Duration, decrypting: Duration) -> Duration {
+        if self.step_code == Some(codes::DECRYPTING_DATA) {
+            decrypting
+        } else {
+            usual
         }
     }
 
@@ -847,6 +880,37 @@ mod tests {
             )
             .await;
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn makemkv_is_given_longer_to_work_out_a_discs_keys() {
+        let dir = tempfile::TempDir::new().unwrap();
+        // Silent for longer than the usual allowance, as on a real disc.
+        let quiet = r#"echo 'PRGC:3104,0,"Decrypting data"'; sleep 1; echo 'TCOUNT:1'"#;
+        let makemkv = fake_makemkvcon(dir.path(), quiet);
+        let usual = Duration::from_millis(400);
+        let run = |decrypting| {
+            let makemkv = makemkv.clone();
+            async move {
+                makemkv
+                    .run_with(
+                        Vec::new(),
+                        usual,
+                        decrypting,
+                        &CancellationToken::new(),
+                        |_, _| {},
+                    )
+                    .await
+            }
+        };
+        assert!(run(Duration::from_secs(20)).await.is_ok());
+        // It is not waited for without end, though.
+        let Err(Error::Stalled(after, Some(doing))) = run(Duration::from_millis(500)).await else {
+            panic!("expected a stall");
+        };
+        assert_eq!(after, Duration::from_millis(500));
+        assert!(doing.contains("Decrypting data"), "{doing}");
     }
 
     #[test]

@@ -38,3 +38,9 @@ pub const KEY_EXPIRED: u32 = 5073;
 /// Overall-task (`PRGT`) code for the phase of a rip that writes the MKV
 /// files. The phases before it only find and open the disc.
 pub const SAVING_TO_MKV: u32 = 5024;
+
+/// Current-task (`PRGC`) code for "Decrypting data", the step of opening a
+/// DVD in which MakeMKV works out the disc's keys. It prints nothing while
+/// it does, and on some discs that takes minutes: Dodgeball was silent for
+/// 470 seconds here (2026-11-18) and then scanned perfectly well.
+pub const DECRYPTING_DATA: u32 = 3104;

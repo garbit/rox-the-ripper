@@ -298,7 +298,7 @@ function bytesRead(job: Job, progress: Progress | undefined): { done: number; to
 /** What MakeMKV is doing before the copy proper, in plain words. */
 function preparing(progress: Progress | undefined): string {
   const task = progress?.task.toLowerCase() ?? "";
-  if (task.includes("decrypt")) return "Reading the disc";
+  if (task.includes("decrypt")) return "Unlocking the disc (some discs take ten minutes)";
   if (task.includes("title")) return "Reading the list of titles";
   if (task.includes("segment")) return "Working out how the film is stitched together";
   if (task.includes("cd-rom") || task.includes("device")) return "Finding the drive";
