@@ -142,6 +142,7 @@
       </p>
       <div class="cta">
         <a class="btn btn--primary" href="https://github.com/garbit/rox-the-ripper/releases/latest">Download free</a>
+        <a class="btn" href="demo/">Try the demo</a>
         <a class="btn" href="https://github.com/garbit/rox-the-ripper">View source on GitHub</a>
       </div>
       <p class="note">For macOS, Windows and Linux. Version 0.1: <a href="#tested">see what's been tested so far</a>.</p>
@@ -149,12 +150,13 @@
     <div class="wrap">
       <figure class="window window--hero">
         <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
-        <picture>
-          <source srcset="img/rip-dark.webp" media="(prefers-color-scheme: dark)">
-          <img src="img/rip-light.webp" width="1600" height="1031" fetchpriority="high"
-               alt="The Rip screen copying The General (1926) with its poster: 42% copied, 4.3 MB/s, 15 minutes left, with steps Read, Identify, Copy, Check and File">
-        </picture>
+        <video class="window__video" width="1200" height="750" autoplay muted loop playsinline preload="metadata"
+               aria-label="A 27-second recording, sped up: a disc goes in, RoxTheRipper reads it, identifies it as The General (1926), copies it and files it, and the film then appears in the Library with its poster">
+          <source src="img/demo-dark.mp4" type="video/mp4" media="(prefers-color-scheme: dark)">
+          <source src="img/demo-light.mp4" type="video/mp4">
+        </video>
       </figure>
+      <p class="note">A recording of the <a href="demo/">demo</a>, sped up. A real DVD takes about half an hour.</p>
     </div>
   </section>
 
@@ -710,7 +712,7 @@ rox-cli file ep.mkv --series 31179 --season 2 --episode 3</code></pre>
       <a href="https://github.com/garbit/rox-the-ripper/blob/main/LICENSE">MIT licence</a>
     </p>
     <p class="credits">
-      Screenshots use example data. Posters:
+      The screenshots, the recording and the demo use example data. Posters:
       <a href="https://commons.wikimedia.org/wiki/File:Big_buck_bunny_poster_big.jpg">Big Buck Bunny</a> and
       <a href="https://commons.wikimedia.org/wiki/File:Sintel_poster.jpg">Sintel</a> © Blender Foundation,
       <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>;
@@ -732,6 +734,17 @@ rox-cli file ep.mkv --series 31179 --season 2 --episode 3</code></pre>
   <form method="dialog"><button class="zoom__close" aria-label="Close">×</button></form>
   <img alt="">
 </dialog>
+<script>
+  // The recording plays by itself unless the visitor has asked for less motion.
+  (function () {
+    var video = document.querySelector(".window__video");
+    if (video && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      video.removeAttribute("autoplay");
+      video.pause();
+      video.controls = true;
+    }
+  })();
+</script>
 <script>
   // Click a screenshot to see it full size.
   (function () {

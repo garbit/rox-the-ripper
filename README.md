@@ -22,6 +22,15 @@ Then the tray opens again for the next disc. Discs it cannot identify with
 confidence are still ripped and wait in a review queue, so a stack of discs
 never stalls on one awkward label.
 
+![A disc goes in; RoxTheRipper reads it, identifies it as The General (1926), copies it and files it, and the film appears in the Library](docs/img/demo.gif)
+
+That recording is sped up: a real DVD takes about half an hour. You can click
+around the same thing in the
+[demo in your browser](https://garbit.github.io/rox-the-ripper/demo/), which
+is scripted and touches no drive or files. The example films are Blender's
+open films and public-domain silents;
+[their posters are credited here](src/lib/mock-posters/CREDITS.md).
+
 > **Status: early development, macOS first.** The desktop app and the
 > command-line tool are in daily use on a Mac with a USB DVD drive, ripping
 > and filing films. TV discs are filed as episodes when the series, season and
@@ -351,6 +360,7 @@ pnpm install
 pnpm tauri dev       # run the app, reloading as you edit
 pnpm tauri build     # build the app and installers for this system
 pnpm dev             # just the window, in a browser, against scripted data
+pnpm demo            # rebuild the website's demo into docs/demo
 cargo run -p rox-cli -- <command>   # rox-cli from source
 ```
 
@@ -368,6 +378,12 @@ pnpm build           # type-checks and builds the window
 `nomakemkv`, `finished`, `paused`, `nodrive`, `closed`, `loading`, `expired`,
 `trouble`, `legal`, `empty`) to see a screen in that state, and add
 `&theme=light` to see it in light mode.
+
+The website's demo is the same scripted window, built as a page by `pnpm demo`.
+Its built files in `docs/demo` are committed, because the site is served from
+`docs/`, so run `pnpm demo` again after changing the window or the script in
+`src/lib/mock.ts`. The films in that script are free to show (see
+`src/lib/mock-posters/CREDITS.md`); keep it that way, since the demo is public.
 
 ### Testing alongside your own copy
 
