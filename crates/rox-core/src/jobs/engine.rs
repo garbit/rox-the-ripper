@@ -51,7 +51,9 @@ const PROGRESS_GAP: Duration = Duration::from_millis(200);
 const SPEED_WINDOW: Duration = Duration::from_secs(60);
 /// Copying watched for less than this gives no speed yet.
 const SPEED_MIN_SPAN: Duration = Duration::from_secs(10);
-const EJECT_ATTEMPTS: u32 = 3;
+/// A drive whose read has just been cut short (a stalled scan, a cancelled
+/// rip) can refuse to open for a good few seconds, so keep asking.
+const EJECT_ATTEMPTS: u32 = 15;
 
 /// The parts of the outside world the engine needs, so tests can stand in for
 /// TMDB and the drive tray.

@@ -56,8 +56,9 @@ pub enum Error {
         failed: u32,
         detail: Option<String>,
     },
-    #[error("makemkvcon made no progress for {} seconds and was stopped", .0.as_secs())]
-    Stalled(Duration),
+    /// The second part is what MakeMKV was doing and last said, if anything.
+    #[error("makemkvcon made no progress for {} seconds and was stopped{}", .0.as_secs(), .1.as_ref().map(|d| format!(" ({d})")).unwrap_or_default())]
+    Stalled(Duration, Option<String>),
     #[error("cancelled")]
     Cancelled,
     #[error("{0}")]
@@ -436,7 +437,7 @@ impl MakeMkv {
             .output();
         let output = timeout(REGISTER_TIMEOUT, run)
             .await
-            .map_err(|_| Error::Stalled(REGISTER_TIMEOUT))?
+            .map_err(|_| Error::Stalled(REGISTER_TIMEOUT, None))?
             .map_err(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound {
                     Error::NotFound(self.exe.clone())
@@ -501,6 +502,8 @@ impl MakeMkv {
         // keep printing the same progress for ever.
         let mut last = Vec::new();
         let mut deadline = tokio::time::Instant::now() + stall;
+        // What MakeMKV was at, kept to explain a stall.
+        let mut doing = Doing::default();
 
         loop {
             buf.clear();
@@ -512,7 +515,7 @@ impl MakeMkv {
                 read = tokio::time::timeout_at(deadline, reader.read_until(b'\n', &mut buf)) => match read {
                     Err(_) => {
                         let _ = child.kill().await;
-                        return Err(Error::Stalled(stall));
+                        return Err(Error::Stalled(stall, doing.describe()));
                     }
                     Ok(Err(e)) => return Err(Error::Io(e)),
                     Ok(Ok(0)) => break,
@@ -522,7 +525,9 @@ impl MakeMkv {
                             last.clone_from(&buf);
                         }
                         let raw = String::from_utf8_lossy(&buf);
-                        on_line(parse_line(&raw), &raw);
+                        let line = parse_line(&raw);
+                        doing.note(&line);
+                        on_line(line, &raw);
                     }
                 },
             }
@@ -530,6 +535,53 @@ impl MakeMkv {
         // The exit status is not trusted: MakeMKV's result is in its messages.
         let _ = child.wait().await;
         Ok(())
+    }
+}
+
+/// The latest of what `makemkvcon` has reported about its work.
+#[derive(Default)]
+struct Doing {
+    task: Option<String>,
+    step: Option<String>,
+    progress: Option<(u32, u32)>,
+    said: Option<String>,
+}
+
+impl Doing {
+    fn note(&mut self, line: &RobotLine) {
+        match line {
+            RobotLine::TotalTask { name, .. } => self.task = Some(name.clone()),
+            RobotLine::CurrentTask { name, .. } => self.step = Some(name.clone()),
+            RobotLine::Progress { current, max, .. } => self.progress = Some((*current, *max)),
+            RobotLine::Message { text, .. } => self.said = Some(text.clone()),
+            _ => {}
+        }
+    }
+
+    /// For example: `during "Scanning CD-ROM devices", step "Opening
+    /// DVD disc" at 42%; MakeMKV last said "..."`.
+    fn describe(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(task) = &self.task {
+            parts.push(format!("during \"{task}\""));
+        }
+        if let Some(step) = &self.step {
+            let at = match self.progress {
+                Some((current, max)) if max > 0 => {
+                    format!(" at {}%", u64::from(current) * 100 / u64::from(max))
+                }
+                _ => String::new(),
+            };
+            parts.push(format!("step \"{step}\"{at}"));
+        }
+        let mut text = parts.join(", ");
+        if let Some(said) = &self.said {
+            if !text.is_empty() {
+                text.push_str("; ");
+            }
+            text.push_str(&format!("MakeMKV last said \"{}\"", said.trim()));
+        }
+        (!text.is_empty()).then_some(text)
     }
 }
 
@@ -758,17 +810,24 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let makemkv = fake_makemkvcon(
             dir.path(),
-            r#"while true; do echo 'PRGV:100,200,65536'; sleep 0.02; done"#,
+            r#"echo 'PRGT:5018,0,"Scanning CD-ROM devices"'; echo 'PRGC:3404,0,"Opening DVD disc"'; while true; do echo 'PRGV:16384,200,65536'; sleep 0.02; done"#,
         );
         let result = makemkv
             .run(
                 Vec::new(),
-                Duration::from_millis(300),
+                Duration::from_millis(1500),
                 &CancellationToken::new(),
                 |_, _| {},
             )
             .await;
-        assert!(matches!(result, Err(Error::Stalled(_))), "{result:?}");
+        let Err(error @ Error::Stalled(..)) = result else {
+            panic!("{result:?}");
+        };
+        let text = error.to_string();
+        assert!(
+            text.contains(r#"during "Scanning CD-ROM devices", step "Opening DVD disc" at 25%"#),
+            "{text}"
+        );
     }
 
     #[cfg(unix)]
@@ -782,7 +841,7 @@ mod tests {
         let result = makemkv
             .run(
                 Vec::new(),
-                Duration::from_millis(300),
+                Duration::from_millis(1500),
                 &CancellationToken::new(),
                 |_, _| {},
             )
