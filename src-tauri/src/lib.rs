@@ -468,6 +468,41 @@ async fn open_tray(app: State<'_, App>, drive: Option<u32>) -> CommandResult<()>
     app.engine.open_tray(&app.host, drive).await.map_err(text)
 }
 
+/// Show `path` in the system's file manager.
+///
+/// On a Mac this asks Finder through `open -R` rather than the opener
+/// plugin: the plugin calls AppKit from a background thread, and when AppKit
+/// objected (a film on a network share, 2026-11-19) the whole app was
+/// aborted in the middle of a rip.
+#[tauri::command]
+async fn reveal(path: PathBuf) -> CommandResult<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let shown = path.clone();
+        let status = tauri::async_runtime::spawn_blocking(move || {
+            std::process::Command::new("/usr/bin/open")
+                .arg("-R")
+                .arg(&shown)
+                .status()
+        })
+        .await
+        .map_err(text)?
+        .map_err(text)?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("Finder could not show {}", path.display()))
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tauri::async_runtime::spawn_blocking(move || tauri_plugin_opener::reveal_item_in_dir(path))
+            .await
+            .map_err(text)?
+            .map_err(text)
+    }
+}
+
 /// Rip the disc in drive number `drive` again, or in every drive.
 #[tauri::command]
 fn rip_again(app: State<'_, App>, drive: Option<u32>) {
@@ -1036,6 +1071,7 @@ pub fn run() {
             set_paused,
             cancel_rip,
             open_tray,
+            reveal,
             rip_again,
             check_again,
             resolve_review,

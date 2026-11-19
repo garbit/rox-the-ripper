@@ -206,7 +206,7 @@ async function tauriBackend(): Promise<Backend> {
       const picked = await dialog.open({ title, directory: false, multiple: false });
       return typeof picked === "string" ? picked : null;
     },
-    reveal: (path) => opener.revealItemInDir(path),
+    reveal: (path) => invoke("reveal", { path }),
     async openUrl(url) {
       try {
         await opener.openUrl(url);
