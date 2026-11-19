@@ -278,6 +278,8 @@ export interface Settings {
   open_tray_when_idle: boolean;
   /** Rip bonus features and file them beside the film. */
   extras: boolean;
+  /** Copy each DVD whole first, so MakeMKV unlocks it once rather than twice. */
+  unlock_once?: boolean;
   /** Look discs up on TheDiscDB by a fingerprint of their files. */
   discdb: boolean;
   /** Jellyfin server to ask to look for new files, like http://192.168.1.10:8096. */

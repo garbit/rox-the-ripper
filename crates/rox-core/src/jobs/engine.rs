@@ -23,8 +23,8 @@ use super::model::{
     NoticeKind, Progress, ReviewReason, RippedTitle, Snapshot, Stage, Status, season_note,
 };
 use super::pipeline::{
-    self, FileProbe, FilingPlan, Library, Pipeline, PipelineError, PipelineEvent, SCAN_LOG_FILE,
-    Tray, check_running_time,
+    self, DiscReader, FileProbe, FilingPlan, FromBackup, Library, Pipeline, PipelineError,
+    PipelineEvent, SCAN_LOG_FILE, Tray, check_running_time,
 };
 use super::store;
 use crate::classify::{DiscKind, TitleFacts, classify};
@@ -1842,6 +1842,124 @@ impl Engine {
         id: &str,
         cancel: &CancellationToken,
     ) -> Result<Decision, Stop> {
+        if settings.unlock_once && self.worth_backing_up(drive, settings).await {
+            let out = settings.staging_dir.join(id).join(BACKUP_FOLDER);
+            // Not needed once the titles are ripped from it, however that ends.
+            let _tidy = RemoveOnDrop(out.clone());
+            match self.back_up(makemkv, drive, id, &out, cancel).await {
+                Ok(folder) => {
+                    let reader = FromBackup {
+                        makemkv,
+                        folder,
+                        label: Some(drive.disc_name.trim().to_owned()).filter(|l| !l.is_empty()),
+                    };
+                    return self
+                        .rip_from(host, &reader, settings, drive, id, cancel)
+                        .await;
+                }
+                // The copy went wrong but the disc may rip directly.
+                Err(error @ (makemkv::Error::RipFailed { .. } | makemkv::Error::Io(_))) => {
+                    eprintln!("rox: copying the whole disc failed ({error}); ripping it directly");
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        self.rip_from(host, makemkv, settings, drive, id, cancel)
+            .await
+    }
+
+    /// True when copying the disc whole first is possible and sensible: a
+    /// DVD (a Blu-ray is many times larger), with room for it in staging.
+    /// When the disc's files cannot be looked at, it is tried anyway.
+    async fn worth_backing_up(&self, drive: &Drive, settings: &Settings) -> bool {
+        let Some(dvd) = self.dvd_size(drive).await else {
+            return true;
+        };
+        let Some(bytes) = dvd else {
+            return false;
+        };
+        let staging = settings.staging_dir.clone();
+        let free = tokio::task::spawn_blocking(move || {
+            // The staging folder may not exist yet; its disk is what counts.
+            staging
+                .ancestors()
+                .find(|dir| dir.is_dir())
+                .and_then(crate::fsutil::free_bytes)
+        })
+        .await
+        .ok()
+        .flatten();
+        // Room for the copy and for the films ripped from it, at worst as big.
+        free.is_none_or(|free| free > bytes.saturating_mul(2) + (1 << 30))
+    }
+
+    /// How many bytes the video files of the DVD in `drive` hold, from the
+    /// mounted disc: `None` when that cannot be looked at, and an inner
+    /// `None` when the disc is not a DVD.
+    async fn dvd_size(&self, drive: &Drive) -> Option<Option<u64>> {
+        if !self.inner.options.read_disc_files {
+            return None;
+        }
+        let root = platform::disc_mount_point(drive.device.as_deref()?).await?;
+        tokio::task::spawn_blocking(move || {
+            let video_ts = root.join("VIDEO_TS");
+            video_ts.is_dir().then(|| folder_bytes(&video_ts))
+        })
+        .await
+        .ok()
+    }
+
+    /// Copy the disc in `drive` whole into `out`, showing how far it has got.
+    async fn back_up(
+        &self,
+        makemkv: &MakeMkv,
+        drive: &Drive,
+        id: &str,
+        out: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<PathBuf, makemkv::Error> {
+        let total = self.dvd_size(drive).await.flatten();
+        let meter = Mutex::new(Meter::new(self, id, Stage::Rip, 1));
+        let lock = || meter.lock().unwrap_or_else(PoisonError::into_inner);
+        {
+            let mut meter = lock();
+            meter.plan(&[total]);
+            meter.start_run(0);
+        }
+        let backup = makemkv.backup(drive.index, out, cancel, |event| {
+            let (ProgressEvent::CurrentTask(name) | ProgressEvent::TotalTask { name, .. }) = event
+            else {
+                return;
+            };
+            lock().before_copying(name);
+        });
+        tokio::pin!(backup);
+        // MakeMKV's own progress during a backup is not understood well
+        // enough to trust; how much has landed in the folder is plain.
+        let mut tick = tokio::time::interval(Duration::from_secs(2));
+        loop {
+            tokio::select! {
+                result = &mut backup => return result,
+                _ = tick.tick() => {
+                    let dir = out.to_owned();
+                    let done = tokio::task::spawn_blocking(move || folder_bytes(&dir))
+                        .await
+                        .unwrap_or(0);
+                    lock().backed_up(done);
+                }
+            }
+        }
+    }
+
+    async fn rip_from<H: Host, R: DiscReader>(
+        &self,
+        host: &H,
+        reader: &R,
+        settings: &Settings,
+        drive: &Drive,
+        id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Decision, Stop> {
         let meta = match host.metadata(settings) {
             Ok(meta) => Lookup::Ready(meta),
             Err(error) => Lookup::Unavailable(error),
@@ -1849,7 +1967,7 @@ impl Engine {
         let tray = HostTray(host);
         let discdb = host.discdb(settings);
         let pipeline = Pipeline {
-            reader: makemkv,
+            reader,
             meta: &meta,
             tray: &tray,
             probe: &FileProbe,
@@ -2599,6 +2717,29 @@ impl Engine {
     }
 }
 
+/// Where in a job's staging folder the whole-disc copy goes.
+const BACKUP_FOLDER: &str = "disc";
+
+/// Bytes held by the files in `dir` and below.
+fn folder_bytes(dir: &Path) -> u64 {
+    walkdir::WalkDir::new(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(std::fs::Metadata::is_file)
+        .map(|meta| meta.len())
+        .sum()
+}
+
+/// Deletes a folder when dropped.
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// How often a library's missing network share is asked to connect again.
 const RECONNECT_EVERY: Duration = Duration::from_secs(120);
 
@@ -2924,6 +3065,35 @@ impl<'a> Meter<'a> {
             }
             ProgressEvent::Message(_) => {}
         }
+    }
+
+    /// What MakeMKV says it is doing before a whole-disc copy gets going
+    /// (unlocking the disc, mostly).
+    fn before_copying(&mut self, task: String) {
+        if !self.saving && self.task != task {
+            self.task = task;
+            self.send(None);
+        }
+    }
+
+    /// A whole-disc copy has put `done` bytes in its folder.
+    fn backed_up(&mut self, done: u64) {
+        if done == 0 {
+            return;
+        }
+        if !self.saving {
+            self.saving = true;
+            self.setup = Some(self.run_started.elapsed());
+            self.saving_since = Some(Instant::now());
+        }
+        self.note_copied(done);
+        if self.last_sent.is_some_and(|t| t.elapsed() < PROGRESS_GAP) {
+            return;
+        }
+        let fraction = self
+            .bytes_total()
+            .map(|all| (done as f64 / all as f64).min(1.0) as f32);
+        self.send(fraction);
     }
 
     /// Progress of a copy into the library.
@@ -3418,10 +3588,15 @@ mod tests {
 dir="$(dirname "$0")"
 mode=""
 for arg in "$@"; do
-  case "$arg" in info|mkv) mode="$arg" ;; esac
+  case "$arg" in info|mkv|backup) mode="$arg" ;; esac
+  case "$arg" in disc:9999) ;; disc:*|file:*) echo "$mode ${arg%%:*}" >> "$dir/calls" ;; esac
   last="$arg"
 done
-if [ "$mode" = "info" ]; then
+if [ "$mode" = "backup" ]; then
+  mkdir -p "$last/VIDEO_TS"
+  echo x > "$last/VIDEO_TS/VTS_01_1.VOB"
+  echo 'MSG:5070,0,0,"Backup done","Backup done"'
+elif [ "$mode" = "info" ]; then
   case "$last" in
     disc:9999) echo x >> "$dir/listings"; cat "$dir/drives.txt" ;;
     *) cat "$dir/scan.txt" ;;
@@ -3583,6 +3758,8 @@ fi
                     makemkvcon_path: Some(script),
                     open_tray_when_idle: false,
                     setup_done: true,
+                    // Asked for by a test leaving this file among the tools.
+                    unlock_once: tools.join("unlock-once").exists(),
                     ..Settings::default()
                 }
                 .save(&paths.settings)
@@ -3996,6 +4173,56 @@ fi
             (177, "The Fisher King", 1991, Some(138));
         const FILED_AS: &str =
             "The Fisher King (1991) [tmdbid-177]/The Fisher King (1991) [tmdbid-177].mkv";
+
+        #[tokio::test]
+        async fn unlocking_once_reads_the_disc_once_and_rips_from_the_copy() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| fs::write(tools.join("unlock-once"), "").unwrap(),
+            );
+
+            let job = bench.job_in(JobState::Done).await;
+
+            assert!(bench.movies.join(FILED_AS).is_file());
+            // The drive is read once; everything after is from the copy.
+            let calls = fs::read_to_string(bench.tools().join("calls")).unwrap();
+            let calls: Vec<&str> = calls.lines().collect();
+            assert_eq!(calls, ["backup disc", "info file", "mkv file"]);
+            // The copy is gone once the film is ripped from it.
+            assert!(!job.staging_dir.join(BACKUP_FOLDER).exists());
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_disc_that_will_not_copy_whole_is_ripped_directly() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    fs::write(tools.join("unlock-once"), "").unwrap();
+                    // MakeMKV's backup fails; its scan and rip still work.
+                    let script = fs::read_to_string(tools.join("makemkvcon")).unwrap();
+                    let failing = script.replace(
+                        r#"echo 'MSG:5070,0,0,"Backup done","Backup done"'"#,
+                        r#"echo 'MSG:5080,0,0,"Backup failed.","Backup failed."'"#,
+                    );
+                    fs::write(tools.join("makemkvcon"), failing).unwrap();
+                },
+            );
+
+            bench.job_in(JobState::Done).await;
+
+            assert!(bench.movies.join(FILED_AS).is_file());
+            let calls = fs::read_to_string(bench.tools().join("calls")).unwrap();
+            let calls: Vec<&str> = calls.lines().collect();
+            assert_eq!(calls, ["backup disc", "info disc", "mkv disc"]);
+            bench.engine.shutdown();
+        }
 
         #[tokio::test]
         async fn a_recognised_film_goes_from_drive_to_library_untouched() {

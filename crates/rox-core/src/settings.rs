@@ -56,6 +56,11 @@ pub struct Settings {
     pub compress: bool,
     /// Rip a film's or season's bonus features too, filed in its extras folders.
     pub extras: bool,
+    /// Copy each DVD whole, decrypted, before reading it, and scan and rip
+    /// from that copy. MakeMKV then works out the disc's keys once rather
+    /// than twice, which saves ten minutes on some discs; but the whole disc
+    /// is copied, extras and all, and it needs that much room in staging.
+    pub unlock_once: bool,
     /// Look discs up on TheDiscDB by a fingerprint of their files. Off unless
     /// the user turns it on, as it tells TheDiscDB which disc is in the drive.
     pub discdb: bool,
@@ -100,6 +105,7 @@ impl Default for Settings {
             open_tray_when_idle: true,
             compress: false,
             extras: false,
+            unlock_once: false,
             discdb: false,
             jellyfin_url: None,
             jellyfin_api_key: None,

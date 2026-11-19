@@ -241,6 +241,16 @@ export function Settings() {
         >
           <Switch label="Bonus features" checked={settings.extras} onChange={(extras) => save({ extras })} />
         </Row>
+        <Row
+          label="Unlock each DVD once"
+          help="Some DVDs take ten minutes to unlock, and that normally happens twice: once to read the disc, once to copy it. This copies the whole DVD first, then works from the copy, so it happens once. The whole disc is copied, extras and all, so it needs that much room in the staging folder for a while."
+        >
+          <Switch
+            label="Unlock each DVD once"
+            checked={settings.unlock_once ?? false}
+            onChange={(unlock_once) => save({ unlock_once })}
+          />
+        </Row>
       </Group>
 
       <Group title="The drive">

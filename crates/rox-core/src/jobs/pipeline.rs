@@ -164,6 +164,101 @@ impl DiscReader for MakeMkv {
     }
 }
 
+/// Reads a disc from a decrypted copy of it made by [`MakeMkv::backup`]
+/// rather than from the drive, so MakeMKV does not have to unlock the disc
+/// again for each step. The drive number it is given is ignored.
+pub struct FromBackup<'a> {
+    pub makemkv: &'a MakeMkv,
+    /// The backup's `VIDEO_TS` (or other) folder.
+    pub folder: PathBuf,
+    /// The disc's volume label, as the drive reported it. A backup is just
+    /// files, which carry no label of their own.
+    pub label: Option<String>,
+}
+
+impl FromBackup<'_> {
+    fn source(&self) -> Source {
+        Source::Folder(self.folder.clone())
+    }
+
+    /// Names a scan of the backup can only have taken from its folders.
+    fn is_folder_name(&self, name: &str) -> bool {
+        let named = |path: Option<&Path>| {
+            path.and_then(Path::file_name)
+                .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name.trim()))
+        };
+        named(Some(&self.folder)) || named(self.folder.parent())
+    }
+}
+
+impl DiscReader for FromBackup<'_> {
+    async fn fingerprint(&self, drive: &Drive) -> Option<String> {
+        // The disc is still in the drive and mounted.
+        self.makemkv.fingerprint(drive).await
+    }
+
+    async fn scan(
+        &self,
+        _drive: u32,
+        cancel: &CancellationToken,
+        on_event: &mut (dyn FnMut(ProgressEvent) + Send),
+    ) -> Result<DiscScan, makemkv::Error> {
+        let mut scan = MakeMkv::scan(self.makemkv, &self.source(), cancel, on_event).await?;
+        if scan.name.as_deref().is_some_and(|n| self.is_folder_name(n)) {
+            scan.name = None;
+        }
+        let label_missing = scan
+            .volume_name
+            .as_deref()
+            .is_none_or(|n| n.trim().is_empty() || self.is_folder_name(n));
+        if label_missing {
+            scan.volume_name.clone_from(&self.label);
+        }
+        Ok(scan)
+    }
+
+    async fn rip_title(
+        &self,
+        _drive: u32,
+        title: u32,
+        out_dir: &Path,
+        selection_rule: &str,
+        cancel: &CancellationToken,
+        on_event: &mut (dyn FnMut(ProgressEvent) + Send),
+    ) -> Result<RipSummary, makemkv::Error> {
+        MakeMkv::rip(
+            self.makemkv,
+            &self.source(),
+            TitleSelection::One(title),
+            out_dir,
+            Some(selection_rule),
+            cancel,
+            on_event,
+        )
+        .await
+    }
+
+    async fn rip_all(
+        &self,
+        _drive: u32,
+        out_dir: &Path,
+        selection_rule: &str,
+        cancel: &CancellationToken,
+        on_event: &mut (dyn FnMut(ProgressEvent) + Send),
+    ) -> Result<RipSummary, makemkv::Error> {
+        MakeMkv::rip(
+            self.makemkv,
+            &self.source(),
+            TitleSelection::All,
+            out_dir,
+            Some(selection_rule),
+            cancel,
+            on_event,
+        )
+        .await
+    }
+}
+
 /// Opens the drive tray.
 pub trait Tray: Send + Sync {
     fn eject(&self, device: Option<&str>) -> impl Future<Output = Result<(), EjectError>> + Send;
@@ -1337,6 +1432,35 @@ mod tests {
                 files,
             })
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_scan_of_a_backup_keeps_the_discs_own_label() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        // MakeMKV names a folder of files after the folder.
+        let script = dir.path().join("makemkvcon");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho 'CINFO:2,0,\"VIDEO_TS\"'\necho 'CINFO:32,0,\"disc\"'\necho 'TCOUNT:0'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let makemkv = MakeMkv::new(&script);
+        let reader = FromBackup {
+            makemkv: &makemkv,
+            folder: dir.path().join("job").join("disc").join("VIDEO_TS"),
+            label: Some("GE_103519".to_owned()),
+        };
+
+        let scan = reader
+            .scan(0, &CancellationToken::new(), &mut |_| {})
+            .await
+            .unwrap();
+
+        assert_eq!(scan.name, None);
+        assert_eq!(scan.volume_name.as_deref(), Some("GE_103519"));
     }
 
     #[derive(Default)]

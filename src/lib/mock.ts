@@ -284,6 +284,7 @@ export function mockBackend(): Backend {
     auto_eject: true,
     open_tray_when_idle: true,
     extras: false,
+    unlock_once: false,
     discdb: false,
     jellyfin_url: null,
     jellyfin_api_key: null,
@@ -530,6 +531,30 @@ export function mockBackend(): Backend {
             elapsed_secs: 45,
             phase_fraction: 1,
             phase_number: 2,
+          },
+        });
+      }, 0);
+      break;
+    case "wholedisc":
+      // "Unlock each DVD once": the whole disc being copied before it is read.
+      setTimeout(() => {
+        putJob({ ...job("wholedisc", 0, { state: "scanning", label: "DODGEBALL", titles: [] }), created_at: NOW });
+        setStatus({ kind: "working", job_id: "wholedisc" }, inDrive);
+        emit({
+          type: "progress",
+          data: {
+            job_id: "wholedisc",
+            stage: "rip",
+            task: "Saving to backup",
+            fraction: 0.38,
+            title_index: 1,
+            title_count: 1,
+            eta_secs: 1260,
+            elapsed_secs: 1380,
+            active_secs: 780,
+            bytes_per_sec: 3_300_000,
+            bytes_done: 2_640_000_000,
+            bytes_total: 6_950_000_000,
           },
         });
       }, 0);

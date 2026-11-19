@@ -7,7 +7,7 @@ import { JobRow, jobStatus } from "../components/JobRow";
 import { Banner, Chip, ConfirmButton, Page, Poster, ProgressBar, useAction } from "../components/ui";
 import { demo } from "../lib/backend";
 import { blockerCopy } from "../lib/copy";
-import { clockTime, dayLabel, jobName, percent, plural, sizeOf, speed, timeLeftShort, timeOfDay } from "../lib/format";
+import { clockTime, dayLabel, jobName, percent, plural, size, sizeOf, speed, timeLeftShort, timeOfDay } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
 import type { Activity, Job, MovieChoice, Progress } from "../lib/types";
 
@@ -327,6 +327,27 @@ function working(job: Job | undefined, progress: Progress | undefined, stop: Rea
   const phase = progress?.phase_fraction ?? null;
   const elapsed = progress?.elapsed_secs;
 
+  // Copying the whole disc before reading it ("Unlock each DVD once").
+  if (job.state === "scanning" && progress?.stage === "rip" && progress.active_secs != null) {
+    const read = progress.bytes_done != null ? { done: progress.bytes_done, total: progress.bytes_total } : null;
+    const rate = progress.bytes_per_sec;
+    return {
+      ...base,
+      fraction: progress.fraction,
+      eyebrow: "Copying the whole disc",
+      headline: name,
+      detail: "Then it's read from this copy, without unlocking the disc again.",
+      stats: [
+        ...(progress.fraction != null ? ([["Copied", percent(progress.fraction)]] as [string, string][]) : []),
+        ...(read
+          ? ([["Read", read.total ? sizeOf(read.done, read.total) : size(read.done)]] as [string, string][])
+          : []),
+        ["Speed", rate ? speed(rate) : "…"],
+        ["Time left", timeLeftShort(progress.eta_secs ?? null) ?? "…"],
+      ],
+      bar: progress.fraction,
+    };
+  }
   if (job.state === "scanning") {
     return {
       ...base,

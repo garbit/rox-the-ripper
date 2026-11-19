@@ -427,6 +427,52 @@ impl MakeMkv {
         })
     }
 
+    /// Copy the whole disc in `drive`, decrypted, into `out_dir`, which is
+    /// emptied first. Returns the folder to read it from afterwards (a DVD's
+    /// `VIDEO_TS`).
+    ///
+    /// MakeMKV works out a disc's keys every time it opens the disc, which
+    /// on some discs takes ten minutes; scanning and ripping from a backup
+    /// pays that once instead of twice.
+    pub async fn backup(
+        &self,
+        drive: u32,
+        out_dir: &Path,
+        cancel: &CancellationToken,
+        mut on_event: impl FnMut(ProgressEvent),
+    ) -> Result<PathBuf, Error> {
+        // MakeMKV refuses a folder that already holds a backup.
+        match tokio::fs::remove_dir_all(out_dir).await {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        tokio::fs::create_dir_all(out_dir).await?;
+        let args = vec![
+            "--progress=-same".into(),
+            "backup".into(),
+            "--decrypt".into(),
+            Source::Disc(drive).to_arg(),
+            out_dir.as_os_str().to_owned(),
+        ];
+        let mut log = MessageLog::default();
+        self.run(args, RIP_STALL, cancel, |line, _| {
+            log.push(&line);
+            forward(line, &mut on_event);
+        })
+        .await?;
+        self.note_key(&log);
+        match log.backup_result() {
+            Err(Error::OpenFailed(detail)) => return Err(open_failed(detail).await),
+            result => result?,
+        }
+        let video_ts = out_dir.join("VIDEO_TS");
+        Ok(if video_ts.is_dir() {
+            video_ts
+        } else {
+            out_dir.to_owned()
+        })
+    }
+
     /// Register MakeMKV with `key`. Succeeds only if MakeMKV then holds the
     /// key in its settings file; MakeMKV's own reply is the error otherwise.
     pub async fn register(&self, key: &str) -> Result<(), Error> {
@@ -727,6 +773,34 @@ impl MessageLog {
     }
 
     /// Outcome of a `mkv` run as `(saved, failed)`.
+    /// Whether a `backup` run finished, judged from its messages.
+    pub(crate) fn backup_result(&self) -> Result<(), Error> {
+        self.check_usable()?;
+        let said = |codes: [u32; 2]| codes.iter().any(|&code| self.has(code));
+        // A copy that failed MakeMKV's own check is not trusted.
+        let spoilt = said(codes::BACKUP_FAILED) || said(codes::BACKUP_HASH_FAILED);
+        if said(codes::BACKUP_DONE) && !spoilt {
+            return Ok(());
+        }
+        if let Some(refusal) = self.refusal() {
+            return Err(refusal);
+        }
+        if self.has(codes::OPEN_FAILED) {
+            return Err(Error::OpenFailed(self.open_failure_detail()));
+        }
+        let detail = codes::BACKUP_HASH_FAILED
+            .iter()
+            .chain(codes::BACKUP_FAILED.iter())
+            .find_map(|&code| self.last(code))
+            .or(self.messages.last())
+            .map(|m| m.text.clone());
+        Err(Error::RipFailed {
+            saved: 0,
+            failed: 1,
+            detail,
+        })
+    }
+
     pub(crate) fn rip_result(&self) -> Result<(u32, u32), Error> {
         self.check_usable()?;
 
@@ -880,6 +954,50 @@ mod tests {
             )
             .await;
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn a_backup_counts_as_done_only_when_makemkv_says_so_cleanly() {
+        let done = r#"MSG:5070,0,0,"Backup done","Backup done""#;
+        let hash = r#"MSG:5079,0,1,"Backup done but hash check failed for 3 files","x","3""#;
+        let failed = r#"MSG:5080,0,0,"Backup failed.","Backup failed.""#;
+        assert!(log(&[done]).backup_result().is_ok());
+        assert!(
+            log(&["MSG:5081,0,0,\"Backup done.\",\"x\""])
+                .backup_result()
+                .is_ok()
+        );
+        let Err(Error::RipFailed { detail, .. }) = log(&[done, hash]).backup_result() else {
+            panic!("a failed check is not a backup");
+        };
+        assert!(detail.unwrap().contains("hash check"));
+        assert!(log(&[failed]).backup_result().is_err());
+        assert!(log(&[]).backup_result().is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_disc_is_backed_up_into_a_fresh_folder() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let script = r#"for a in "$@"; do last="$a"; done
+ls "$last" > "$last/../seen"; mkdir -p "$last/VIDEO_TS"
+echo 'MSG:5070,0,0,"Backup done","Backup done"'"#;
+        let makemkv = fake_makemkvcon(dir.path(), script);
+        let out = dir.path().join("backup");
+        // Left from an earlier attempt: MakeMKV would refuse the folder.
+        std::fs::create_dir_all(out.join("VIDEO_TS")).unwrap();
+        std::fs::write(out.join("old.txt"), "x").unwrap();
+
+        let folder = makemkv
+            .backup(0, &out, &CancellationToken::new(), |_| {})
+            .await
+            .unwrap();
+
+        assert_eq!(folder, out.join("VIDEO_TS"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("seen")).unwrap(),
+            ""
+        );
     }
 
     #[cfg(unix)]

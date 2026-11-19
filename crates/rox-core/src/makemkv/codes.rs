@@ -44,3 +44,9 @@ pub const SAVING_TO_MKV: u32 = 5024;
 /// it does, and on some discs that takes minutes: Dodgeball was silent for
 /// 470 seconds here (2026-11-18) and then scanned perfectly well.
 pub const DECRYPTING_DATA: u32 = 3104;
+/// "Backup done" (two wordings, one with a full stop).
+pub const BACKUP_DONE: [u32; 2] = [5070, 5081];
+/// "Backup failed" (two wordings).
+pub const BACKUP_FAILED: [u32; 2] = [5069, 5080];
+/// "Backup done but hash check failed for %1 files" (two wordings).
+pub const BACKUP_HASH_FAILED: [u32; 2] = [5079, 5082];

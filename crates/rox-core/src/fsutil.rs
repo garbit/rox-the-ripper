@@ -95,6 +95,18 @@ fn plain_sync(_file: &fs::File) -> io::Result<()> {
     Ok(())
 }
 
+/// Bytes free for this user on the disk holding `path`.
+#[cfg(unix)]
+pub fn free_bytes(path: &Path) -> Option<u64> {
+    let stats = rustix::fs::statvfs(path).ok()?;
+    Some(stats.f_bavail.saturating_mul(stats.f_frsize))
+}
+
+#[cfg(not(unix))]
+pub fn free_bytes(_path: &Path) -> Option<u64> {
+    None
+}
+
 /// A name for the temporary file no other writer (another thread, or the
 /// command-line tool saving at the same moment) will pick.
 fn temp_beside(path: &Path, parent: &Path) -> PathBuf {
