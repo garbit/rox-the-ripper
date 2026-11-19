@@ -251,11 +251,15 @@ export function Library() {
     >
       {view.unavailable.length > 0 && (
         <Banner tone="warn">
-          Can't read {view.unavailable.length === 1 ? "this folder" : "these folders"}:{" "}
-          {view.unavailable.map((p) => (
-            <PathText key={p} path={p} />
-          ))}
-          . Is the drive or network share connected?
+          Can't read {view.unavailable.length === 1 ? "this folder" : "these folders"}. Is the drive or network share
+          connected?
+          <ul className="banner__paths">
+            {view.unavailable.map((p) => (
+              <li key={p}>
+                <PathText path={p} />
+              </li>
+            ))}
+          </ul>
         </Banner>
       )}
 

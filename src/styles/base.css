@@ -442,6 +442,12 @@ button {
   user-select: text;
 }
 
+.banner__paths {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
 .banner--warn {
   background: var(--warn-soft);
 }

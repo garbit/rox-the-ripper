@@ -1032,7 +1032,7 @@ export function mockBackend(): Backend {
               unrecognised: 1,
             },
           ],
-          unavailable: [],
+          unavailable: scene === "offline" ? [MOVIES, "/Volumes/media/tv-shows"] : [],
           details: libraryDetails,
           missing: films.length - 4 + 1,
         },
