@@ -28,6 +28,7 @@ use super::pipeline::{
 };
 use super::store;
 use crate::classify::{DiscKind, TitleFacts, classify};
+use crate::fsutil::{Access, write_atomic};
 use crate::identify::discdb::{DiscDatabase, DiscDb};
 use crate::identify::{
     EpisodeTitle, Metadata, MetadataError, MovieDetails, MovieEvidence, MovieSummary, Season,
@@ -152,6 +153,8 @@ pub struct Options {
     /// Whether to stop the computer going to sleep while a disc is read.
     /// Off in tests.
     pub keep_awake: bool,
+    /// Connect a library's network share again when it has dropped out.
+    pub reconnect_shares: bool,
 }
 
 impl Default for Options {
@@ -164,6 +167,7 @@ impl Default for Options {
             makemkv_settings_file: config_file::default_path(),
             read_disc_files: true,
             keep_awake: true,
+            reconnect_shares: true,
         }
     }
 }
@@ -242,6 +246,9 @@ struct Shared {
     /// version. Nothing is asked of the drive until a person has acted
     /// (`check_again`): asking again would only spin the disc and fail.
     refusal: Option<Blocker>,
+    /// When a library's share was last asked to connect again, so a NAS that
+    /// is switched off is not asked every few seconds.
+    reconnect_tried: Option<Instant>,
 }
 
 /// A finished disc left in the drive, as MakeMKV last confirmed it.
@@ -439,6 +446,7 @@ impl Engine {
                     finished_discs: 0,
                     resting: None,
                     refusal: None,
+                    reconnect_tried: None,
                 }),
                 save_lock: Mutex::new(()),
                 events,
@@ -2162,6 +2170,10 @@ impl Engine {
     async fn filing_loop(&self) {
         let shutdown = &self.inner.shutdown;
         loop {
+            if self.inner.options.reconnect_shares {
+                let engine = self.clone();
+                let _ = tokio::task::spawn_blocking(move || engine.remember_shares()).await;
+            }
             self.promote_waiting().await;
             let mut filed = false;
             // A sleeping Mac drops its network shares, which fails a copy onto
@@ -2202,6 +2214,87 @@ impl Engine {
             .map(|job| job.id.clone())
     }
 
+    /// Where the network shares the libraries live on are written down, so
+    /// they can be connected again after they drop out (a sleeping Mac lets
+    /// go of them).
+    fn shares_file(&self) -> PathBuf {
+        self.inner.paths.jobs.with_file_name("shares.json")
+    }
+
+    /// Note which network share each library folder is on, while it is
+    /// connected. Blocking: it asks the system what is mounted.
+    fn remember_shares(&self) {
+        let settings = self.settings();
+        let path = self.shares_file();
+        let mut known = load_shares(&path);
+        let before = known.clone();
+        for dir in [&settings.movies_dir, &settings.shows_dir] {
+            if let Some(share) = platform::network_share_holding(dir) {
+                known.insert(share.mount_point, share.url);
+            }
+        }
+        if known != before
+            && let Ok(json) = serde_json::to_vec_pretty(&known)
+            && let Err(error) = write_atomic(&path, &json, Access::Private)
+        {
+            eprintln!("rox: could not note the library's network share: {error}");
+        }
+    }
+
+    /// Connect again any network share a library folder was on and is
+    /// missing from. True when a library that was missing is back.
+    ///
+    /// Asked for by a person (`now`), it is tried at once; otherwise at most
+    /// once every [`RECONNECT_EVERY`].
+    pub async fn reconnect_libraries(&self, now: bool) -> bool {
+        if !self.inner.options.reconnect_shares {
+            return false;
+        }
+        let settings = self.settings();
+        let dirs = [settings.movies_dir, settings.shows_dir];
+        let path = self.shares_file();
+        let wanted = tokio::task::spawn_blocking({
+            let dirs = dirs.clone();
+            move || {
+                let known = load_shares(&path);
+                let mut urls = BTreeSet::new();
+                for dir in dirs.iter().filter(|dir| check_library_root(dir).is_err()) {
+                    if let Some((_, url)) = known.iter().find(|(mount, _)| dir.starts_with(mount)) {
+                        urls.insert(url.clone());
+                    }
+                }
+                urls
+            }
+        })
+        .await
+        .unwrap_or_default();
+        if wanted.is_empty() {
+            return false;
+        }
+        {
+            let mut shared = self.lock();
+            let recently = shared
+                .reconnect_tried
+                .is_some_and(|at| at.elapsed() < RECONNECT_EVERY);
+            if recently && !now {
+                return false;
+            }
+            shared.reconnect_tried = Some(Instant::now());
+        }
+        for url in &wanted {
+            platform::connect_share(url).await;
+        }
+        let back = tokio::task::spawn_blocking(move || {
+            dirs.iter().any(|dir| check_library_root(dir).is_ok())
+        })
+        .await
+        .unwrap_or(false);
+        if back {
+            self.inner.filing.notify_one();
+        }
+        back
+    }
+
     /// Queue jobs that were waiting for a library folder, if it is back.
     async fn promote_waiting(&self) {
         let waiting: Vec<(String, bool)> = self
@@ -2214,6 +2307,7 @@ impl Engine {
         if waiting.is_empty() {
             return;
         }
+        self.reconnect_libraries(false).await;
         // A dead network share can take a long time to answer.
         let settings = self.settings();
         let (movies, shows) = (settings.movies_dir, settings.shows_dir);
@@ -2433,6 +2527,18 @@ impl Engine {
             job_id: Some(id.to_owned()),
         });
     }
+}
+
+/// How often a library's missing network share is asked to connect again.
+const RECONNECT_EVERY: Duration = Duration::from_secs(120);
+
+/// The network shares noted by [`Engine::remember_shares`]: where each is
+/// mounted, and the address to connect it by.
+fn load_shares(path: &Path) -> BTreeMap<PathBuf, String> {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
 }
 
 /// A film disc whose one title was not identified with confidence: the only
@@ -3369,6 +3475,7 @@ fi
                         makemkv_settings_file: None,
                         read_disc_files: false,
                         keep_awake: false,
+                        reconnect_shares: false,
                     },
                 );
                 let (_, events) = engine.subscribe();
@@ -4300,6 +4407,7 @@ fi
                     makemkv_settings_file: None,
                     read_disc_files: false,
                     keep_awake: false,
+                    reconnect_shares: false,
                     ..Options::default()
                 },
             );

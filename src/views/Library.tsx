@@ -100,6 +100,8 @@ function titleKey(title: string): string {
 export function Library() {
   const { backend, state, go } = useApp();
   const loading = useAction();
+  const reconnecting = useAction();
+  const [stillAway, setStillAway] = useState(false);
   const [view, setView] = useState<CatalogueView | null>(remembered);
   const [filling, setFilling] = useState(false);
   const [tab, setTab] = useState<Tab>("all");
@@ -250,9 +252,29 @@ export function Library() {
       }
     >
       {view.unavailable.length > 0 && (
-        <Banner tone="warn">
-          Can't read {view.unavailable.length === 1 ? "this folder" : "these folders"}. Is the drive or network share
-          connected?
+        <Banner
+          tone="warn"
+          action={
+            <button
+              type="button"
+              className="btn btn--sm"
+              disabled={reconnecting.busy || loading.busy}
+              onClick={() =>
+                void reconnecting.run(async () => {
+                  setStillAway(false);
+                  const back = await backend.reconnectLibraries();
+                  setStillAway(!back);
+                  if (back) load();
+                })
+              }
+            >
+              {reconnecting.busy ? "Reconnecting…" : "Reconnect"}
+            </button>
+          }
+        >
+          {stillAway
+            ? "Couldn't reconnect. Check the drive is plugged in or the NAS is switched on; a share RoxTheRipper hasn't used before has to be connected in Finder first (Go, then Connect to Server)."
+            : `Can't read ${view.unavailable.length === 1 ? "this folder" : "these folders"}. Is the drive or network share connected?`}
           <ul className="banner__paths">
             {view.unavailable.map((p) => (
               <li key={p}>

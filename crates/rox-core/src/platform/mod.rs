@@ -75,6 +75,90 @@ fn search_path(names: &[&str]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// A network share, as the address it is connected by and the folder it
+/// shows up as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkShare {
+    /// For example `smb://andy@nas/media`. Never holds a password.
+    pub url: String,
+    pub mount_point: PathBuf,
+}
+
+/// The connected network share `path` is on, if it is on one.
+pub fn network_share_holding(path: &Path) -> Option<NetworkShare> {
+    connected_shares()
+        .into_iter()
+        .filter(|share| path.starts_with(&share.mount_point))
+        .max_by_key(|share| share.mount_point.as_os_str().len())
+}
+
+#[cfg(target_os = "macos")]
+fn connected_shares() -> Vec<NetworkShare> {
+    let Ok(output) = std::process::Command::new("/sbin/mount").output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(share_in_mount_line)
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn connected_shares() -> Vec<NetworkShare> {
+    Vec::new()
+}
+
+/// Read one line of macOS's `mount`, such as
+/// `//andy@nas/media on /Volumes/media (smbfs, nodev, nosuid, mounted by andy)`.
+/// Only SMB and AFP shares, which can be connected again by address alone.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn share_in_mount_line(line: &str) -> Option<NetworkShare> {
+    let (rest, options) = line.rsplit_once(" (")?;
+    let scheme = match options.split([',', ')']).next()?.trim() {
+        "smbfs" => "smb",
+        "afpfs" => "afp",
+        _ => return None,
+    };
+    let (source, mount_point) = rest.split_once(" on /")?;
+    // A password is never listed, but make sure none is ever kept.
+    let source = source.strip_prefix("//")?;
+    let source = match source.split_once('@') {
+        Some((user, host)) => format!("{}@{host}", user.split(':').next().unwrap_or(user)),
+        None => source.to_owned(),
+    };
+    Some(NetworkShare {
+        url: format!("{scheme}://{source}"),
+        mount_point: PathBuf::from(format!("/{mount_point}")),
+    })
+}
+
+/// Connect the share at `url` again, the way Finder's Connect to Server does:
+/// with the password saved in the keychain, or by asking for it. True when
+/// the system reports it connected. Gives up after a minute.
+#[cfg(target_os = "macos")]
+pub async fn connect_share(url: &str) -> bool {
+    // The address goes inside an AppleScript string.
+    let quoted = url.replace('\\', "\\\\").replace('"', "\\\"");
+    let script = format!("mount volume \"{quoted}\"");
+    let mut command = Command::new("/usr/bin/osascript");
+    command
+        .args(["-e", &script])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let run = command.status();
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(60), run).await,
+        Ok(Ok(status)) if status.success()
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+pub async fn connect_share(_url: &str) -> bool {
+    false
+}
+
 /// Keeps the computer from going to sleep for as long as it is held. Sleep
 /// part-way through a rip leaves a USB drive in a state MakeMKV may not
 /// recover from. The screen may still turn off, and closing a laptop's lid
@@ -317,6 +401,43 @@ async fn run(tool: &'static str, args: &[&str]) -> Result<(), EjectError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_network_share_is_read_from_the_mount_list() {
+        let share = super::share_in_mount_line(
+            "//andy@nas/media on /Volumes/media (smbfs, nodev, nosuid, mounted by andy)",
+        )
+        .unwrap();
+        assert_eq!(share.url, "smb://andy@nas/media");
+        assert_eq!(share.mount_point, std::path::Path::new("/Volumes/media"));
+
+        // A name with a space: the address keeps its escape, the folder does not.
+        let share = super::share_in_mount_line(
+            "//guest:@nas.local/My%20Films on /Volumes/My Films (afpfs, nodev, nosuid)",
+        )
+        .unwrap();
+        assert_eq!(share.url, "afp://guest@nas.local/My%20Films");
+        assert_eq!(share.mount_point, std::path::Path::new("/Volumes/My Films"));
+
+        for local in [
+            "/dev/disk3s3s1 on / (apfs, sealed, local, read-only, journaled)",
+            "/dev/disk4 on /Volumes/FOUR_LIONS (udf, local, nodev, nosuid, read-only, noowners)",
+            "map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)",
+        ] {
+            assert_eq!(super::share_in_mount_line(local), None, "{local}");
+        }
+    }
+
+    /// Connect a real share and read it back:
+    /// `ROX_TEST_SHARE_URL=smb://me@nas/media cargo test -p rox-core a_real_share -- --ignored`
+    #[tokio::test]
+    #[ignore = "needs a reachable network share named by ROX_TEST_SHARE_URL"]
+    async fn a_real_share_is_connected_and_recognised() {
+        let url = std::env::var("ROX_TEST_SHARE_URL").expect("ROX_TEST_SHARE_URL");
+        assert!(super::connect_share(&url).await, "the system refused {url}");
+        let shares = super::connected_shares();
+        assert!(shares.iter().any(|s| s.url == url), "{shares:?}");
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn keeping_awake_holds_caffeinate_until_let_go() {

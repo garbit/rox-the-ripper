@@ -89,6 +89,8 @@ export interface Backend {
   retryJob(jobId: string): Promise<void>;
   /** Stop a job's move into the library; `retryJob` starts it again. */
   stopFiling(jobId: string): Promise<void>;
+  /** Connect the libraries' network shares again; true when a missing library is back. */
+  reconnectLibraries(): Promise<boolean>;
   searchMovies(query: string): Promise<MovieSummary[]>;
   searchSeries(query: string): Promise<SeriesSummary[]>;
   /** File a film folder already in the library as a different film. */
@@ -182,6 +184,7 @@ async function tauriBackend(): Promise<Backend> {
     discardJob: (jobId) => invoke("discard_job", { jobId }),
     retryJob: (jobId) => invoke("retry_job", { jobId }),
     stopFiling: (jobId) => invoke("stop_filing", { jobId }),
+    reconnectLibraries: () => invoke("reconnect_libraries"),
     searchMovies: (query) => invoke("search_movies", { query }),
     searchSeries: (query) => invoke("search_series", { query }),
     refileFilm: (folder, choice) => invoke("refile_film", { folder, choice }),

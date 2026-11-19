@@ -299,6 +299,8 @@ export function mockBackend(): Backend {
   let lastPlan: OrganisePlan | null = null;
   let libraryDetails: Record<string, Details> = {};
   let undoable = 0;
+  // In the `offline` scene, whether Reconnect has been pressed.
+  let librariesBack = false;
 
   let jobs: Job[] = scene === "empty" || scene === "setup" ? [] : history();
   // The demo plays these two discs itself, so they are not already in the list.
@@ -900,6 +902,10 @@ export function mockBackend(): Backend {
       if (!stopped) setTimeout(() => patchJob(jobId, { state: "waiting_for_library" }), 1500);
       return later(undefined);
     },
+    reconnectLibraries() {
+      librariesBack = true;
+      return later(true, 1200);
+    },
     stopFiling(jobId) {
       patchJob(jobId, { state: "filing_stopped" });
       return later(undefined);
@@ -1032,7 +1038,7 @@ export function mockBackend(): Backend {
               unrecognised: 1,
             },
           ],
-          unavailable: scene === "offline" ? [MOVIES, "/Volumes/media/tv-shows"] : [],
+          unavailable: scene === "offline" && !librariesBack ? [MOVIES, "/Volumes/media/tv-shows"] : [],
           details: libraryDetails,
           missing: films.length - 4 + 1,
         },
