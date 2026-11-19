@@ -48,7 +48,7 @@ pub fn write_atomic(path: &Path, contents: &[u8], access: Access) -> io::Result<
         }
         let mut file = options.open(&temp)?;
         file.write_all(contents)?;
-        file.sync_all()?;
+        sync_file(&file)?;
         drop(file);
         fs::rename(&temp, path)
     })();
@@ -57,6 +57,41 @@ pub fn write_atomic(path: &Path, contents: &[u8], access: Access) -> io::Result<
         return Err(error);
     }
     sync_dir(&parent);
+    Ok(())
+}
+
+/// Flush `file` to the disk it lives on, as firmly as that disk allows.
+///
+/// macOS has two strengths of flush. The full one, which `sync_all` asks for,
+/// is refused outright by network shares (SMB answers "Operation not
+/// supported", measured 2026-11-19), so there the ordinary flush is used: it
+/// hands the data to the server, which is as far as this computer can see.
+pub fn sync_file(file: &fs::File) -> io::Result<()> {
+    match file.sync_all() {
+        Err(error) if full_flush_unsupported(&error) => plain_sync(file),
+        other => other,
+    }
+}
+
+#[cfg(unix)]
+fn full_flush_unsupported(error: &io::Error) -> bool {
+    // The standard library files this code under no particular kind.
+    error.kind() == io::ErrorKind::Unsupported
+        || error.raw_os_error() == Some(rustix::io::Errno::NOTSUP.raw_os_error())
+}
+
+#[cfg(unix)]
+fn plain_sync(file: &fs::File) -> io::Result<()> {
+    rustix::fs::fsync(file).map_err(io::Error::from)
+}
+
+#[cfg(not(unix))]
+fn full_flush_unsupported(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::Unsupported
+}
+
+#[cfg(not(unix))]
+fn plain_sync(_file: &fs::File) -> io::Result<()> {
     Ok(())
 }
 

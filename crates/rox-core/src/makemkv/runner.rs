@@ -887,9 +887,10 @@ mod tests {
     async fn makemkv_is_given_longer_to_work_out_a_discs_keys() {
         let dir = tempfile::TempDir::new().unwrap();
         // Silent for longer than the usual allowance, as on a real disc.
-        let quiet = r#"echo 'PRGC:3104,0,"Decrypting data"'; sleep 1; echo 'TCOUNT:1'"#;
+        let quiet = r#"echo 'PRGC:3104,0,"Decrypting data"'; sleep 2.5; echo 'TCOUNT:1'"#;
         let makemkv = fake_makemkvcon(dir.path(), quiet);
-        let usual = Duration::from_millis(400);
+        // Generous enough for the script to start on a busy computer.
+        let usual = Duration::from_millis(1500);
         let run = |decrypting| {
             let makemkv = makemkv.clone();
             async move {
@@ -906,10 +907,10 @@ mod tests {
         };
         assert!(run(Duration::from_secs(20)).await.is_ok());
         // It is not waited for without end, though.
-        let Err(Error::Stalled(after, Some(doing))) = run(Duration::from_millis(500)).await else {
+        let Err(Error::Stalled(after, Some(doing))) = run(Duration::from_millis(1800)).await else {
             panic!("expected a stall");
         };
-        assert_eq!(after, Duration::from_millis(500));
+        assert_eq!(after, Duration::from_millis(1800));
         assert!(doing.contains("Decrypting data"), "{doing}");
     }
 

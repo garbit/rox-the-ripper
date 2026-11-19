@@ -237,7 +237,7 @@ fn copy_hashing(
         done += n as u64;
         on_progress(done, total);
     }
-    output.sync_all()?;
+    crate::fsutil::sync_file(&output)?;
     Ok(hasher.finalize().into())
 }
 
@@ -509,5 +509,29 @@ mod tests {
         // Marking twice is harmless.
         mark_library_root(&s.library).unwrap();
         check_library_root(&s.library).unwrap();
+    }
+
+    /// Network shares refuse things a local disk allows (hard links, macOS's
+    /// full flush). Point `ROX_TEST_SHARE` at a folder on one to try a real move:
+    /// `ROX_TEST_SHARE=/Volumes/media cargo test -p rox-core onto_a_share -- --ignored`
+    #[test]
+    #[ignore = "needs a mounted network share named by ROX_TEST_SHARE"]
+    fn a_file_is_moved_onto_a_share() {
+        let share = PathBuf::from(std::env::var_os("ROX_TEST_SHARE").expect("ROX_TEST_SHARE"));
+        let local = TempDir::new().unwrap();
+        let folder = TempDir::with_prefix_in(".rox-test-", &share).unwrap();
+        let source = local.path().join("film.mkv");
+        fs::write(&source, vec![7u8; 3 * COPY_BUFFER + 5]).unwrap();
+        let dest = folder.path().join("Film (2000)").join("Film (2000).mkv");
+
+        let outcome = move_without_replacing(&source, &dest, &mut |_, _| {}).unwrap();
+
+        assert_eq!(outcome, MoveOutcome::Copied);
+        assert!(!source.exists());
+        assert_eq!(
+            fs::metadata(&dest).unwrap().len(),
+            (3 * COPY_BUFFER + 5) as u64
+        );
+        assert!(!part_path(&dest).exists());
     }
 }
