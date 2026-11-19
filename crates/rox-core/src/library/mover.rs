@@ -30,6 +30,10 @@ pub enum MoveError {
     Conflict(PathBuf),
     #[error("the copy at {0} did not match the original and was removed")]
     VerifyFailed(PathBuf),
+    /// The caller asked for the move to stop. Nothing was moved, and the
+    /// half-made copy was removed.
+    #[error("the move was stopped")]
+    Stopped,
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -81,6 +85,19 @@ pub fn move_into_library(
     dest: &Path,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<MoveOutcome, MoveError> {
+    move_into_library_unless(source, library_root, dest, on_progress, &|| false)
+}
+
+/// [`move_into_library`], given up as soon as `stop` answers true: checked
+/// throughout a copy across volumes, which is the part that takes minutes.
+/// A stopped move leaves the source where it was and no copy behind.
+pub fn move_into_library_unless(
+    source: &Path,
+    library_root: &Path,
+    dest: &Path,
+    on_progress: &mut dyn FnMut(u64, u64),
+    stop: &dyn Fn() -> bool,
+) -> Result<MoveOutcome, MoveError> {
     check_library_root(library_root)?;
     let inside = dest.starts_with(library_root)
         && dest != library_root
@@ -88,7 +105,7 @@ pub fn move_into_library(
     if !inside {
         return Err(MoveError::OutsideLibrary(dest.to_owned()));
     }
-    move_without_replacing(source, dest, on_progress)
+    move_unless(source, dest, on_progress, stop)
 }
 
 /// Move `source` to `dest` anywhere on disk, with the same guarantees as a
@@ -98,6 +115,15 @@ pub fn move_without_replacing(
     source: &Path,
     dest: &Path,
     on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<MoveOutcome, MoveError> {
+    move_unless(source, dest, on_progress, &|| false)
+}
+
+fn move_unless(
+    source: &Path,
+    dest: &Path,
+    on_progress: &mut dyn FnMut(u64, u64),
+    stop: &dyn Fn() -> bool,
 ) -> Result<MoveOutcome, MoveError> {
     if !source.is_file() {
         return Err(MoveError::SourceMissing(source.to_owned()));
@@ -122,7 +148,7 @@ pub fn move_without_replacing(
     }
 
     if dest.exists() {
-        return if same_contents(source, dest)? {
+        return if same_contents(source, dest, stop)? {
             Ok(MoveOutcome::AlreadyThere)
         } else {
             Err(MoveError::Conflict(dest.to_owned()))
@@ -135,7 +161,7 @@ pub fn move_without_replacing(
     let outcome = if place_without_replacing(source, dest)? {
         MoveOutcome::Renamed
     } else {
-        copy_verify_place(source, dest, on_progress)?;
+        copy_verify_place(source, dest, on_progress, stop)?;
         MoveOutcome::Copied
     };
     // If the original cannot be removed (open in a player, a read-only
@@ -179,14 +205,15 @@ fn copy_verify_place(
     source: &Path,
     dest: &Path,
     on_progress: &mut dyn FnMut(u64, u64),
+    stop: &dyn Fn() -> bool,
 ) -> Result<(), MoveError> {
     let part = part_path(dest);
     // A leftover from an interrupted earlier attempt is ours to replace.
     let _ = fs::remove_file(&part);
 
     let result = (|| -> Result<(), MoveError> {
-        let source_hash = copy_hashing(source, &part, on_progress)?;
-        if hash_file(&part)? != source_hash {
+        let source_hash = copy_hashing(source, &part, on_progress, stop)?;
+        if hash_file(&part, stop)? != source_hash {
             return Err(MoveError::VerifyFailed(dest.to_owned()));
         }
         if !place_without_replacing(&part, dest)? {
@@ -220,7 +247,8 @@ fn copy_hashing(
     source: &Path,
     dest: &Path,
     on_progress: &mut dyn FnMut(u64, u64),
-) -> io::Result<Hash> {
+    stop: &dyn Fn() -> bool,
+) -> Result<Hash, MoveError> {
     let mut input = File::open(source)?;
     let total = input.metadata()?.len();
     let mut output = File::create_new(dest)?;
@@ -228,6 +256,9 @@ fn copy_hashing(
     let mut buffer = vec![0u8; COPY_BUFFER];
     let mut done = 0u64;
     loop {
+        if stop() {
+            return Err(MoveError::Stopped);
+        }
         let n = input.read(&mut buffer)?;
         if n == 0 {
             break;
@@ -241,11 +272,14 @@ fn copy_hashing(
     Ok(hasher.finalize().into())
 }
 
-fn hash_file(path: &Path) -> io::Result<Hash> {
+fn hash_file(path: &Path, stop: &dyn Fn() -> bool) -> Result<Hash, MoveError> {
     let mut input = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; COPY_BUFFER];
     loop {
+        if stop() {
+            return Err(MoveError::Stopped);
+        }
         let n = input.read(&mut buffer)?;
         if n == 0 {
             break;
@@ -270,11 +304,11 @@ pub fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
     }
 }
 
-fn same_contents(a: &Path, b: &Path) -> io::Result<bool> {
+fn same_contents(a: &Path, b: &Path, stop: &dyn Fn() -> bool) -> Result<bool, MoveError> {
     if fs::metadata(a)?.len() != fs::metadata(b)?.len() {
         return Ok(false);
     }
-    Ok(hash_file(a)? == hash_file(b)?)
+    Ok(hash_file(a, stop)? == hash_file(b, stop)?)
 }
 
 #[cfg(test)]
@@ -472,9 +506,12 @@ mod tests {
         let dest = s.library.join("Big.mkv");
 
         let mut reports = Vec::new();
-        copy_verify_place(&source, &dest, &mut |done, total| {
-            reports.push((done, total))
-        })
+        copy_verify_place(
+            &source,
+            &dest,
+            &mut |done, total| reports.push((done, total)),
+            &|| false,
+        )
         .unwrap();
 
         assert_eq!(fs::read(&dest).unwrap(), contents);
@@ -489,12 +526,35 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_copy_leaves_the_source_and_nothing_else() {
+        use std::cell::Cell;
+        let s = setup();
+        let contents = vec![9u8; 4 * COPY_BUFFER];
+        let source = file(&s.staging, "big.mkv", &contents);
+        let dest = s.library.join("Big.mkv");
+
+        // Asked to stop once the copy is half done.
+        let half = Cell::new(false);
+        let result = copy_verify_place(
+            &source,
+            &dest,
+            &mut |done, total| half.set(done * 2 >= total),
+            &|| half.get(),
+        );
+
+        assert!(matches!(result, Err(MoveError::Stopped)), "{result:?}");
+        assert_eq!(fs::read(&source).unwrap(), contents);
+        assert!(!dest.exists());
+        assert!(!part_path(&dest).exists());
+    }
+
+    #[test]
     fn copy_path_refuses_to_replace_and_cleans_up() {
         let s = setup();
         let source = file(&s.staging, "a.mkv", b"new rip");
         let dest = file(&s.library, "Film.mkv", b"existing");
 
-        let result = copy_verify_place(&source, &dest, &mut no_progress());
+        let result = copy_verify_place(&source, &dest, &mut no_progress(), &|| false);
 
         assert!(matches!(result, Err(MoveError::Conflict(_))));
         assert_eq!(fs::read(&dest).unwrap(), b"existing");

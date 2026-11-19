@@ -23,6 +23,9 @@ pub enum JobState {
     WaitingForLibrary,
     /// Queued for, or in the middle of, the move into the library.
     Moving,
+    /// Ripped and identified, but the user stopped the move into the
+    /// library. Files wait in staging until they ask for it again.
+    FilingStopped,
     Done,
     Failed,
     /// The app stopped while this disc was in progress. Partial files are gone.

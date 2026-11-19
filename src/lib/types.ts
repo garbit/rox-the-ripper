@@ -8,6 +8,7 @@ export type JobState =
   | "needs_review"
   | "waiting_for_library"
   | "moving"
+  | "filing_stopped"
   | "done"
   | "failed"
   | "interrupted"

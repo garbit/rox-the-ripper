@@ -559,6 +559,26 @@ export function mockBackend(): Backend {
       status.activity = { kind: "disc_finished", job_id: "h-general" };
       status.drive = inDrive;
       break;
+    case "filing":
+      // A film part-way into the library, to show it can be stopped.
+      jobs = jobs.map((j) => (j.id === "w-goldrush" ? { ...j, state: "moving", note: null } : j));
+      setTimeout(
+        () =>
+          emit({
+            type: "progress",
+            data: {
+              job_id: "w-goldrush",
+              stage: "move",
+              task: "",
+              fraction: 0.42,
+              title_index: 1,
+              title_count: 1,
+              eta_secs: null,
+            },
+          }),
+        300,
+      );
+      break;
     case "paused":
       status.paused = true;
       status.activity = { kind: "paused" };
@@ -875,8 +895,13 @@ export function mockBackend(): Backend {
       return later(undefined);
     },
     retryJob(jobId) {
+      const stopped = jobs.find((j) => j.id === jobId)?.state === "filing_stopped";
       patchJob(jobId, { state: "moving", error: null });
-      setTimeout(() => patchJob(jobId, { state: "waiting_for_library" }), 1500);
+      if (!stopped) setTimeout(() => patchJob(jobId, { state: "waiting_for_library" }), 1500);
+      return later(undefined);
+    },
+    stopFiling(jobId) {
+      patchJob(jobId, { state: "filing_stopped" });
       return later(undefined);
     },
     searchMovies(query) {

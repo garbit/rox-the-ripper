@@ -25,6 +25,8 @@ export function jobStatus(job: Job, progress?: Progress): StatusWords {
         tone: "busy",
         label: progress?.fraction != null ? `Filing ${percent(progress.fraction)}` : "Filing",
       };
+    case "filing_stopped":
+      return { tone: "muted", label: "Not filed" };
     case "needs_review":
       return { tone: "warn", label: "Needs review" };
     case "waiting_for_library":
@@ -57,6 +59,8 @@ function detail(job: Job, moviesDir: string): string {
       return "Ripped. It will be filed as soon as the films folder is reachable.";
     case "moving":
       return "Moving into the library.";
+    case "filing_stopped":
+      return "Ripped and kept safe. Filing was stopped; it starts from the beginning when you ask.";
     case "interrupted":
       return "The app closed part-way through. Put the disc back in to rip it again.";
     case "cancelled":
@@ -83,7 +87,7 @@ export function JobRow({ job, showDay = true }: { job: Job; showDay?: boolean })
   // remaining file already knows where it goes (episodes).
   const ripped = job.titles.filter((t) => t.file != null);
   const canRetry =
-    (job.state === "failed" || job.state === "waiting_for_library") &&
+    (job.state === "failed" || job.state === "waiting_for_library" || job.state === "filing_stopped") &&
     ((job.choice != null && job.titles.some((t) => t.title_id === job.main_title && t.file != null)) ||
       (ripped.length > 0 && ripped.every((t) => t.target != null)));
 
@@ -116,6 +120,16 @@ export function JobRow({ job, showDay = true }: { job: Job; showDay?: boolean })
             Review
           </button>
         )}
+        {job.state === "moving" && (
+          <button
+            type="button"
+            className="btn btn--sm"
+            disabled={action.busy}
+            onClick={() => void action.run(() => backend.stopFiling(job.id))}
+          >
+            Stop
+          </button>
+        )}
         {canRetry && (
           <button
             type="button"
@@ -123,7 +137,7 @@ export function JobRow({ job, showDay = true }: { job: Job; showDay?: boolean })
             disabled={action.busy}
             onClick={() => void action.run(() => backend.retryJob(job.id))}
           >
-            Try again
+            {job.state === "filing_stopped" ? "File now" : "Try again"}
           </button>
         )}
         <time className="jobrow__time">{showDay ? when(job) : timeOfDay(job.created_at)}</time>

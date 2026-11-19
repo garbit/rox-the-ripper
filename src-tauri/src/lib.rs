@@ -554,6 +554,11 @@ fn discard_job(app: State<'_, App>, job_id: String) -> CommandResult<()> {
 }
 
 #[tauri::command]
+fn stop_filing(app: State<'_, App>, job_id: String) -> CommandResult<()> {
+    app.engine.stop_filing(&job_id).map_err(text)
+}
+
+#[tauri::command]
 fn retry_job(app: State<'_, App>, job_id: String) -> CommandResult<()> {
     app.engine.retry_job(&job_id).map_err(text)
 }
@@ -1040,6 +1045,7 @@ pub fn run() {
             register_makemkv,
             discard_job,
             retry_job,
+            stop_filing,
             search_movies,
             search_series,
             refile_film,

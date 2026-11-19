@@ -87,6 +87,8 @@ export interface Backend {
   chooseDuringRip(jobId: string, choice: MovieChoice | null): Promise<void>;
   discardJob(jobId: string): Promise<void>;
   retryJob(jobId: string): Promise<void>;
+  /** Stop a job's move into the library; `retryJob` starts it again. */
+  stopFiling(jobId: string): Promise<void>;
   searchMovies(query: string): Promise<MovieSummary[]>;
   searchSeries(query: string): Promise<SeriesSummary[]>;
   /** File a film folder already in the library as a different film. */
@@ -179,6 +181,7 @@ async function tauriBackend(): Promise<Backend> {
     chooseDuringRip: (jobId, choice) => invoke("choose_during_rip", { jobId, choice }),
     discardJob: (jobId) => invoke("discard_job", { jobId }),
     retryJob: (jobId) => invoke("retry_job", { jobId }),
+    stopFiling: (jobId) => invoke("stop_filing", { jobId }),
     searchMovies: (query) => invoke("search_movies", { query }),
     searchSeries: (query) => invoke("search_series", { query }),
     refileFilm: (folder, choice) => invoke("refile_film", { folder, choice }),

@@ -37,7 +37,7 @@ use crate::identify::{
 use crate::library::refile::RefileReport;
 use crate::library::{
     MoveError, MoveOutcome, MovieName, SeriesName, already_filed, check_library_root,
-    last_filed_episode, mark_library_root, move_into_library,
+    last_filed_episode, mark_library_root, move_into_library_unless,
 };
 use crate::makemkv::{self, Drive, DriveState, MakeMkv, ProgressEvent, codes, config_file};
 use crate::outbound;
@@ -1070,7 +1070,10 @@ impl Engine {
             let job = find_job(&mut shared.jobs, job_id)?;
             if !matches!(
                 job.state,
-                JobState::NeedsReview | JobState::WaitingForLibrary | JobState::Failed
+                JobState::NeedsReview
+                    | JobState::WaitingForLibrary
+                    | JobState::FilingStopped
+                    | JobState::Failed
             ) {
                 return Err(CommandError::WrongState);
             }
@@ -1096,8 +1099,12 @@ impl Engine {
     /// Nothing is concluded while the staging folder's own folder is missing:
     /// that is an unplugged drive, not deleted files.
     fn forget_deleted_rips(&self) {
-        let waiting =
-            |state: JobState| matches!(state, JobState::NeedsReview | JobState::WaitingForLibrary);
+        let waiting = |state: JobState| {
+            matches!(
+                state,
+                JobState::NeedsReview | JobState::WaitingForLibrary | JobState::FilingStopped
+            )
+        };
         // Looked at without holding the lock: a slow disk mustn't stall the app.
         let candidates: Vec<(String, JobState, PathBuf, Vec<PathBuf>)> = self
             .lock()
@@ -1169,7 +1176,10 @@ impl Engine {
                 job.titles.iter().filter(|t| t.file.is_some()).collect();
             let targeted = !ripped.is_empty() && ripped.iter().all(|t| t.target.is_some());
             let can_file = film || targeted;
-            let retryable = matches!(job.state, JobState::WaitingForLibrary | JobState::Failed);
+            let retryable = matches!(
+                job.state,
+                JobState::WaitingForLibrary | JobState::FilingStopped | JobState::Failed
+            );
             if !(retryable && can_file) {
                 return Err(CommandError::WrongState);
             }
@@ -2121,6 +2131,32 @@ impl Engine {
         });
     }
 
+    /// Stop a job's move into the library, whether it is under way or still
+    /// queued. The rip stays in staging until [`Engine::retry_job`]; a copy
+    /// that had started is thrown away and begins again from the start.
+    pub fn stop_filing(&self, job_id: &str) -> Result<(), CommandError> {
+        let job = {
+            let mut shared = self.lock();
+            let job = find_job(&mut shared.jobs, job_id)?;
+            if job.state != JobState::Moving {
+                return Err(CommandError::WrongState);
+            }
+            // The copy watches for this and gives up within a moment.
+            job.state = JobState::FilingStopped;
+            job.clone()
+        };
+        self.persist();
+        self.emit(Event::Job(Box::new(job)));
+        Ok(())
+    }
+
+    /// True while a job is still wanted in the library; false once it has
+    /// been stopped.
+    fn still_filing(&self, id: &str) -> bool {
+        self.job(id)
+            .is_some_and(|job| job.state == JobState::Moving)
+    }
+
     // ---- filing queue ----------------------------------------------------
 
     async fn filing_loop(&self) {
@@ -2258,6 +2294,9 @@ impl Engine {
         let mut duplicate = false;
         let mut filed_at: Option<PathBuf> = None;
         for (index, (title_id, source, target)) in moves.into_iter().enumerate() {
+            if !self.still_filing(id) {
+                return;
+            }
             let moved = tokio::task::spawn_blocking({
                 let engine = self.clone();
                 let id = id.to_owned();
@@ -2265,15 +2304,22 @@ impl Engine {
                 move || {
                     let mut meter = Meter::new(&engine, &id, Stage::Move, count);
                     meter.start_run(index as u32);
-                    move_into_library(&source, &root, &target, &mut |done, total| {
-                        meter.copied(done, total);
-                    })
+                    let stopper = engine.clone();
+                    move_into_library_unless(
+                        &source,
+                        &root,
+                        &target,
+                        &mut |done, total| meter.copied(done, total),
+                        &|| !stopper.still_filing(&id),
+                    )
                 }
             })
             .await
             .unwrap_or_else(|panic| Err(MoveError::Io(std::io::Error::other(panic))));
 
             let notice = match moved {
+                // Stopped by the user, who has been shown as much already.
+                Err(MoveError::Stopped) => return,
                 Ok(outcome) => {
                     if outcome == MoveOutcome::AlreadyThere {
                         // The library already holds this exact file; the copy
@@ -3999,6 +4045,35 @@ fi
                 .use_movies_folder(&bench.movies, false)
                 .unwrap();
 
+            bench.job_in(JobState::Done).await;
+            assert!(bench.movies.join(FILED_AS).is_file());
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn filing_that_is_stopped_waits_to_be_asked_again() {
+            let bench = Bench::start(&[FISHER_KING], false);
+            let job = bench.job_in(JobState::WaitingForLibrary).await;
+
+            // Queued for the move, then stopped before it gets anywhere.
+            bench.engine.retry_job(&job.id).unwrap();
+            bench.engine.stop_filing(&job.id).unwrap();
+            bench
+                .engine
+                .use_movies_folder(&bench.movies, false)
+                .unwrap();
+
+            // The library is back, but a stopped job is not filed by itself.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let stopped = bench.job_in(JobState::FilingStopped).await;
+            assert!(stopped.main_file().is_some_and(|f| f.is_file()));
+            assert!(!bench.movies.join(FILED_AS).exists());
+            assert!(matches!(
+                bench.engine.stop_filing(&job.id),
+                Err(CommandError::WrongState)
+            ));
+
+            bench.engine.retry_job(&job.id).unwrap();
             bench.job_in(JobState::Done).await;
             assert!(bench.movies.join(FILED_AS).is_file());
             bench.engine.shutdown();
