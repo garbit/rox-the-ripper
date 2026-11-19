@@ -2164,13 +2164,22 @@ impl Engine {
         loop {
             self.promote_waiting().await;
             let mut filed = false;
+            // A sleeping Mac drops its network shares, which fails a copy onto
+            // a NAS part-way ("Input/output error", seen 2026-11-19 when the
+            // last disc of a sitting was being filed). Stay awake until the
+            // queue is empty.
+            let mut awake = None;
             while let Some(id) = self.next_to_file() {
                 if shutdown.is_cancelled() {
                     return;
                 }
+                if awake.is_none() && self.inner.options.keep_awake {
+                    awake = platform::KeepAwake::start();
+                }
                 self.file_job(&id).await;
                 filed |= self.job(&id).is_some_and(|job| job.state == JobState::Done);
             }
+            drop(awake);
             // Once per batch, so a run of discs does not start a scan each.
             if filed {
                 self.refresh_media_servers();
@@ -2316,6 +2325,15 @@ impl Engine {
             })
             .await
             .unwrap_or_else(|panic| Err(MoveError::Io(std::io::Error::other(panic))));
+            // A share that drops out mid-copy fails with whatever error the
+            // system picks. If the library has gone, that is the real story,
+            // and the job waits for it instead of failing.
+            let moved = match moved {
+                Err(MoveError::Io(_)) if check_library_root(&root).is_err() => {
+                    Err(MoveError::LibraryUnavailable(root.clone()))
+                }
+                other => other,
+            };
 
             let notice = match moved {
                 // Stopped by the user, who has been shown as much already.
