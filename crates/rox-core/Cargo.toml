@@ -22,7 +22,7 @@ sha2 = "0.11.0"
 strsim = "0.11.1"
 sys-locale = "0.3.2"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["process", "io-util", "rt", "macros", "time", "sync", "fs"] }
+tokio = { version = "1.54.1", features = ["process", "io-util", "rt", "macros", "time", "sync", "fs", "net"] }
 tokio-util = "0.7.20"
 walkdir = "2.5.0"
 

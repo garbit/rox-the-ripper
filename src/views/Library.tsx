@@ -113,6 +113,8 @@ export function Library() {
 
   const load = () =>
     void loading.run(async () => {
+      // Whatever the last reconnect came to, this read says how things are now.
+      setStillAway(false);
       readAt = version;
       // A newer read (something landed in the library meanwhile) takes
       // over: this one stops showing results and filling in posters.
@@ -263,8 +265,8 @@ export function Library() {
                 void reconnecting.run(async () => {
                   setStillAway(false);
                   const back = await backend.reconnectLibraries();
-                  setStillAway(!back);
                   if (back) load();
+                  else setStillAway(true);
                 })
               }
             >

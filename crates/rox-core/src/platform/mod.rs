@@ -84,16 +84,18 @@ pub struct NetworkShare {
     pub mount_point: PathBuf,
 }
 
-/// The connected network share `path` is on, if it is on one.
-pub fn network_share_holding(path: &Path) -> Option<NetworkShare> {
-    connected_shares()
-        .into_iter()
+/// Of `shares`, the one `path` is on: the most deeply mounted, when one share
+/// is mounted inside another.
+pub fn share_holding<'a>(shares: &'a [NetworkShare], path: &Path) -> Option<&'a NetworkShare> {
+    shares
+        .iter()
         .filter(|share| path.starts_with(&share.mount_point))
         .max_by_key(|share| share.mount_point.as_os_str().len())
 }
 
+/// Every network share connected right now. Blocking: it asks the system.
 #[cfg(target_os = "macos")]
-fn connected_shares() -> Vec<NetworkShare> {
+pub fn connected_shares() -> Vec<NetworkShare> {
     let Ok(output) = std::process::Command::new("/sbin/mount").output() else {
         return Vec::new();
     };
@@ -104,7 +106,7 @@ fn connected_shares() -> Vec<NetworkShare> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn connected_shares() -> Vec<NetworkShare> {
+pub fn connected_shares() -> Vec<NetworkShare> {
     Vec::new()
 }
 
@@ -132,11 +134,145 @@ fn share_in_mount_line(line: &str) -> Option<NetworkShare> {
     })
 }
 
+/// How an attempt to bring a share back ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareOutcome {
+    /// Connected where it was before.
+    Connected,
+    /// Its server did not answer; nothing was asked of the system.
+    Unreachable,
+    /// The server is there, but the share could not be put back in place:
+    /// the system refused (a password it does not have, say), or the old
+    /// mount is in the way. Trying again unasked would only repeat it.
+    Refused,
+}
+
+/// The server and port in a share's address: `smb://andy@nas/media` is
+/// `("nas", 445)`.
+fn share_server(url: &str) -> Option<(String, u16)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let port = match scheme {
+        "smb" => 445,
+        "afp" => 548,
+        _ => return None,
+    };
+    let authority = rest.split('/').next()?;
+    let host = authority.rsplit('@').next()?;
+    let (host, port) = match host.rsplit_once(':') {
+        Some((host, given)) if !host.contains(']') => (host, given.parse().ok()?),
+        _ => (host, port),
+    };
+    (!host.is_empty()).then(|| (host.to_owned(), port))
+}
+
+/// True when the share's server accepts a connection within a few seconds.
+/// Asks nothing of the user, unlike connecting the share itself.
+async fn share_server_answers(url: &str) -> bool {
+    let Some((host, port)) = share_server(url) else {
+        return false;
+    };
+    let connect = tokio::net::TcpStream::connect((host.as_str(), port));
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(4), connect).await,
+        Ok(Ok(_))
+    )
+}
+
+/// True when the folder can be listed. A share whose server has gone can
+/// leave its folder behind, failing or hanging on every read; a hang counts
+/// as unreadable.
+async fn folder_answers(dir: &Path) -> bool {
+    let dir = dir.to_owned();
+    let listing = tokio::task::spawn_blocking(move || std::fs::read_dir(&dir).is_ok());
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(10), listing).await,
+        Ok(Ok(true))
+    )
+}
+
+async fn shares_now() -> Vec<NetworkShare> {
+    tokio::task::spawn_blocking(connected_shares)
+        .await
+        .unwrap_or_default()
+}
+
+/// Bring `share` back where it was mounted.
+///
+/// With `ask` false nothing is put on screen unless the server is there to
+/// answer: a server that is switched off is found out quietly first. (If it
+/// answers but the keychain has no password for it, the system will still
+/// ask; the caller should not repeat that unasked.) With `ask` true the
+/// system is asked straight away, as a person pressing a button expects.
+///
+/// A mount that is still listed but no longer answers is taken down first,
+/// and a share the system puts somewhere else (`/Volumes/media-1`, when
+/// something is in the way) is taken down again and counted as refused, so
+/// extra copies do not pile up.
+#[cfg(target_os = "macos")]
+pub async fn restore_share(share: &NetworkShare, ask: bool) -> ShareOutcome {
+    let listed = shares_now()
+        .await
+        .into_iter()
+        .any(|s| s.mount_point == share.mount_point);
+    if listed {
+        if folder_answers(&share.mount_point).await {
+            // Already connected: whatever is wrong, connecting is not the cure.
+            return ShareOutcome::Connected;
+        }
+        if !unmount(&share.mount_point, true).await {
+            return ShareOutcome::Refused;
+        }
+    }
+    if !ask && !share_server_answers(&share.url).await {
+        return ShareOutcome::Unreachable;
+    }
+    if !connect_share(&share.url).await {
+        return ShareOutcome::Refused;
+    }
+    let landed: Vec<NetworkShare> = shares_now()
+        .await
+        .into_iter()
+        .filter(|s| s.url == share.url)
+        .collect();
+    if landed.iter().any(|s| s.mount_point == share.mount_point) {
+        return ShareOutcome::Connected;
+    }
+    for stray in landed {
+        unmount(&stray.mount_point, false).await;
+    }
+    ShareOutcome::Refused
+}
+
+#[cfg(not(target_os = "macos"))]
+pub async fn restore_share(_share: &NetworkShare, _ask: bool) -> ShareOutcome {
+    ShareOutcome::Refused
+}
+
+/// Take a share down. `force` is for one whose server has gone.
+#[cfg(target_os = "macos")]
+async fn unmount(mount_point: &Path, force: bool) -> bool {
+    let mut command = Command::new("/usr/sbin/diskutil");
+    command.arg("unmount");
+    if force {
+        command.arg("force");
+    }
+    command
+        .arg(mount_point)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(30), command.status()).await,
+        Ok(Ok(status)) if status.success()
+    )
+}
+
 /// Connect the share at `url` again, the way Finder's Connect to Server does:
 /// with the password saved in the keychain, or by asking for it. True when
 /// the system reports it connected. Gives up after a minute.
 #[cfg(target_os = "macos")]
-pub async fn connect_share(url: &str) -> bool {
+async fn connect_share(url: &str) -> bool {
     // The address goes inside an AppleScript string.
     let quoted = url.replace('\\', "\\\\").replace('"', "\\\"");
     let script = format!("mount volume \"{quoted}\"");
@@ -152,11 +288,6 @@ pub async fn connect_share(url: &str) -> bool {
         tokio::time::timeout(std::time::Duration::from_secs(60), run).await,
         Ok(Ok(status)) if status.success()
     )
-}
-
-#[cfg(not(target_os = "macos"))]
-pub async fn connect_share(_url: &str) -> bool {
-    false
 }
 
 /// Keeps the computer from going to sleep for as long as it is held. Sleep
@@ -427,15 +558,63 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_shares_server_is_read_from_its_address() {
+        let server = |url| super::share_server(url);
+        assert_eq!(
+            server("smb://andy@nas/media"),
+            Some(("nas".into(), 445))
+        );
+        assert_eq!(
+            server("afp://nas.local/My%20Films"),
+            Some(("nas.local".into(), 548))
+        );
+        assert_eq!(
+            server("smb://me@nas:4455/media"),
+            Some(("nas".into(), 4455))
+        );
+        assert_eq!(server("nfs://nas/media"), None);
+        assert_eq!(server("smb:///media"), None);
+    }
+
+    #[test]
+    fn a_folder_is_on_the_most_deeply_mounted_share() {
+        let share = |url: &str, at: &str| super::NetworkShare {
+            url: url.to_owned(),
+            mount_point: at.into(),
+        };
+        let shares = [
+            share("smb://nas/media", "/Volumes/media"),
+            share("smb://nas/films", "/Volumes/media/films"),
+        ];
+        let on = |path: &str| {
+            super::share_holding(&shares, std::path::Path::new(path)).map(|s| s.url.as_str())
+        };
+        assert_eq!(on("/Volumes/media/films/Alien"), Some("smb://nas/films"));
+        assert_eq!(on("/Volumes/media/tv"), Some("smb://nas/media"));
+        assert_eq!(on("/Volumes/mediaplayer"), None);
+        assert_eq!(on("/Users/me/Movies"), None);
+    }
+
     /// Connect a real share and read it back:
     /// `ROX_TEST_SHARE_URL=smb://me@nas/media cargo test -p rox-core a_real_share -- --ignored`
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     #[ignore = "needs a reachable network share named by ROX_TEST_SHARE_URL"]
     async fn a_real_share_is_connected_and_recognised() {
         let url = std::env::var("ROX_TEST_SHARE_URL").expect("ROX_TEST_SHARE_URL");
+        assert!(
+            super::share_server_answers(&url).await,
+            "no answer from {url}"
+        );
         assert!(super::connect_share(&url).await, "the system refused {url}");
         let shares = super::connected_shares();
-        assert!(shares.iter().any(|s| s.url == url), "{shares:?}");
+        let share = shares.iter().find(|s| s.url == url).expect("listed");
+        // Already in place, so there is nothing to do and nothing is disturbed.
+        assert_eq!(
+            super::restore_share(share, false).await,
+            super::ShareOutcome::Connected
+        );
     }
 
     #[cfg(target_os = "macos")]

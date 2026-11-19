@@ -211,6 +211,8 @@ struct Inner {
     wake: Notify,
     /// Wakes the filing queue.
     filing: Notify,
+    /// Held while a library's network share is being connected again.
+    reconnecting: tokio::sync::Mutex<()>,
     shutdown: CancellationToken,
     warnings: Vec<String>,
     /// Raised by any MakeMKV run that is told its key has expired.
@@ -249,6 +251,11 @@ struct Shared {
     /// When a library's share was last asked to connect again, so a NAS that
     /// is switched off is not asked every few seconds.
     reconnect_tried: Option<Instant>,
+    /// An unasked attempt was refused; no more until a person asks or the
+    /// library is seen again.
+    reconnect_refused: bool,
+    /// When the libraries' shares were last noted, and for which folders.
+    shares_noted: Option<(Instant, [PathBuf; 2])>,
 }
 
 /// A finished disc left in the drive, as MakeMKV last confirmed it.
@@ -447,11 +454,14 @@ impl Engine {
                     resting: None,
                     refusal: None,
                     reconnect_tried: None,
+                    reconnect_refused: false,
+                    shares_noted: None,
                 }),
                 save_lock: Mutex::new(()),
                 events,
                 wake: Notify::new(),
                 filing: Notify::new(),
+                reconnecting: tokio::sync::Mutex::new(()),
                 shutdown: CancellationToken::new(),
                 warnings,
                 key_expired: Arc::default(),
@@ -2170,10 +2180,7 @@ impl Engine {
     async fn filing_loop(&self) {
         let shutdown = &self.inner.shutdown;
         loop {
-            if self.inner.options.reconnect_shares {
-                let engine = self.clone();
-                let _ = tokio::task::spawn_blocking(move || engine.remember_shares()).await;
-            }
+            self.remember_shares_if_due().await;
             self.promote_waiting().await;
             let mut filed = false;
             // A sleeping Mac drops its network shares, which fails a copy onto
@@ -2221,18 +2228,17 @@ impl Engine {
         self.inner.paths.jobs.with_file_name("shares.json")
     }
 
-    /// Note which network share each library folder is on, while it is
-    /// connected. Blocking: it asks the system what is mounted.
+    /// Bring the note of which network share each library folder is on up
+    /// to date. Blocking: it asks the system what is mounted.
     fn remember_shares(&self) {
         let settings = self.settings();
+        let dirs = [settings.movies_dir, settings.shows_dir];
         let path = self.shares_file();
-        let mut known = load_shares(&path);
-        let before = known.clone();
-        for dir in [&settings.movies_dir, &settings.shows_dir] {
-            if let Some(share) = platform::network_share_holding(dir) {
-                known.insert(share.mount_point, share.url);
-            }
-        }
+        let before = load_shares(&path);
+        let mut known = before.clone();
+        note_shares(&mut known, &dirs, &platform::connected_shares(), &|dir| {
+            check_library_root(dir).is_ok()
+        });
         if known != before
             && let Ok(json) = serde_json::to_vec_pretty(&known)
             && let Err(error) = write_atomic(&path, &json, Access::Private)
@@ -2241,58 +2247,116 @@ impl Engine {
         }
     }
 
-    /// Connect again any network share a library folder was on and is
-    /// missing from. True when a library that was missing is back.
-    ///
-    /// Asked for by a person (`now`), it is tried at once; otherwise at most
-    /// once every [`RECONNECT_EVERY`].
-    pub async fn reconnect_libraries(&self, now: bool) -> bool {
+    /// [`Engine::remember_shares`], when the library folders have changed
+    /// since it last ran or it has not run for a while.
+    async fn remember_shares_if_due(&self) {
         if !self.inner.options.reconnect_shares {
+            return;
+        }
+        let settings = self.settings();
+        let dirs = [settings.movies_dir, settings.shows_dir];
+        {
+            let mut shared = self.lock();
+            let fresh = shared
+                .shares_noted
+                .as_ref()
+                .is_some_and(|(at, noted)| *noted == dirs && at.elapsed() < REMEMBER_SHARES_EVERY);
+            if fresh {
+                return;
+            }
+            shared.shares_noted = Some((Instant::now(), dirs));
+        }
+        let engine = self.clone();
+        let _ = tokio::task::spawn_blocking(move || engine.remember_shares()).await;
+    }
+
+    /// Connect again the network share of any library folder that cannot be
+    /// read, because a person asked. True when every library folder can be
+    /// read afterwards, whether or not anything had to be connected.
+    pub async fn reconnect_libraries(&self) -> bool {
+        self.reconnect(true).await
+    }
+
+    /// The same, unasked and out of the filing queue's way: it can take a
+    /// minute, and films bound for a library that is there should not wait.
+    fn reconnect_in_background(&self) {
+        let engine = self.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = engine.inner.shutdown.cancelled() => {}
+                _ = engine.reconnect(false) => {}
+            }
+        });
+    }
+
+    async fn reconnect(&self, asked: bool) -> bool {
+        // One attempt at a time: two at once can mount a share twice.
+        let _turn = if asked {
+            self.inner.reconnecting.lock().await
+        } else {
+            match self.inner.reconnecting.try_lock() {
+                Ok(turn) => turn,
+                Err(_) => return false,
+            }
+        };
+        // Unasked, at most every so often: looking at a dead share is slow
+        // in itself.
+        let held_off = |shared: &Shared| {
+            shared.reconnect_refused
+                || shared
+                    .reconnect_tried
+                    .is_some_and(|at| at.elapsed() < RECONNECT_EVERY)
+        };
+        if !asked && held_off(&self.lock()) {
             return false;
         }
         let settings = self.settings();
         let dirs = [settings.movies_dir, settings.shows_dir];
         let path = self.shares_file();
-        let wanted = tokio::task::spawn_blocking({
+        let (missing, shares) = tokio::task::spawn_blocking({
             let dirs = dirs.clone();
             move || {
-                let known = load_shares(&path);
-                let mut urls = BTreeSet::new();
-                for dir in dirs.iter().filter(|dir| check_library_root(dir).is_err()) {
-                    if let Some((_, url)) = known.iter().find(|(mount, _)| dir.starts_with(mount)) {
-                        urls.insert(url.clone());
-                    }
-                }
-                urls
+                let missing: Vec<PathBuf> = dirs
+                    .into_iter()
+                    .filter(|dir| check_library_root(dir).is_err())
+                    .collect();
+                let shares = shares_to_connect(&load_shares(&path), &missing);
+                (missing, shares)
             }
         })
         .await
         .unwrap_or_default();
-        if wanted.is_empty() {
+        if missing.is_empty() {
+            // Nothing is missing (any more).
+            return true;
+        }
+        if shares.is_empty() || !self.inner.options.reconnect_shares {
             return false;
         }
-        {
-            let mut shared = self.lock();
-            let recently = shared
-                .reconnect_tried
-                .is_some_and(|at| at.elapsed() < RECONNECT_EVERY);
-            if recently && !now {
-                return false;
-            }
-            shared.reconnect_tried = Some(Instant::now());
+        if !asked {
+            self.lock().reconnect_tried = Some(Instant::now());
         }
-        for url in &wanted {
-            platform::connect_share(url).await;
+        let before = missing.len();
+        let mut refused = false;
+        for share in &shares {
+            let outcome = platform::restore_share(share, asked).await;
+            refused |= outcome == platform::ShareOutcome::Refused;
         }
-        let back = tokio::task::spawn_blocking(move || {
-            dirs.iter().any(|dir| check_library_root(dir).is_ok())
-        })
-        .await
-        .unwrap_or(false);
-        if back {
+        // Refused with nobody asking: the system may have put a question on
+        // screen. Not again until a person asks or the library is seen back.
+        self.lock().reconnect_refused = refused && !asked;
+
+        let still_missing = tokio::task::spawn_blocking(move || {
+            missing
+                .into_iter()
+                .filter(|dir| check_library_root(dir).is_err())
+                .count()
+        });
+        let now = still_missing.await.unwrap_or(usize::MAX);
+        if now < before {
             self.inner.filing.notify_one();
         }
-        back
+        now == 0
     }
 
     /// Queue jobs that were waiting for a library folder, if it is back.
@@ -2307,8 +2371,8 @@ impl Engine {
         if waiting.is_empty() {
             return;
         }
-        self.reconnect_libraries(false).await;
-        // A dead network share can take a long time to answer.
+        // A dead network share can take a long time to answer, so each
+        // folder is looked at once a pass.
         let settings = self.settings();
         let (movies, shows) = (settings.movies_dir, settings.shows_dir);
         let (movies_back, shows_back) = tokio::task::spawn_blocking(move || {
@@ -2319,8 +2383,14 @@ impl Engine {
         })
         .await
         .unwrap_or((false, false));
+        let here = |into_shows: bool| if into_shows { shows_back } else { movies_back };
+        if waiting.iter().any(|(_, into_shows)| !here(*into_shows)) {
+            self.reconnect_in_background();
+        } else {
+            self.lock().reconnect_refused = false;
+        }
         for (id, into_shows) in waiting {
-            if (into_shows && shows_back) || (!into_shows && movies_back) {
+            if here(into_shows) {
                 self.update_job(&id, |job| {
                     if job.state == JobState::WaitingForLibrary {
                         job.state = JobState::Moving;
@@ -2532,6 +2602,10 @@ impl Engine {
 /// How often a library's missing network share is asked to connect again.
 const RECONNECT_EVERY: Duration = Duration::from_secs(120);
 
+/// How often the note of the libraries' shares is brought up to date while
+/// the library folders stay the same.
+const REMEMBER_SHARES_EVERY: Duration = Duration::from_secs(600);
+
 /// The network shares noted by [`Engine::remember_shares`]: where each is
 /// mounted, and the address to connect it by.
 fn load_shares(path: &Path) -> BTreeMap<PathBuf, String> {
@@ -2539,6 +2613,56 @@ fn load_shares(path: &Path) -> BTreeMap<PathBuf, String> {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
+}
+
+/// Bring the note of shares up to date for the library folders `dirs`, given
+/// the shares `connected` now and whether each folder is `readable`.
+///
+/// A folder on a share has that share noted. A folder that can be read and
+/// is not on a share has moved to a local disk, so an old note for its path
+/// is dropped: connecting the old share there later would file rips in the
+/// wrong place. A folder that cannot be read keeps whatever was noted, which
+/// is what will bring it back. Notes for folders no longer in use are dropped.
+fn note_shares(
+    known: &mut BTreeMap<PathBuf, String>,
+    dirs: &[PathBuf],
+    connected: &[platform::NetworkShare],
+    readable: &dyn Fn(&Path) -> bool,
+) {
+    for dir in dirs {
+        match platform::share_holding(connected, dir) {
+            Some(share) => {
+                known.retain(|mount, _| !dir.starts_with(mount));
+                known.insert(share.mount_point.clone(), share.url.clone());
+            }
+            None if readable(dir) => known.retain(|mount, _| !dir.starts_with(mount)),
+            None => {}
+        }
+    }
+    known.retain(|mount, _| dirs.iter().any(|dir| dir.starts_with(mount)));
+}
+
+/// The noted shares that hold the `missing` folders, each once.
+fn shares_to_connect(
+    known: &BTreeMap<PathBuf, String>,
+    missing: &[PathBuf],
+) -> Vec<platform::NetworkShare> {
+    let noted: Vec<platform::NetworkShare> = known
+        .iter()
+        .map(|(mount_point, url)| platform::NetworkShare {
+            url: url.clone(),
+            mount_point: mount_point.clone(),
+        })
+        .collect();
+    let mut wanted: Vec<platform::NetworkShare> = Vec::new();
+    for dir in missing {
+        if let Some(share) = platform::share_holding(&noted, dir)
+            && !wanted.contains(share)
+        {
+            wanted.push(share.clone());
+        }
+    }
+    wanted
 }
 
 /// A film disc whose one title was not identified with confidence: the only
@@ -4172,6 +4296,99 @@ fi
 
             bench.job_in(JobState::Done).await;
             assert!(bench.movies.join(FILED_AS).is_file());
+            bench.engine.shutdown();
+        }
+
+        fn share(url: &str, at: &str) -> platform::NetworkShare {
+            platform::NetworkShare {
+                url: url.to_owned(),
+                mount_point: at.into(),
+            }
+        }
+
+        #[test]
+        fn a_librarys_share_is_noted_and_forgotten_when_the_library_moves() {
+            let nas = [share("smb://andy@nas/media", "/Volumes/media")];
+            let dirs = [
+                PathBuf::from("/Volumes/media/movies"),
+                PathBuf::from("/Users/me/Shows"),
+            ];
+            let mut known = BTreeMap::new();
+            note_shares(&mut known, &dirs, &nas, &|_| true);
+            assert_eq!(
+                known,
+                BTreeMap::from([(
+                    PathBuf::from("/Volumes/media"),
+                    "smb://andy@nas/media".to_owned()
+                )])
+            );
+
+            // The share drops out: the note is what brings it back, so it stays.
+            note_shares(&mut known, &dirs, &[], &|dir| !dir.starts_with("/Volumes"));
+            assert_eq!(known.len(), 1);
+
+            // A USB drive of the same name takes its place and can be read:
+            // the old share must not be connected over it later.
+            note_shares(&mut known, &dirs, &[], &|_| true);
+            assert!(known.is_empty(), "{known:?}");
+
+            // A library moved elsewhere takes its note with it.
+            note_shares(&mut known, &dirs, &nas, &|_| true);
+            let moved = [
+                PathBuf::from("/Users/me/Movies"),
+                PathBuf::from("/Users/me/Shows"),
+            ];
+            note_shares(&mut known, &moved, &nas, &|_| false);
+            assert!(known.is_empty(), "{known:?}");
+        }
+
+        #[test]
+        fn only_the_shares_of_missing_folders_are_connected_each_once() {
+            let known = BTreeMap::from([
+                (
+                    PathBuf::from("/Volumes/media"),
+                    "smb://nas/media".to_owned(),
+                ),
+                (
+                    PathBuf::from("/Volumes/media/films"),
+                    "smb://nas/films".to_owned(),
+                ),
+                (
+                    PathBuf::from("/Volumes/other"),
+                    "smb://nas/other".to_owned(),
+                ),
+            ]);
+            let missing = [
+                PathBuf::from("/Volumes/media/films/all"),
+                PathBuf::from("/Volumes/media/tv"),
+                PathBuf::from("/Volumes/media/tv-more"),
+                PathBuf::from("/Users/me/Movies"),
+            ];
+            assert_eq!(
+                shares_to_connect(&known, &missing),
+                vec![
+                    share("smb://nas/films", "/Volumes/media/films"),
+                    share("smb://nas/media", "/Volumes/media"),
+                ]
+            );
+            assert!(shares_to_connect(&known, &[]).is_empty());
+        }
+
+        #[tokio::test]
+        async fn asking_to_reconnect_reports_whether_the_libraries_can_be_read() {
+            let bench = Bench::start(&[FISHER_KING], false);
+            bench.job_in(JobState::WaitingForLibrary).await;
+            // The films folder is missing and no share is noted for it.
+            assert!(!bench.engine.reconnect_libraries().await);
+
+            // Back by other means: nothing to connect, and that is good news.
+            bench
+                .engine
+                .use_movies_folder(&bench.movies, false)
+                .unwrap();
+            fs::create_dir_all(&bench.engine.settings().shows_dir).unwrap();
+            mark_library_root(&bench.engine.settings().shows_dir).unwrap();
+            assert!(bench.engine.reconnect_libraries().await);
             bench.engine.shutdown();
         }
 

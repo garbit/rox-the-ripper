@@ -588,11 +588,11 @@ fn discard_job(app: State<'_, App>, job_id: String) -> CommandResult<()> {
     app.engine.discard_job(&job_id).map_err(text)
 }
 
-/// Connect the libraries' network shares again. True when a library that
-/// was missing is back.
+/// Connect the libraries' network shares again. True when every library
+/// folder can be read afterwards.
 #[tauri::command]
 async fn reconnect_libraries(app: State<'_, App>) -> CommandResult<bool> {
-    Ok(app.engine.reconnect_libraries(true).await)
+    Ok(app.engine.reconnect_libraries().await)
 }
 
 #[tauri::command]
