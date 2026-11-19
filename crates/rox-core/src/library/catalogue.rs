@@ -5,11 +5,13 @@
 //! `Series (Year) [tmdbid-N]/Season 02/… S02E03.mkv` for episodes. Anything
 //! else is still listed, without an id, so it can be organised.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::mover::LIBRARY_MARKER;
 use super::shows::find_episode_code;
@@ -250,16 +252,99 @@ fn name_of(path: &Path) -> String {
 
 fn video(path: &Path) -> Option<VideoFile> {
     let meta = fs::metadata(path).ok()?;
+    let size_bytes = meta.len();
+    let added_unix = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
     Some(VideoFile {
         path: path.to_owned(),
-        size_bytes: meta.len(),
-        duration_secs: probe(path).ok().and_then(|i| i.duration_secs),
-        added_unix: meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_secs()),
+        size_bytes,
+        duration_secs: duration_of(path, size_bytes, added_unix),
+        added_unix,
     })
+}
+
+/// A file's running time, as last read, and the size and modification time
+/// it had then: if either has changed, it is read again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct KnownDuration {
+    size: u64,
+    modified: u64,
+    secs: Option<u32>,
+}
+
+/// Running times already read, by file. Reading one means opening the file,
+/// which on a network share is several round trips; a library of hundreds of
+/// files, read again on every visit to the Library page while a film is being
+/// copied over the same Wi-Fi, took minutes (2026-11-19).
+static DURATIONS: Mutex<BTreeMap<PathBuf, KnownDuration>> = Mutex::new(BTreeMap::new());
+
+fn durations() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, KnownDuration>> {
+    DURATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn duration_of(path: &Path, size: u64, modified: u64) -> Option<u32> {
+    if let Some(known) = durations().get(path)
+        && known.size == size
+        && known.modified == modified
+    {
+        return known.secs;
+    }
+    let secs = probe(path).ok().and_then(|i| i.duration_secs);
+    durations().insert(
+        path.to_owned(),
+        KnownDuration {
+            size,
+            modified,
+            secs,
+        },
+    );
+    secs
+}
+
+/// Running times saved by [`save_durations`], added to those already known.
+/// A missing or unreadable file just means they are read from the videos.
+pub fn load_durations(path: &Path) {
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(saved) = serde_json::from_str::<BTreeMap<PathBuf, KnownDuration>>(&text) else {
+        return;
+    };
+    let mut known = durations();
+    for (file, duration) in saved {
+        known.entry(file).or_insert(duration);
+    }
+}
+
+/// Save the running times known for the files in `catalogue`. Files no
+/// longer in the library are left out, so the record does not grow forever.
+pub fn save_durations(path: &Path, catalogue: &Catalogue) -> std::io::Result<()> {
+    let present: std::collections::BTreeSet<&Path> = catalogue
+        .films
+        .iter()
+        .flat_map(|f| f.files.iter())
+        .chain(
+            catalogue
+                .shows
+                .iter()
+                .flat_map(|s| s.seasons.iter())
+                .flat_map(|s| s.episodes.iter())
+                .flat_map(|e| std::iter::once(&e.file).chain(e.copies.iter())),
+        )
+        .map(|v| v.path.as_path())
+        .collect();
+    let kept: BTreeMap<PathBuf, KnownDuration> = durations()
+        .iter()
+        .filter(|(file, _)| present.contains(file.as_path()))
+        .map(|(file, d)| (file.clone(), *d))
+        .collect();
+    let json = serde_json::to_string(&kept).map_err(std::io::Error::other)?;
+    crate::fsutil::write_atomic(path, json.as_bytes(), crate::fsutil::Access::Normal)
 }
 
 fn film(folder: &Path) -> Option<FilmEntry> {
@@ -604,6 +689,59 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[test]
+    fn a_running_time_is_read_once_until_the_file_changes() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("Film.mkv");
+        // Not a real video, so reading it finds no running time.
+        fs::write(&file, b"not a video").unwrap();
+        assert_eq!(duration_of(&file, 11, 5), None);
+        // Remembered as read: a different answer saved for the same size and
+        // time is believed without opening the file.
+        durations().insert(
+            file.clone(),
+            KnownDuration {
+                size: 11,
+                modified: 5,
+                secs: Some(60),
+            },
+        );
+        assert_eq!(duration_of(&file, 11, 5), Some(60));
+        // Changed since: read again.
+        assert_eq!(duration_of(&file, 12, 5), None);
+
+        // Saved for files still in the library, and loaded back.
+        let saved = dir.path().join("durations.json");
+        durations().insert(
+            file.clone(),
+            KnownDuration {
+                size: 12,
+                modified: 5,
+                secs: Some(90),
+            },
+        );
+        let video = VideoFile {
+            path: file.clone(),
+            size_bytes: 12,
+            duration_secs: Some(90),
+            added_unix: 5,
+        };
+        let catalogue = Catalogue {
+            films: vec![FilmEntry {
+                folder: dir.path().to_owned(),
+                name: parse_name("Film"),
+                files: vec![video],
+                extras: 0,
+            }],
+            shows: Vec::new(),
+            unavailable: Vec::new(),
+        };
+        save_durations(&saved, &catalogue).unwrap();
+        durations().remove(&file);
+        load_durations(&saved);
+        assert_eq!(duration_of(&file, 12, 5), Some(90));
+    }
 
     #[test]
     fn ids_are_read_from_the_right_place_whatever_the_letters() {

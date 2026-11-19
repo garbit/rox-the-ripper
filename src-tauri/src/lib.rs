@@ -820,11 +820,18 @@ fn catalogue_cache(paths: &AppPaths) -> PathBuf {
 async fn library_catalogue(app: State<'_, App>) -> CommandResult<CatalogueView> {
     let settings = app.engine.settings();
     let cache_path = catalogue_cache(app.engine.paths());
+    let durations_path = cache_path.with_file_name("durations-cache.json");
     let (catalogue, cache) = tauri::async_runtime::spawn_blocking(move || {
-        (
-            scan_catalogue(&settings.movies_dir, &settings.shows_dir),
-            catalogue::load_cache(&cache_path),
-        )
+        // Running times are kept between reads: reading one opens the file,
+        // slow over a network share.
+        catalogue::load_durations(&durations_path);
+        let catalogue = scan_catalogue(&settings.movies_dir, &settings.shows_dir);
+        if catalogue.unavailable.is_empty()
+            && let Err(error) = catalogue::save_durations(&durations_path, &catalogue)
+        {
+            eprintln!("rox: could not save the library's running times: {error}");
+        }
+        (catalogue, catalogue::load_cache(&cache_path))
     })
     .await
     .map_err(text)?;
