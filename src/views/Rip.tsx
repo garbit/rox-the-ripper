@@ -34,6 +34,14 @@ export function Rip() {
   const { activity } = status;
 
   const current = activity.kind === "working" ? jobs.find((j) => j.id === activity.job_id) : undefined;
+  // MakeMKV can go quiet for minutes (unlocking a disc), so the clock keeps
+  // going between its updates rather than waiting for the next one.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (activity.kind !== "working") return;
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, [activity.kind]);
   const run = (work: () => Promise<unknown>) => () => void action.run(work);
 
   const scene = ((): Scene => {
@@ -177,7 +185,7 @@ export function Rip() {
         };
 
       case "working":
-        return working(current, current ? progress[current.id] : undefined, (
+        return working(current, current ? progress[current.id] : undefined, now, (
           <ConfirmButton
             label="Stop ripping"
             icon="stop"
@@ -302,6 +310,13 @@ function bytesRead(job: Job, progress: Progress | undefined): { done: number; to
   return { done: fraction * total, total };
 }
 
+/** Seconds since the step began: as last reported, plus the time since. */
+function runningFor(progress: Progress | undefined, now: number): number | undefined {
+  if (progress?.elapsed_secs == null) return undefined;
+  const since = progress.received_at != null ? Math.max(0, Math.floor((now - progress.received_at) / 1000)) : 0;
+  return progress.elapsed_secs + since;
+}
+
 const UNLOCKING = "Unlocking the disc";
 /** Shown beside it: the step is silent, and long enough on some discs to look stuck. */
 const UNLOCKING_NOTE = "Some discs take ten minutes or so to unlock. Nothing is stuck.";
@@ -318,14 +333,14 @@ function preparing(progress: Progress | undefined): string {
   return progress?.task || "Opening the disc";
 }
 
-function working(job: Job | undefined, progress: Progress | undefined, stop: ReactNode): Scene {
+function working(job: Job | undefined, progress: Progress | undefined, now: number, stop: ReactNode): Scene {
   if (!job) {
     return { disc: "spinning", fraction: null, headline: "Working on a disc" };
   }
   const name = jobName(job);
   const base = { disc: "spinning" as const, actions: stop };
   const phase = progress?.phase_fraction ?? null;
-  const elapsed = progress?.elapsed_secs;
+  const elapsed = runningFor(progress, now);
 
   // Copying the whole disc before reading it ("Unlock each DVD once").
   if (job.state === "scanning" && progress?.stage === "rip" && progress.active_secs != null) {

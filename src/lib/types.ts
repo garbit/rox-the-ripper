@@ -218,6 +218,8 @@ export interface Progress {
   /** Bytes copied so far, and in all (unwanted titles a one-run rip copies count too). */
   bytes_done?: number | null;
   bytes_total?: number | null;
+  /** When the window received this (milliseconds), set by the window itself. */
+  received_at?: number;
 }
 
 export interface Notice {

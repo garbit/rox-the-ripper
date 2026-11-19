@@ -61,7 +61,10 @@ function reduce(state: State, action: Action): State {
           return { ...state, jobs: withJob(state.jobs, job), progress };
         }
         case "progress":
-          return { ...state, progress: { ...state.progress, [event.data.job_id]: event.data } };
+          return {
+            ...state,
+            progress: { ...state.progress, [event.data.job_id]: { ...event.data, received_at: Date.now() } },
+          };
         case "notice":
           return state;
       }
