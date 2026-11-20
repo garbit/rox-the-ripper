@@ -158,11 +158,14 @@ fn move_unless(
         fs::create_dir_all(parent)?;
     }
 
-    let outcome = if place_without_replacing(source, dest)? {
-        MoveOutcome::Renamed
-    } else {
-        copy_verify_place(source, dest, on_progress, stop)?;
-        MoveOutcome::Copied
+    let outcome = match place_without_replacing(source, dest)? {
+        // The rename took the old name with it: nothing is left to remove.
+        Placed::Moved => return Ok(MoveOutcome::Renamed),
+        Placed::Linked => MoveOutcome::Renamed,
+        Placed::No => {
+            copy_verify_place(source, dest, on_progress, stop)?;
+            MoveOutcome::Copied
+        }
     };
     // If the original cannot be removed (open in a player, a read-only
     // share), take the new copy back out: a move is all or nothing, so the
@@ -185,19 +188,53 @@ fn listed_exactly(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// How [`place_without_replacing`] got `source`'s data to `dest`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Placed {
+    /// `dest` is a second name for the data; `source` is still there.
+    Linked,
+    /// `source` was renamed to `dest` and is gone.
+    Moved,
+    /// The two paths are on different volumes, so the caller must copy.
+    No,
+}
+
 /// Make `dest` refer to `source`'s data on the same volume, failing rather
-/// than replacing an existing file. Returns `false` when the two paths are on
-/// different volumes (or the volume cannot link), so the caller must copy.
+/// than replacing an existing file.
 ///
-/// A hard link is used because creating one is atomic and refuses to replace
-/// an existing name on every platform, which a plain rename does not.
-fn place_without_replacing(source: &Path, dest: &Path) -> Result<bool, MoveError> {
-    match fs::hard_link(source, dest) {
-        Ok(()) => Ok(true),
+/// A hard link is tried first because creating one is atomic and refuses to
+/// replace an existing name on every platform, which a plain rename does not.
+fn place_without_replacing(source: &Path, dest: &Path) -> Result<Placed, MoveError> {
+    place_by(source, dest, |from, to| fs::hard_link(from, to))
+}
+
+/// [`place_without_replacing`], with the hard link made by `link`.
+///
+/// A volume that cannot hard-link (most network shares, exFAT) still renames
+/// within itself in an instant. Copying instead would send a whole film over
+/// the network and back, so there the file is renamed, after a look that
+/// nothing is at `dest`. Across volumes the rename fails and the answer is
+/// [`Placed::No`].
+fn place_by(
+    source: &Path,
+    dest: &Path,
+    link: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> Result<Placed, MoveError> {
+    match link(source, dest) {
+        Ok(()) => Ok(Placed::Linked),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             Err(MoveError::Conflict(dest.to_owned()))
         }
-        Err(_) => Ok(false),
+        Err(_) => {
+            if dest.symlink_metadata().is_ok() {
+                return Err(MoveError::Conflict(dest.to_owned()));
+            }
+            Ok(if fs::rename(source, dest).is_ok() {
+                Placed::Moved
+            } else {
+                Placed::No
+            })
+        }
     }
 }
 
@@ -216,15 +253,12 @@ fn copy_verify_place(
         if hash_file(&part, stop)? != source_hash {
             return Err(MoveError::VerifyFailed(dest.to_owned()));
         }
-        if !place_without_replacing(&part, dest)? {
-            // The volume cannot hard-link (exFAT, some network shares).
-            if dest.exists() {
-                return Err(MoveError::Conflict(dest.to_owned()));
-            }
-            fs::rename(&part, dest)?;
-            return Ok(());
+        match place_without_replacing(&part, dest)? {
+            Placed::Linked => fs::remove_file(&part)?,
+            Placed::Moved => {}
+            // The rename failed; ask again so its reason is reported.
+            Placed::No => fs::rename(&part, dest)?,
         }
-        fs::remove_file(&part)?;
         Ok(())
     })();
 
@@ -569,6 +603,64 @@ mod tests {
         // Marking twice is harmless.
         mark_library_root(&s.library).unwrap();
         check_library_root(&s.library).unwrap();
+    }
+
+    fn no_links(_: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    #[test]
+    fn a_volume_without_hard_links_renames_instead_of_copying() {
+        let s = setup();
+        let source = file(&s.library, "old.mkv", b"film");
+        let dest = s.library.join("new.mkv");
+
+        assert_eq!(place_by(&source, &dest, no_links).unwrap(), Placed::Moved);
+
+        assert!(!source.exists());
+        assert_eq!(fs::read(&dest).unwrap(), b"film");
+    }
+
+    #[test]
+    fn a_rename_without_hard_links_replaces_nothing() {
+        let s = setup();
+        let source = file(&s.library, "old.mkv", b"film");
+        let dest = file(&s.library, "new.mkv", b"another film");
+
+        let result = place_by(&source, &dest, no_links);
+
+        assert!(matches!(result, Err(MoveError::Conflict(_))));
+        assert_eq!(fs::read(&source).unwrap(), b"film");
+        assert_eq!(fs::read(&dest).unwrap(), b"another film");
+    }
+
+    /// A rename within a share must not copy the file there and back:
+    /// `ROX_TEST_SHARE=/Volumes/media cargo test -p rox-core within_a_share -- --ignored`
+    #[test]
+    #[ignore = "needs a mounted network share named by ROX_TEST_SHARE"]
+    fn a_file_is_renamed_within_a_share() {
+        let share = PathBuf::from(std::env::var_os("ROX_TEST_SHARE").expect("ROX_TEST_SHARE"));
+        let folder = TempDir::with_prefix_in(".rox-test-", &share).unwrap();
+        let source = folder.path().join("Old (1999)").join("Old (1999).mkv");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, vec![7u8; COPY_BUFFER + 5]).unwrap();
+        let dest = folder.path().join("New (2000)").join("New (2000).mkv");
+
+        let outcome = move_without_replacing(&source, &dest, &mut |_, _| {
+            panic!("a rename within a share copied the file")
+        })
+        .unwrap();
+
+        assert_eq!(outcome, MoveOutcome::Renamed);
+        assert!(!source.exists());
+        assert_eq!(fs::metadata(&dest).unwrap().len(), (COPY_BUFFER + 5) as u64);
+
+        // And nothing already there is replaced.
+        let other = folder.path().join("other.mkv");
+        fs::write(&other, b"different").unwrap();
+        let clash = move_without_replacing(&other, &dest, &mut |_, _| {});
+        assert!(matches!(clash, Err(MoveError::Conflict(_))));
+        assert!(other.exists());
     }
 
     /// Network shares refuse things a local disk allows (hard links, macOS's
