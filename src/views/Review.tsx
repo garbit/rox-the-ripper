@@ -4,7 +4,7 @@ import { Banner, ConfirmButton, Empty, Page, PathText, RevealButton, useAction }
 import { reviewExplanation, reviewHeadline, tvDoubtCopy } from "../lib/copy";
 import { dayLabel, filmName, jobName, plural, runtime, size, timeOfDay } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
-import type { DiscDbFinding, Job, MovieChoice } from "../lib/types";
+import type { DiscDbFinding, Job, JoinOffer, MovieChoice } from "../lib/types";
 
 const DISCDB_CONTRIBUTE = "https://thediscdb.com/contribute";
 
@@ -118,6 +118,7 @@ function ReviewDetail({ job }: { job: Job }) {
 
       <TurnOnDiscDb job={job} />
       <LookUpAgain job={job} />
+      <JoinOntoFilm job={job} />
 
       {ripped.length > 1 && (
         <section className="review__block">
@@ -188,6 +189,71 @@ function ReviewDetail({ job }: { job: Job }) {
         </div>
       </footer>
     </article>
+  );
+}
+
+/**
+ * A film that came on several discs: when a rip is held because its film is
+ * already in the library, offer to join it onto the end of that file.
+ */
+function JoinOntoFilm({ job }: { job: Job }) {
+  const { backend } = useApp();
+  const action = useAction();
+  const [offer, setOffer] = useState<JoinOffer | null>(null);
+  const [asked, setAsked] = useState(0);
+  const eligible = job.review === "conflict" && job.kind === "movie";
+  useEffect(() => {
+    if (!eligible) return;
+    let live = true;
+    backend.joinOffer(job.id).then(
+      (found) => live && setOffer(found),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [backend, job.id, eligible, asked]);
+  if (!eligible || !offer) return null;
+
+  const { film_secs: film, part_secs: part } = offer;
+  return (
+    <section className="review__block review__offer">
+      <h3>Is this the next disc of the same film?</h3>
+      <p className="muted">
+        {film != null && part != null
+          ? `The film in your library runs ${runtime(film)} and this rip runs ${runtime(part)}. `
+          : ""}
+        If the film came on more than one disc, RoxTheRipper can join this rip onto the end of the one in your
+        library, making a single file{film != null && part != null ? ` of ${runtime(film + part)}` : ""}. The
+        picture and sound are copied as they are, not re-encoded. Put the discs in in order: this one goes on
+        the end.
+      </p>
+      {offer.mkvmerge ? (
+        <div className="review__discdb">
+          <ConfirmButton
+            label={action.busy ? "Joining…" : "Join onto the end"}
+            icon="check"
+            outlined
+            danger={false}
+            cancelLabel="Not now"
+            confirmLabel="Join them into one file"
+            disabled={action.busy}
+            onConfirm={() => void action.run(() => backend.joinPart(job.id))}
+          />
+          {action.busy && <span className="muted">This takes a few minutes. You can carry on ripping.</span>}
+          {action.error && <span className="review__error">{action.error}</span>}
+        </div>
+      ) : (
+        <div className="review__discdb">
+          <span className="muted">
+            Joining needs MKVToolNix, which isn't installed. In Terminal: <code>brew install mkvtoolnix</code>
+          </span>
+          <button type="button" className="btn btn--sm" onClick={() => setAsked((n) => n + 1)}>
+            Check again
+          </button>
+        </div>
+      )}
+    </section>
   );
 }
 

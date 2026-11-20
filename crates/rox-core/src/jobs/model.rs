@@ -81,6 +81,17 @@ pub enum ReviewReason {
     Conflict,
 }
 
+/// What joining a rip onto the film already filed under its name involves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct JoinOffer {
+    /// How long the film in the library runs now.
+    pub film_secs: Option<u32>,
+    /// How long the rip runs.
+    pub part_secs: Option<u32>,
+    /// Whether MKVToolNix's `mkvmerge`, which does the joining, is installed.
+    pub mkvmerge: bool,
+}
+
 /// The film a job is filed as.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MovieChoice {

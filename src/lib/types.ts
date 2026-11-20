@@ -53,6 +53,16 @@ export interface MovieCandidate {
   runtime_delta_mins: number | null;
 }
 
+/** What joining a rip onto the film already filed under its name involves. */
+export interface JoinOffer {
+  /** How long the film in the library runs now. */
+  film_secs: number | null;
+  /** How long the rip runs. */
+  part_secs: number | null;
+  /** Whether MKVToolNix's mkvmerge, which does the joining, is installed. */
+  mkvmerge: boolean;
+}
+
 /** The film a rip is filed as. */
 export interface MovieChoice {
   tmdb_id: number;

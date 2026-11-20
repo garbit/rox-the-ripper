@@ -6,6 +6,7 @@
 // stand-in, built as a page.
 
 import type {
+  JoinOffer,
   AppEvent,
   ApplyReport,
   CatalogueView,
@@ -85,6 +86,10 @@ export interface Backend {
   identifyAgain(jobId: string): Promise<boolean>;
   /** Name the film of a disc that is still ripping; `null` takes it back. */
   chooseDuringRip(jobId: string, choice: MovieChoice | null): Promise<void>;
+  /** What joining a rip onto the film in its way involves; null when that isn't on offer. */
+  joinOffer(jobId: string): Promise<JoinOffer | null>;
+  /** Join a rip in review onto the end of the film already filed under its name. */
+  joinPart(jobId: string): Promise<void>;
   discardJob(jobId: string): Promise<void>;
   retryJob(jobId: string): Promise<void>;
   /** Stop a job's move into the library; `retryJob` starts it again. */
@@ -181,6 +186,8 @@ async function tauriBackend(): Promise<Backend> {
     resolveReview: (jobId, titleId, choice) =>
       invoke("resolve_review", { jobId, titleId, choice }),
     chooseDuringRip: (jobId, choice) => invoke("choose_during_rip", { jobId, choice }),
+    joinOffer: (jobId) => invoke("join_offer", { jobId }),
+    joinPart: (jobId) => invoke("join_part", { jobId }),
     discardJob: (jobId) => invoke("discard_job", { jobId }),
     retryJob: (jobId) => invoke("retry_job", { jobId }),
     stopFiling: (jobId) => invoke("stop_filing", { jobId }),

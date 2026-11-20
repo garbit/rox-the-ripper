@@ -53,7 +53,7 @@ export function reviewExplanation(job: Job): string {
     case "lookup_failed":
       return "The disc was ripped, but TMDB couldn't be reached to look it up (no connection, or the key was refused). Search for the film below.";
     case "conflict":
-      return "The library already has a file under this film's name, and it isn't the same as this rip. Nothing was replaced. Pick a different film if the match was wrong, or discard this rip.";
+      return "The library already has a file under this film's name, and it isn't the same as this rip. Nothing was replaced. If this is the next disc of the same film, join it on below. Otherwise pick a different film, or discard this rip.";
     default:
       return "This rip needs you to say what it is.";
   }

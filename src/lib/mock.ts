@@ -9,7 +9,8 @@
 //   nodrive, expired, keyexpired (MakeMKV's key ran out and it refused a disc),
 //   keylapsed (the key ran out but MakeMKV carries on), trouble, setup, empty,
 //   legal (the notice not yet accepted),
-//   drives (three drives, one ripping), demo (the website's demo: a disc goes
+//   drives (three drives, one ripping), parts (the second disc of a film
+//   waiting in review to be joined on; `&mkvtoolnix=no` for it not installed), demo (the website's demo: a disc goes
 //   in by itself and is filed in about half a minute)
 // Add `&server=plex` to start with files named for Plex and a Plex server
 // connected; signing in with Plex in the mock always finds two servers.
@@ -306,6 +307,20 @@ export function mockBackend(): Backend {
 
   let jobs: Job[] = scene === "empty" || scene === "setup" ? [] : history();
   // The demo plays these two discs itself, so they are not already in the list.
+  if (scene === "parts") {
+    jobs = [
+      job("r-goldrush2", 20 * 60, {
+        state: "needs_review",
+        review: "conflict",
+        label: "GOLD_RUSH_D2",
+        disc_name: "The Gold Rush",
+        choice: choice(FILMS.goldrush),
+        target: filedAt(FILMS.goldrush),
+        titles: ripped("r-goldrush2", [46.5]),
+      }),
+      ...jobs,
+    ];
+  }
   if (scene === "demo") jobs = jobs.filter((j) => j.id !== "h-general" && j.id !== "r-sintel");
   let status: Status = {
     activity: { kind: "waiting_for_disc", tray_open: true },
@@ -931,6 +946,33 @@ export function mockBackend(): Backend {
         });
       }, 2000);
       return later(undefined);
+    },
+    joinOffer(jobId) {
+      const waiting = jobs.find((j) => j.id === jobId);
+      if (waiting?.review !== "conflict" || waiting.kind !== "movie" || waiting.titles.length !== 1) {
+        return later(null);
+      }
+      return later({
+        film_secs: 48 * 60 + 30,
+        part_secs: waiting.titles[0]?.duration_secs ?? null,
+        mkvmerge: new URLSearchParams(window.location.search).get("mkvtoolnix") !== "no",
+      });
+    },
+    joinPart(jobId) {
+      const waiting = jobs.find((j) => j.id === jobId);
+      return new Promise((resolve) =>
+        setTimeout(() => {
+          patchJob(jobId, {
+            state: "done",
+            review: null,
+            finished_at: NOW,
+            titles: [],
+            note: "Joined onto the end of the film already in the library.",
+            target: waiting?.target ?? null,
+          });
+          resolve(undefined);
+        }, 3000),
+      );
     },
     discardJob(jobId) {
       patchJob(jobId, { state: "discarded", review: null, finished_at: NOW, titles: [] });

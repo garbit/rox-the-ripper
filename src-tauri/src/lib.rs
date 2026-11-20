@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use rox_core::identify::{Metadata, MetadataError, MovieSummary, SeriesSummary, TvMetadata};
 use rox_core::jobs::{
-    AppPaths, Engine, Event, Host, MovieChoice, Notice, NoticeKind, Options, Preflight, Snapshot,
-    SystemHost, ignore_dvd_autoplay, preflight,
+    AppPaths, Engine, Event, Host, JoinOffer, MovieChoice, Notice, NoticeKind, Options, Preflight,
+    Snapshot, SystemHost, ignore_dvd_autoplay, preflight,
 };
 use rox_core::legal;
 use rox_core::library::catalogue::{
@@ -523,6 +523,26 @@ fn resolve_review(
 ) -> CommandResult<()> {
     app.engine
         .resolve_review(&job_id, title_id, choice)
+        .map_err(text)
+}
+
+/// What joining a rip in review onto the film in its way would involve.
+#[tauri::command]
+async fn join_offer(app: State<'_, App>, job_id: String) -> CommandResult<Option<JoinOffer>> {
+    let engine = app.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.join_offer(&job_id))
+        .await
+        .map_err(text)
+}
+
+/// Join a rip in review onto the end of the film already filed under its
+/// name. Takes minutes.
+#[tauri::command]
+async fn join_part(app: State<'_, App>, job_id: String) -> CommandResult<()> {
+    let engine = app.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.join_part(&job_id))
+        .await
+        .map_err(text)?
         .map_err(text)
 }
 
@@ -1089,6 +1109,8 @@ pub fn run() {
             rip_again,
             check_again,
             resolve_review,
+            join_offer,
+            join_part,
             identify_again,
             choose_during_rip,
             install_makemkv,

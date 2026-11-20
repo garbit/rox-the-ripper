@@ -19,8 +19,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::from_discdb;
 use super::model::{
-    Activity, Blocker, DriveInfo, DriveStatus, Event, Job, JobKind, JobState, MovieChoice, Notice,
-    NoticeKind, Progress, ReviewReason, RippedTitle, Snapshot, Stage, Status, season_note,
+    Activity, Blocker, DriveInfo, DriveStatus, Event, Job, JobKind, JobState, JoinOffer,
+    MovieChoice, Notice, NoticeKind, Progress, ReviewReason, RippedTitle, Snapshot, Stage, Status,
+    season_note,
 };
 use super::pipeline::{
     self, DiscReader, FileProbe, FilingPlan, FromBackup, Library, Pipeline, PipelineError,
@@ -35,6 +36,7 @@ use crate::identify::{
     SeriesDetails, SeriesSummary, Tmdb, TvEvidence, TvMetadata, best_label, identify_movie,
     identify_tv,
 };
+use crate::library::join;
 use crate::library::refile::RefileReport;
 use crate::library::{
     MoveError, MoveOutcome, MovieName, SeriesName, already_filed, check_library_root,
@@ -186,6 +188,10 @@ pub enum CommandError {
     Lookup(String),
     #[error("{0}")]
     Makemkv(String),
+    #[error("this rip is being joined onto its film; wait for that to finish")]
+    Joining,
+    #[error(transparent)]
+    Join(#[from] join::JoinError),
     #[error(transparent)]
     Settings(#[from] SettingsError),
     #[error(transparent)]
@@ -256,6 +262,8 @@ struct Shared {
     reconnect_refused: bool,
     /// When the libraries' shares were last noted, and for which folders.
     shares_noted: Option<(Instant, [PathBuf; 2])>,
+    /// Jobs whose rip is being joined onto a film in the library right now.
+    joining: BTreeSet<String>,
 }
 
 /// A finished disc left in the drive, as MakeMKV last confirmed it.
@@ -456,6 +464,7 @@ impl Engine {
                     reconnect_tried: None,
                     reconnect_refused: false,
                     shares_noted: None,
+                    joining: BTreeSet::new(),
                 }),
                 save_lock: Mutex::new(()),
                 events,
@@ -670,6 +679,9 @@ impl Engine {
     ) -> Result<(), CommandError> {
         let (job, leftovers) = {
             let mut shared = self.lock();
+            if shared.joining.contains(job_id) {
+                return Err(CommandError::Joining);
+            }
             let job = find_job(&mut shared.jobs, job_id)?;
             if job.state != JobState::NeedsReview {
                 return Err(CommandError::WrongState);
@@ -706,6 +718,75 @@ impl Engine {
         self.persist();
         self.emit(Event::Job(Box::new(job)));
         self.inner.filing.notify_one();
+        Ok(())
+    }
+
+    /// What joining a rip onto the film in its way would involve, for a film
+    /// rip in review because a file is already filed under its name; `None`
+    /// for any other job.
+    pub fn join_offer(&self, job_id: &str) -> Option<JoinOffer> {
+        let (film, part, part_secs) = self.joinable(job_id).ok()?;
+        Some(JoinOffer {
+            film_secs: join::length_secs(&film),
+            part_secs: part_secs.or_else(|| join::length_secs(&part)),
+            mkvmerge: join::find_mkvmerge().is_some(),
+        })
+    }
+
+    /// The film in the way of a rip in review, the rip's one file, and the
+    /// rip's length as the disc gave it.
+    fn joinable(&self, job_id: &str) -> Result<(PathBuf, PathBuf, Option<u32>), CommandError> {
+        let mut shared = self.lock();
+        let job = find_job(&mut shared.jobs, job_id)?;
+        if job.state != JobState::NeedsReview
+            || job.review != Some(ReviewReason::Conflict)
+            || job.kind != Some(JobKind::Movie)
+        {
+            return Err(CommandError::WrongState);
+        }
+        let mut ripped = job
+            .titles
+            .iter()
+            .filter_map(|t| Some((t.file.clone()?, t.duration_secs)));
+        let (Some((part, part_secs)), None) = (ripped.next(), ripped.next()) else {
+            return Err(CommandError::WrongState);
+        };
+        let film = job.target.clone().ok_or(CommandError::WrongState)?;
+        Ok((film, part, part_secs))
+    }
+
+    /// Join a film rip in review onto the end of the film already filed
+    /// under its name: the next disc of a film that came on several. The
+    /// library then holds one longer file, and the rip is gone from staging.
+    ///
+    /// This blocks for minutes, while the film is written out again.
+    pub fn join_part(&self, job_id: &str) -> Result<(), CommandError> {
+        let tool = join::find_mkvmerge().ok_or(join::JoinError::ToolMissing)?;
+        let (film, part, _) = self.joinable(job_id)?;
+        let work = {
+            let mut shared = self.lock();
+            if !shared.joining.insert(job_id.to_owned()) {
+                return Err(CommandError::Joining);
+            }
+            find_job(&mut shared.jobs, job_id)?.staging_dir.clone()
+        };
+        let joined = join::append_part(&tool, &film, &part, &work);
+        self.lock().joining.remove(job_id);
+        joined?;
+
+        tidy_staging(&work);
+        self.update_job(job_id, |job| {
+            for title in &mut job.titles {
+                title.file = None;
+                title.target = Some(film.clone());
+            }
+            job.state = JobState::Done;
+            job.review = None;
+            job.error = None;
+            job.target = Some(film.clone());
+            job.finished_at = Some(unix_now());
+            job.note = Some("Joined onto the end of the film already in the library.".to_owned());
+        });
         Ok(())
     }
 
@@ -1015,10 +1096,8 @@ impl Engine {
     /// True while a finished rip is waiting to be, or being, moved into the
     /// library: not a moment to move library folders about.
     pub fn is_filing(&self) -> bool {
-        self.lock()
-            .jobs
-            .iter()
-            .any(|job| job.state == JobState::Moving)
+        let shared = self.lock();
+        !shared.joining.is_empty() || shared.jobs.iter().any(|job| job.state == JobState::Moving)
     }
 
     /// True while any disc is being scanned or ripped.
@@ -1085,6 +1164,9 @@ impl Engine {
     pub fn discard_job(&self, job_id: &str) -> Result<(), CommandError> {
         let job = {
             let mut shared = self.lock();
+            if shared.joining.contains(job_id) {
+                return Err(CommandError::Joining);
+            }
             let job = find_job(&mut shared.jobs, job_id)?;
             if !matches!(
                 job.state,
@@ -2060,7 +2142,16 @@ impl Engine {
         });
 
         if let FilingPlan::AlreadyInLibrary { path } = &prepared.plan {
-            return Ok(Decision::AlreadyInLibrary(path.clone()));
+            // The same film at a clearly different length is not this disc
+            // again: it is another disc of the film, or another cut. That
+            // is ripped; filing then finds the file in its way and asks,
+            // and the rip can be joined onto it.
+            let disc_secs = main
+                .and_then(|id| scan.titles.iter().find(|t| t.id == id))
+                .and_then(|title| title.duration_secs);
+            if !(kind == JobKind::Movie && join::differs_in_length(path, disc_secs)) {
+                return Ok(Decision::AlreadyInLibrary(path.clone()));
+            }
         }
 
         // Rip and verify: one `makemkvcon` run per title, or one for the lot.
@@ -3849,6 +3940,55 @@ fi
                 .season(7246, 2, &[30, 27, 30, 30, 29, 29].map(Some))
                 .season(7246, 3, &[29, 29, 30, 27, 30, 30].map(Some))
                 .season(7246, 4, &[29, 29, 29, 29, 28, 30].map(Some))
+        }
+
+        #[tokio::test]
+        async fn joining_is_offered_only_for_a_film_with_its_own_name_in_the_way() {
+            let rip = |staging: &Path, id: &str, review: ReviewReason, target: Option<PathBuf>| {
+                let dir = staging.join(id);
+                fs::create_dir_all(&dir).unwrap();
+                let file = dir.join("title_t00.mkv");
+                fs::write(&file, "the second disc").unwrap();
+                let mut job = Job::new(id.into(), "FILM_D2".into(), dir, 1);
+                job.state = JobState::NeedsReview;
+                job.review = Some(review);
+                job.kind = Some(JobKind::Movie);
+                job.target = target;
+                job.titles = vec![RippedTitle {
+                    title_id: 0,
+                    duration_secs: Some(3600),
+                    size_bytes: None,
+                    file: Some(file),
+                    target: None,
+                }];
+                job
+            };
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |movies, staging| {
+                    let film = movies.join("Film (2000)/Film (2000).mkv");
+                    fs::create_dir_all(film.parent().unwrap()).unwrap();
+                    fs::write(&film, "the first disc").unwrap();
+                    vec![
+                        rip(staging, "1-in-the-way", ReviewReason::Conflict, Some(film)),
+                        rip(staging, "2-unnamed", ReviewReason::NotConfident, None),
+                    ]
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+
+            // The rip's length is the disc's; the made-up film file has none.
+            let offer = bench.engine.join_offer("1-in-the-way").unwrap();
+            assert_eq!((offer.film_secs, offer.part_secs), (None, Some(3600)));
+            assert!(bench.engine.join_offer("2-unnamed").is_none());
+            assert!(matches!(
+                bench.engine.joinable("2-unnamed"),
+                Err(CommandError::WrongState)
+            ));
+            // Nothing asked for, nothing touched.
+            assert!(!bench.engine.is_filing());
         }
 
         #[tokio::test]
