@@ -265,6 +265,13 @@
   color: var(--text-2);
 }
 
+/* Actions at the end of a hint keep to one line each. */
+.hint .link,
+.hint .btn {
+  flex: none;
+  white-space: nowrap;
+}
+
 .section {
   margin-top: 26px;
 }

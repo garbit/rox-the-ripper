@@ -318,7 +318,22 @@ export function mockBackend(): Backend {
         target: filedAt(FILMS.goldrush),
         titles: ripped("r-goldrush2", [46.5]),
       }),
-      ...jobs,
+      job("r-general2", 10 * 60, {
+        state: "needs_review",
+        review: "not_confident",
+        label: "THE_GENERAL_D2",
+        disc_name: "The General",
+        titles: ripped("r-general2", [38.6]),
+        candidates: [candidate(FILMS.general, 0.71, 40.4)],
+      }),
+      job("p-general1", 50 * 60, {
+        state: "awaiting_part",
+        label: "THE_GENERAL_D1",
+        disc_name: "The General",
+        choice: choice(FILMS.general),
+        titles: ripped("p-general1", [40.4]),
+      }),
+      ...jobs.filter((j) => j.id !== "h-general"),
     ];
   }
   if (scene === "demo") jobs = jobs.filter((j) => j.id !== "h-general" && j.id !== "r-sintel");
@@ -946,6 +961,54 @@ export function mockBackend(): Backend {
         });
       }, 2000);
       return later(undefined);
+    },
+    holdForNextDisc(jobId, titleId, picked) {
+      const current = jobs.find((j) => j.id === jobId);
+      if (!current) return Promise.reject("that disc is no longer in the list");
+      patchJob(jobId, {
+        state: "awaiting_part",
+        review: null,
+        kind: "movie",
+        choice: picked,
+        main_title: titleId,
+        titles: current.titles.filter((t) => t.title_id === titleId),
+      });
+      return later(undefined);
+    },
+    canJoin() {
+      return later(new URLSearchParams(window.location.search).get("mkvtoolnix") !== "no");
+    },
+    joinHeld(jobId, titleId, heldId, fileNow) {
+      const part = jobs.find((j) => j.id === jobId)?.titles.find((t) => t.title_id === titleId);
+      const held = jobs.find((j) => j.id === heldId);
+      if (!part || !held) return Promise.reject("that disc is no longer in the list");
+      return new Promise((resolve) =>
+        setTimeout(() => {
+          patchJob(jobId, {
+            state: "done",
+            review: null,
+            choice: held.choice,
+            finished_at: NOW,
+            titles: [],
+            note: `Joined onto the earlier disc of ${held.choice?.title ?? "the film"}.`,
+          });
+          patchJob(heldId, {
+            state: fileNow ? "moving" : "awaiting_part",
+            titles: held.titles.map((t) => ({
+              ...t,
+              duration_secs: (t.duration_secs ?? 0) + (part.duration_secs ?? 0),
+              size_bytes: (t.size_bytes ?? 0) + (part.size_bytes ?? 0),
+            })),
+          });
+          if (fileNow) {
+            setTimeout(
+              () => patchJob(heldId, { state: "done", finished_at: NOW, titles: [], target: held.choice ? filedAt(FILMS.general) : null }),
+              2000,
+            );
+          }
+          resolve(undefined);
+        }, 2500),
+      );
     },
     joinOffer(jobId) {
       const waiting = jobs.find((j) => j.id === jobId);

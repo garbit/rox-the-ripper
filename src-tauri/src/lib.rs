@@ -546,6 +546,43 @@ async fn join_part(app: State<'_, App>, job_id: String) -> CommandResult<()> {
         .map_err(text)
 }
 
+/// Keep a film rip in staging, named, until its next disc is joined on.
+#[tauri::command]
+fn hold_for_next_disc(
+    app: State<'_, App>,
+    job_id: String,
+    title_id: u32,
+    choice: MovieChoice,
+) -> CommandResult<()> {
+    app.engine
+        .hold_for_next_disc(&job_id, title_id, choice)
+        .map_err(text)
+}
+
+/// Whether the tool that joins discs is installed.
+#[tauri::command]
+fn can_join(app: State<'_, App>) -> bool {
+    app.engine.can_join()
+}
+
+/// Join a rip in review onto a film waiting in staging for its next disc.
+#[tauri::command]
+async fn join_held(
+    app: State<'_, App>,
+    job_id: String,
+    title_id: u32,
+    held_id: String,
+    file_now: bool,
+) -> CommandResult<()> {
+    let engine = app.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.join_held(&job_id, title_id, &held_id, file_now)
+    })
+    .await
+    .map_err(text)?
+    .map_err(text)
+}
+
 /// Look a disc in review up again; true if it could now be filed.
 #[tauri::command]
 async fn identify_again(app: State<'_, App>, job_id: String) -> CommandResult<bool> {
@@ -1111,6 +1148,9 @@ pub fn run() {
             resolve_review,
             join_offer,
             join_part,
+            hold_for_next_disc,
+            can_join,
+            join_held,
             identify_again,
             choose_during_rip,
             install_makemkv,

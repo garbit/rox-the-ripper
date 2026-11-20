@@ -82,6 +82,12 @@ export interface Backend {
 
   /** File one ripped title as a film. The job's other ripped titles are deleted. */
   resolveReview(jobId: string, titleId: number, choice: MovieChoice): Promise<void>;
+  /** Name a rip as a film but keep it in staging, for the next disc to be joined on. */
+  holdForNextDisc(jobId: string, titleId: number, choice: MovieChoice): Promise<void>;
+  /** Whether MKVToolNix, which joins discs, is installed. */
+  canJoin(): Promise<boolean>;
+  /** Join a rip in review onto a film waiting for its next disc; `fileNow` files the result. */
+  joinHeld(jobId: string, titleId: number, heldId: string, fileNow: boolean): Promise<void>;
   /** Look a disc in review up again; resolves true if it could now be filed. */
   identifyAgain(jobId: string): Promise<boolean>;
   /** Name the film of a disc that is still ripping; `null` takes it back. */
@@ -186,6 +192,11 @@ async function tauriBackend(): Promise<Backend> {
     resolveReview: (jobId, titleId, choice) =>
       invoke("resolve_review", { jobId, titleId, choice }),
     chooseDuringRip: (jobId, choice) => invoke("choose_during_rip", { jobId, choice }),
+    holdForNextDisc: (jobId, titleId, choice) =>
+      invoke("hold_for_next_disc", { jobId, titleId, choice }),
+    canJoin: () => invoke("can_join"),
+    joinHeld: (jobId, titleId, heldId, fileNow) =>
+      invoke("join_held", { jobId, titleId, heldId, fileNow }),
     joinOffer: (jobId) => invoke("join_offer", { jobId }),
     joinPart: (jobId) => invoke("join_part", { jobId }),
     discardJob: (jobId) => invoke("discard_job", { jobId }),

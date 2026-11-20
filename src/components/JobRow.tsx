@@ -4,7 +4,7 @@ import { useApp } from "../lib/store";
 import type { Job, Progress } from "../lib/types";
 import type { IconName } from "./Icon";
 import { Icon } from "./Icon";
-import { Chip, Poster, RevealButton, useAction, type Tone } from "./ui";
+import { Chip, ConfirmButton, Poster, RevealButton, useAction, type Tone } from "./ui";
 
 interface StatusWords {
   tone: Tone;
@@ -27,6 +27,8 @@ export function jobStatus(job: Job, progress?: Progress): StatusWords {
       };
     case "filing_stopped":
       return { tone: "muted", label: "Not filed" };
+    case "awaiting_part":
+      return { tone: "warn", label: "Waiting for next disc" };
     case "needs_review":
       return { tone: "warn", label: "Needs review" };
     case "waiting_for_library":
@@ -59,6 +61,8 @@ function detail(job: Job, moviesDir: string): string {
       return "Ripped. It will be filed as soon as the films folder is reachable.";
     case "moving":
       return "Moving into the library.";
+    case "awaiting_part":
+      return "Ripped and kept here so the next disc can be joined on. Put that disc in, or file this one as it is.";
     case "filing_stopped":
       return "Ripped and kept safe. Filing was stopped; it starts from the beginning when you ask.";
     case "interrupted":
@@ -87,7 +91,10 @@ export function JobRow({ job, showDay = true }: { job: Job; showDay?: boolean })
   // remaining file already knows where it goes (episodes).
   const ripped = job.titles.filter((t) => t.file != null);
   const canRetry =
-    (job.state === "failed" || job.state === "waiting_for_library" || job.state === "filing_stopped") &&
+    (job.state === "failed" ||
+      job.state === "waiting_for_library" ||
+      job.state === "filing_stopped" ||
+      job.state === "awaiting_part") &&
     ((job.choice != null && job.titles.some((t) => t.title_id === job.main_title && t.file != null)) ||
       (ripped.length > 0 && ripped.every((t) => t.target != null)));
 
@@ -130,6 +137,15 @@ export function JobRow({ job, showDay = true }: { job: Job; showDay?: boolean })
             Stop
           </button>
         )}
+        {job.state === "awaiting_part" && (
+          <ConfirmButton
+            label="Discard"
+            icon="trash"
+            confirmLabel="Delete the rip"
+            disabled={action.busy}
+            onConfirm={() => void action.run(() => backend.discardJob(job.id))}
+          />
+        )}
         {canRetry && (
           <button
             type="button"
@@ -137,7 +153,7 @@ export function JobRow({ job, showDay = true }: { job: Job; showDay?: boolean })
             disabled={action.busy}
             onClick={() => void action.run(() => backend.retryJob(job.id))}
           >
-            {job.state === "filing_stopped" ? "File now" : "Try again"}
+            {job.state === "filing_stopped" ? "File now" : job.state === "awaiting_part" ? "File as it is" : "Try again"}
           </button>
         )}
         <time className="jobrow__time">{showDay ? when(job) : timeOfDay(job.created_at)}</time>

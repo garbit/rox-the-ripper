@@ -90,6 +90,15 @@ function ReviewDetail({ job }: { job: Job }) {
     if (picked == null || titleId == null) return;
     void filing.run(() => backend.resolveReview(job.id, titleId, picked));
   };
+  const hold = () => {
+    if (picked == null || titleId == null) return;
+    void filing.run(() => backend.holdForNextDisc(job.id, titleId, picked));
+  };
+  // Not when the film's earlier disc is already waiting: then this one is joined on.
+  const waiting = state.jobs.some(
+    (other) => other.state === "awaiting_part" && other.choice?.tmdb_id === picked?.tmdb_id,
+  );
+  const partial = waiting ? null : looksPartial(job, titleId, picked);
 
   const totalBytes = ripped.reduce((sum, t) => sum + (t.size_bytes ?? 0), 0);
 
@@ -119,6 +128,7 @@ function ReviewDetail({ job }: { job: Job }) {
       <TurnOnDiscDb job={job} />
       <LookUpAgain job={job} />
       <JoinOntoFilm job={job} />
+      <JoinOntoHeld job={job} titleId={titleId} />
 
       {ripped.length > 1 && (
         <section className="review__block">
@@ -173,6 +183,7 @@ function ReviewDetail({ job }: { job: Job }) {
           ) : (
             <span className="muted">Choose a film to file this rip.</span>
           )}
+          {partial && <span className="review__warning">{partial}</span>}
           {filing.error && <span className="review__error">{filing.error}</span>}
         </div>
         <div className="review__buttons">
@@ -183,12 +194,126 @@ function ReviewDetail({ job }: { job: Job }) {
             disabled={filing.busy}
             onConfirm={() => void filing.run(() => backend.discardJob(job.id))}
           />
-          <button type="button" className="btn btn--primary" disabled={!canFile} onClick={file}>
-            {filing.busy ? "Filing…" : "File it"}
+          <button
+            type="button"
+            className={`btn${partial ? " btn--primary" : ""}`}
+            disabled={!canFile}
+            onClick={hold}
+            title="Name it, but keep it here so the next disc can be joined on before anything is copied to the library"
+          >
+            Keep for the next disc
+          </button>
+          <button type="button" className={`btn${partial ? "" : " btn--primary"}`} disabled={!canFile} onClick={file}>
+            {filing.busy ? "Working…" : "File it"}
           </button>
         </div>
       </footer>
     </article>
+  );
+}
+
+/** The disc number a label carries, as in `FILM_D1` or `FILM_DISC_2`. */
+function discNumber(label: string): number | null {
+  const found = /(?:^|[_\s-])(?:D|DISC|DISK|CD)[_\s-]?([1-9])$/i.exec(label.trim());
+  return found?.[1] ? Number(found[1]) : null;
+}
+
+/**
+ * Why a rip looks like one disc of a longer film, if it does: it is well
+ * short of the film's running time. Only said when the length is known.
+ */
+function looksPartial(job: Job, titleId: number | null, picked: MovieChoice | null): string | null {
+  if (!picked || titleId == null) return null;
+  const secs = job.titles.find((t) => t.title_id === titleId)?.duration_secs;
+  const mins = job.candidates.find((c) => c.movie.id === picked.tmdb_id)?.runtime_mins;
+  if (secs == null || mins == null || secs >= mins * 60 * 0.8) return null;
+  const disc = discNumber(job.label);
+  return `This rip runs ${runtime(secs)} but the film runs ${runtime(mins * 60)}${
+    disc ? `, and the label says disc ${disc}` : ""
+  }. If the film carries on onto another disc, keep this one for the next disc: they're joined here, then copied to the library once.`;
+}
+
+/**
+ * A film waiting in staging for its next disc: offer to join this rip onto
+ * the end of it. Both files are on this computer, so it is quick, and the
+ * finished film is copied to the library once.
+ */
+function JoinOntoHeld({ job, titleId }: { job: Job; titleId: number | null }) {
+  const { backend, state } = useApp();
+  const action = useAction();
+  const [tool, setTool] = useState<boolean | null>(null);
+  const [asked, setAsked] = useState(0);
+  const held = state.jobs.filter((other) => other.state === "awaiting_part" && other.id !== job.id);
+  const any = held.length > 0;
+  useEffect(() => {
+    if (!any) return;
+    let live = true;
+    backend.canJoin().then(
+      (found) => live && setTool(found),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [backend, any, asked]);
+  if (!any || job.kind === "tv" || tool == null) return null;
+
+  const part = job.titles.find((t) => t.title_id === titleId)?.duration_secs ?? null;
+  const join = (heldId: string, fileNow: boolean) => {
+    if (titleId == null) return;
+    void action.run(() => backend.joinHeld(job.id, titleId, heldId, fileNow));
+  };
+  return (
+    <section className="review__block review__offer">
+      <h3>Is this the next disc of a film that's waiting?</h3>
+      {held.map((film) => {
+        const sofar = film.titles.find((t) => t.file != null)?.duration_secs ?? null;
+        return (
+          <div key={film.id}>
+            <p className="muted">
+              {jobName(film)} is waiting for its next disc
+              {sofar != null ? ` (${runtime(sofar)} so far)` : ""}. Joining puts this rip
+              {part != null ? ` (${runtime(part)})` : ""} on the end of it
+              {sofar != null && part != null ? `, making ${runtime(sofar + part)}` : ""}. The picture and sound
+              are copied as they are, not re-encoded.
+            </p>
+            {tool && (
+              <div className="review__discdb">
+                <button
+                  type="button"
+                  className="btn btn--sm btn--primary"
+                  disabled={action.busy || titleId == null}
+                  onClick={() => join(film.id, true)}
+                >
+                  {action.busy ? "Joining…" : "Join and file"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  disabled={action.busy || titleId == null}
+                  onClick={() => join(film.id, false)}
+                  title="Join this disc on and keep waiting: the film has yet another disc"
+                >
+                  Join, another disc to come
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {!tool && (
+        <div className="review__discdb">
+          <span className="muted">
+            Joining needs MKVToolNix, which isn't installed. In Terminal: <code>brew install mkvtoolnix</code>
+          </span>
+          <button type="button" className="btn btn--sm" onClick={() => setAsked((n) => n + 1)}>
+            Check again
+          </button>
+        </div>
+      )}
+      {titleId == null && <p className="muted">Choose which title carries the film on first.</p>}
+      {action.error && <p className="review__error">{action.error}</p>}
+    </section>
   );
 }
 

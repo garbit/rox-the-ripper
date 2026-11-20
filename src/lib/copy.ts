@@ -29,6 +29,8 @@ export function reviewHeadline(reason: ReviewReason | null): string {
       return "Couldn't reach TMDB";
     case "conflict":
       return "A different file is already there";
+    case "next_part":
+      return "Next disc of a film that's waiting";
     default:
       return "Needs a look";
   }
@@ -52,6 +54,8 @@ export function reviewExplanation(job: Job): string {
       return `RoxTheRipper couldn't tell whether this disc is a film or a set of episodes, so it ripped ${count === 1 ? "the title" : `the ${count} longest titles`}. If one of them is a film, choose it and the film below.`;
     case "lookup_failed":
       return "The disc was ripped, but TMDB couldn't be reached to look it up (no connection, or the key was refused). Search for the film below.";
+    case "next_part":
+      return "This disc was named as a film whose earlier disc is waiting here for its next one, so it wasn't filed as a film of its own. Join it on below. If it's really something else, pick the film it is.";
     case "conflict":
       return "The library already has a file under this film's name, and it isn't the same as this rip. Nothing was replaced. If this is the next disc of the same film, join it on below. Otherwise pick a different film, or discard this rip.";
     default:

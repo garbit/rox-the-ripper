@@ -270,6 +270,30 @@ export function Rip() {
 
       {current && canNameNow(current) && <NameWhileRipping job={current} />}
 
+      {jobs
+        .filter((job) => job.state === "awaiting_part")
+        .map((job) => (
+          <p className="hint" key={job.id}>
+            <Icon name="disc" size={14} />
+            {jobName(job)} is waiting for its next disc. Put it in and it can be joined on.{" "}
+            <button
+              type="button"
+              className="link"
+              disabled={action.busy}
+              onClick={run(() => backend.retryJob(job.id))}
+              title="There is no other disc: file what was ripped"
+            >
+              File it as it is
+            </button>{" "}
+            <ConfirmButton
+              label="Discard"
+              confirmLabel="Delete the rip"
+              disabled={action.busy}
+              onConfirm={run(() => backend.discardJob(job.id))}
+            />
+          </p>
+        ))}
+
       {status.paused && activity.kind === "working" && (
         <p className="hint">
           <Icon name="pause" size={14} />

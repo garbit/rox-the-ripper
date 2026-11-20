@@ -21,6 +21,9 @@ pub enum JobState {
     NeedsReview,
     /// Ripped and identified, but the library folder is not reachable.
     WaitingForLibrary,
+    /// A film that carries on onto another disc: ripped, named, and kept in
+    /// staging until the next disc has been joined onto it.
+    AwaitingPart,
     /// Queued for, or in the middle of, the move into the library.
     Moving,
     /// Ripped and identified, but the user stopped the move into the
@@ -79,6 +82,9 @@ pub enum ReviewReason {
     LookupFailed,
     /// A different file is already at the destination.
     Conflict,
+    /// Named as a film whose earlier disc is waiting in staging for its
+    /// next one.
+    NextPart,
 }
 
 /// What joining a rip onto the film already filed under its name involves.

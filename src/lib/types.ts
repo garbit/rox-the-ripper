@@ -7,6 +7,8 @@ export type JobState =
   | "ripping"
   | "needs_review"
   | "waiting_for_library"
+  /** A film that carries on onto another disc, kept in staging for it. */
+  | "awaiting_part"
   | "moving"
   | "filing_stopped"
   | "done"
@@ -29,6 +31,8 @@ export type ReviewReason =
   | "unknown_kind"
   /** TMDB could not be reached or refused the key. */
   | "lookup_failed"
+  /** Named as a film whose earlier disc is waiting for its next one. */
+  | "next_part"
   /** A different file is already at the destination (`target`). */
   | "conflict";
 
