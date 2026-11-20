@@ -288,6 +288,34 @@ mod tests {
         assert_eq!(fs::read(&b.film).unwrap(), b"one");
     }
 
+    /// The real thing, on two files that follow one another:
+    /// `ROX_TEST_PARTS=/folder/with/part1.mkv+part2.mkv cargo test -p rox-core a_real_mkvmerge -- --ignored`
+    #[test]
+    #[ignore = "needs mkvmerge installed and ROX_TEST_PARTS naming a folder with part1.mkv and part2.mkv"]
+    fn a_real_mkvmerge_joins_two_parts() {
+        let parts = PathBuf::from(std::env::var_os("ROX_TEST_PARTS").expect("ROX_TEST_PARTS"));
+        let dir = TempDir::new().unwrap();
+        let film = dir.path().join("library/Film (2000).mkv");
+        let work = dir.path().join("staging");
+        let part = work.join("title_t00.mkv");
+        fs::create_dir_all(film.parent().unwrap()).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        fs::copy(parts.join("part1.mkv"), &film).unwrap();
+        fs::copy(parts.join("part2.mkv"), &part).unwrap();
+        let expected = length_secs(&film).unwrap() + length_secs(&part).unwrap();
+
+        let joined = append_part(&find_mkvmerge().unwrap(), &film, &part, &work).unwrap();
+
+        assert!(
+            joined.abs_diff(expected) <= 1,
+            "{joined} against {expected}"
+        );
+        assert_eq!(length_secs(&film), Some(joined));
+        assert!(!part.exists());
+        assert_eq!(names_in(film.parent().unwrap()), ["Film (2000).mkv"]);
+        assert!(names_in(&work).is_empty());
+    }
+
     #[cfg(unix)]
     #[test]
     fn mkvmerges_own_reason_is_reported() {
