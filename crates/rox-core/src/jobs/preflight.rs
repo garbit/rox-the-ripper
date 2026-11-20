@@ -18,6 +18,8 @@ pub enum CheckId {
     Makemkv,
     Tmdb,
     Movies,
+    /// The folder episodes are filed into.
+    Shows,
     Staging,
     /// Whether the system opens a player by itself when a DVD goes in.
     Autoplay,
@@ -55,7 +57,8 @@ pub fn preflight(settings: &Settings) -> Preflight {
     let mut checks = vec![
         makemkv(settings),
         tmdb(settings),
-        movies(settings),
+        library(CheckId::Movies, &settings.movies_dir),
+        library(CheckId::Shows, &settings.shows_dir),
         staging(settings),
     ];
     checks.extend(autoplay());
@@ -103,8 +106,8 @@ fn tmdb(settings: &Settings) -> Check {
     }
 }
 
-fn movies(settings: &Settings) -> Check {
-    let root = &settings.movies_dir;
+/// A library folder, for films or for shows: there, and chosen in the app.
+fn library(id: CheckId, root: &Path) -> Check {
     let (status, code) = if !root.is_dir() {
         (CheckStatus::Action, "not_found")
     } else if !root.join(LIBRARY_MARKER).is_file() {
@@ -115,10 +118,10 @@ fn movies(settings: &Settings) -> Check {
         (CheckStatus::Ok, "ready")
     };
     Check {
-        id: CheckId::Movies,
+        id,
         status,
         code,
-        path: Some(root.clone()),
+        path: Some(root.to_owned()),
         required: true,
     }
 }
@@ -272,6 +275,7 @@ mod tests {
         );
         assert_eq!(check(&result, CheckId::Tmdb).code, "not_set");
         assert_eq!(check(&result, CheckId::Movies).code, "not_found");
+        assert_eq!(check(&result, CheckId::Shows).code, "not_found");
         // Staging is made on demand, so a missing folder is fine.
         let staging = check(&result, CheckId::Staging);
         assert_eq!(
@@ -299,8 +303,16 @@ mod tests {
         assert!(!result.ready);
 
         mark_library_root(&settings.movies_dir).unwrap();
+        // Nor are films alone: episodes need a chosen folder too.
         let result = preflight(&settings);
         assert_eq!(check(&result, CheckId::Movies).code, "ready");
+        assert_eq!(check(&result, CheckId::Shows).code, "not_found");
+        assert!(!result.ready);
+
+        fs::create_dir_all(&settings.shows_dir).unwrap();
+        mark_library_root(&settings.shows_dir).unwrap();
+        let result = preflight(&settings);
+        assert_eq!(check(&result, CheckId::Shows).code, "ready");
         assert_eq!(check(&result, CheckId::Staging).code, "ready");
         assert_eq!(check(&result, CheckId::Tmdb).code, "set");
         assert!(result.ready);

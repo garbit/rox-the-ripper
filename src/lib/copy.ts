@@ -69,7 +69,7 @@ export function blockerCopy(blocker: Blocker): BlockerCopy {
     case "setup_incomplete":
       return {
         headline: "Finish setup to start ripping",
-        detail: "Three things need doing once: MakeMKV, a TMDB key, and a folder for your films.",
+        detail: "Three things need doing once: MakeMKV, a TMDB key, and folders for your films and TV shows.",
       };
     case "makemkv_missing":
       return {

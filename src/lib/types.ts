@@ -296,7 +296,7 @@ export interface Settings {
   [other: string]: unknown;
 }
 
-export type CheckId = "makemkv" | "tmdb" | "movies" | "staging" | "autoplay";
+export type CheckId = "makemkv" | "tmdb" | "movies" | "shows" | "staging" | "autoplay";
 
 export interface Check {
   id: CheckId;

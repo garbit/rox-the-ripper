@@ -294,6 +294,7 @@ export function mockBackend(): Backend {
     setup_done: true,
   };
   let moviesReady = true;
+  let showsReady = true;
   let autoplayIgnored = true;
   let makemkvFound = true;
 
@@ -645,6 +646,7 @@ export function mockBackend(): Backend {
     case "setup":
       settings = { ...settings, setup_done: false, tmdb_credential: null };
       moviesReady = false;
+      showsReady = false;
       autoplayIgnored = false;
       status.activity = { kind: "blocked", blocker: "setup_incomplete" };
       status.drive = null;
@@ -673,6 +675,13 @@ export function mockBackend(): Backend {
         status: moviesReady ? "ok" : "action",
         code: moviesReady ? "ready" : "not_found",
         path: settings.movies_dir,
+        required: true,
+      },
+      {
+        id: "shows",
+        status: showsReady ? "ok" : "action",
+        code: showsReady ? "ready" : "not_found",
+        path: settings.shows_dir,
         required: true,
       },
       {
@@ -803,11 +812,17 @@ export function mockBackend(): Backend {
         : Promise.reject("the address must start with http:// or https://");
     },
     useShowsFolder(path) {
+      showsReady = true;
       settings = { ...settings, shows_dir: path };
       return later(settings);
     },
     useMoviesFolder(path) {
       moviesReady = true;
+      // As the app does: with no shows folder yet, one is made beside the films.
+      if (!showsReady) {
+        showsReady = true;
+        settings = { ...settings, shows_dir: `${path.replace(/\/[^/]*$/, "")}/Shows` };
+      }
       settings = { ...settings, movies_dir: path };
       return later(settings);
     },

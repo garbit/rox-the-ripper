@@ -35,8 +35,53 @@ function Step({
   );
 }
 
+/** One library folder in the folders step: where it is, and the way to confirm or change it. */
+function LibraryFolder({
+  label,
+  check,
+  fallback,
+  busy,
+  onUse,
+  onChoose,
+}: {
+  label: string;
+  check: Check;
+  fallback: string;
+  busy: boolean;
+  onUse: (create: boolean) => () => void;
+  onChoose: () => void;
+}) {
+  return (
+    <div className="libfolder">
+      <div className="libfolder__text">
+        <span className="libfolder__label">{label}</span>
+        <PathText path={check.path ?? fallback} />
+        {check.code === "not_found" && <span className="libfolder__note">This folder doesn't exist yet.</span>}
+        {check.code === "unmarked" && (
+          <span className="libfolder__note">This folder exists, but hasn't been chosen in RoxTheRipper yet.</span>
+        )}
+      </div>
+      <div className="libfolder__actions">
+        {check.code === "not_found" && (
+          <button type="button" className="btn btn--sm btn--primary" disabled={busy} onClick={onUse(true)}>
+            Create this folder
+          </button>
+        )}
+        {check.code === "unmarked" && (
+          <button type="button" className="btn btn--sm btn--primary" disabled={busy} onClick={onUse(false)}>
+            Use this folder
+          </button>
+        )}
+        <button type="button" className="btn btn--sm" disabled={busy} onClick={onChoose}>
+          {check.code === "ready" ? "Change…" : "Choose another…"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function Setup() {
-  const { state, backend, go, saveSettings, useMoviesFolder, refreshPreflight } = useApp();
+  const { state, backend, go, saveSettings, useMoviesFolder, useShowsFolder, refreshPreflight } = useApp();
   const action = useAction();
   const [changingKey, setChangingKey] = useState(false);
   const [addingMakemkvKey, setAddingMakemkvKey] = useState(false);
@@ -52,6 +97,7 @@ export function Setup() {
   const makemkv = check("makemkv");
   const tmdb = check("tmdb");
   const movies = check("movies");
+  const shows = check("shows");
   const staging = check("staging");
   const autoplay = check("autoplay");
 
@@ -73,6 +119,12 @@ export function Setup() {
     if (picked) await useMoviesFolder(picked, false);
   });
   const useMovies = (create: boolean) => run(() => useMoviesFolder(settings.movies_dir, create));
+  const chooseShows = run(async () => {
+    const picked = await backend.pickFolder("Choose the folder for TV shows", settings.shows_dir);
+    if (picked) await useShowsFolder(picked, false);
+  });
+  const useShows = (create: boolean) => run(() => useShowsFolder(settings.shows_dir, create));
+  const foldersReady = movies?.status === "ok" && shows?.status === "ok";
   const chooseStaging = run(async () => {
     const picked = await backend.pickFolder("Choose the staging folder", settings.staging_dir);
     if (picked) await saveSettings({ staging_dir: picked });
@@ -183,43 +235,32 @@ export function Setup() {
           </Step>
         )}
 
-        {movies && (
+        {movies && shows && (
           <Step
-            mark={movies.status === "ok" ? "ok" : "todo"}
-            title={
-              movies.code === "ready"
-                ? "Films folder chosen"
-                : movies.code === "unmarked"
-                  ? "Confirm the films folder"
-                  : "Choose a films folder"
-            }
-            actions={
-              <>
-                {movies.code === "not_found" && (
-                  <button type="button" className="btn btn--primary" disabled={action.busy} onClick={useMovies(true)}>
-                    Create this folder
-                  </button>
-                )}
-                {movies.code === "unmarked" && (
-                  <button type="button" className="btn btn--primary" disabled={action.busy} onClick={useMovies(false)}>
-                    Use this folder
-                  </button>
-                )}
-                <button type="button" className="btn" disabled={action.busy} onClick={chooseMovies}>
-                  {movies.code === "ready" ? "Change…" : "Choose another folder…"}
-                </button>
-              </>
-            }
+            mark={foldersReady ? "ok" : "todo"}
+            title={foldersReady ? "Films and TV shows folders chosen" : "Choose folders for films and TV shows"}
           >
             <p>
-              {movies.code === "ready"
-                ? "Finished films are filed here, one folder per film."
-                : movies.code === "unmarked"
-                  ? "This folder exists, but hasn't been chosen in RoxTheRipper yet. RoxTheRipper only files into a folder you've confirmed, so nothing lands on the wrong disk."
-                  : "Point this at your Jellyfin or Plex films library, or anywhere you like. An external drive or network share is fine."}
-              <br />
-              <PathText path={movies.path ?? settings.movies_dir} />
+              {foldersReady
+                ? "Finished discs are filed here: one folder per film, one per series."
+                : "Point these at your Jellyfin or Plex libraries, or anywhere you like. An external drive or network share is fine. RoxTheRipper only files into folders you've confirmed, so nothing lands on the wrong disk."}
             </p>
+            <LibraryFolder
+              label="Films"
+              check={movies}
+              fallback={settings.movies_dir}
+              busy={action.busy}
+              onUse={useMovies}
+              onChoose={chooseMovies}
+            />
+            <LibraryFolder
+              label="TV shows"
+              check={shows}
+              fallback={settings.shows_dir}
+              busy={action.busy}
+              onUse={useShows}
+              onChoose={chooseShows}
+            />
             <label className="serverpick">
               <span>Name files for</span>
               <select
@@ -255,7 +296,7 @@ export function Setup() {
                   ? "There's a file where this folder should be."
                   : staging.code === "not_found"
                     ? "This folder's disk isn't available."
-                    : "Rips land here first, then move to the films folder once RoxTheRipper knows what they are. Allow 5 to 8 GB per disc, on a disk inside this computer."}
+                    : "Rips land here first, then move to your films or TV shows folder once RoxTheRipper knows what they are. Allow 5 to 8 GB per disc, on a disk inside this computer."}
               {staging.code === "will_create" && " It's made on the first rip."}
               <br />
               <PathText path={staging.path ?? settings.staging_dir} />
