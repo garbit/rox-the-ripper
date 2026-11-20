@@ -255,6 +255,7 @@ mod tests {
     fn settings_in(dir: &Path) -> Settings {
         Settings {
             movies_dir: dir.join("Movies"),
+            shows_dir: dir.join("Shows"),
             staging_dir: dir.join("Staging"),
             tmdb_credential: None,
             makemkvcon_path: Some(dir.join("no-such-makemkvcon")),
