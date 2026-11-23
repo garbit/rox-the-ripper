@@ -597,8 +597,11 @@ fn choose_during_rip(
     app: State<'_, App>,
     job_id: String,
     choice: Option<MovieChoice>,
+    keep_for_next_disc: bool,
 ) -> CommandResult<()> {
-    app.engine.choose_during_rip(&job_id, choice).map_err(text)
+    app.engine
+        .choose_during_rip(&job_id, choice, keep_for_next_disc)
+        .map_err(text)
 }
 
 /// Download MakeMKV from makemkv.com, check it against the published hash,

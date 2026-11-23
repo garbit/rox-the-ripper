@@ -482,28 +482,43 @@ function RipSteps({ job, done }: { job: Job | undefined; done: boolean }) {
   );
 }
 
-/** While an unsure disc rips, let the person say which film it is. */
+/** While an unsure disc rips, let the person say which film it is, and whether another disc follows. */
 function NameWhileRipping({ job }: { job: Job }) {
-  const { backend } = useApp();
+  const { backend, state } = useApp();
   const action = useAction();
   const saved = job.chosen_during_rip ? job.choice : null;
   // Shown at once; the app catches up a moment later.
   const [picked, setPicked] = useState<MovieChoice | null>(saved);
+  const [keep, setKeep] = useState(Boolean(job.keep_for_next_disc));
   useEffect(() => setPicked(saved), [saved?.tmdb_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => setKeep(Boolean(job.keep_for_next_disc)), [job.keep_for_next_disc]);
 
-  const choose = (choice: MovieChoice | null) => {
-    const before = picked;
+  const send = (choice: MovieChoice | null, more: boolean) => {
+    const before = { picked, keep };
     setPicked(choice);
-    void action.run(() => backend.chooseDuringRip(job.id, choice)).then((ok) => {
-      if (!ok) setPicked(before);
+    setKeep(more);
+    void action.run(() => backend.chooseDuringRip(job.id, choice, more)).then((ok) => {
+      if (!ok) {
+        setPicked(before.picked);
+        setKeep(before.keep);
+      }
     });
   };
+  // A disc well short of the film it is named as is most likely its first disc.
+  const choose = (choice: MovieChoice | null) => send(choice, choice != null && isShortOf(job, choice));
+
+  // This film's earlier disc is already waiting: this one is joined onto it.
+  const waiting = picked
+    ? state.jobs.find((other) => other.state === "awaiting_part" && other.choice?.tmdb_id === picked.tmdb_id)
+    : undefined;
+
+  const heading = !picked ? "Which film is this?" : waiting ? "The next disc of a film that's waiting" : "This disc's film";
 
   return (
     <section className="namenow">
       <div className="namenow__head">
-        <h2>{picked ? "Filed as this when the copy finishes" : "Which film is this?"}</h2>
-        {!picked && <p className="muted">Pick it now and it's filed when the copy finishes.</p>}
+        <h2>{heading}</h2>
+        {!picked && <p className="muted">Pick it now and RoxTheRipper carries on from there when the copy finishes.</p>}
       </div>
       {action.error && <Banner tone="err">{action.error}</Banner>}
       <FilmPicker
@@ -514,8 +529,60 @@ function NameWhileRipping({ job }: { job: Job }) {
         limit={6}
         disabled={action.busy}
       />
+      {picked && waiting && (
+        <p className="namenow__note">
+          The first disc of {picked.title} is waiting. When this copy finishes, you'll be asked to join this disc onto
+          it.
+        </p>
+      )}
+      {picked && !waiting && (
+        <div className="namenow__then">
+          <h3>When the copy finishes</h3>
+          <ul className="choices">
+            <li>
+              <label className={`choice${keep ? "" : " choice--on"}`}>
+                <input
+                  type="radio"
+                  name={`then-${job.id}`}
+                  checked={!keep}
+                  disabled={action.busy}
+                  onChange={() => send(picked, false)}
+                />
+                <span className="choice__name">File it in the library</span>
+                <span className="choice__facts">The whole film is on this disc</span>
+              </label>
+            </li>
+            <li>
+              <label className={`choice${keep ? " choice--on" : ""}`}>
+                <input
+                  type="radio"
+                  name={`then-${job.id}`}
+                  checked={keep}
+                  disabled={action.busy}
+                  onChange={() => send(picked, true)}
+                />
+                <span className="choice__name">Keep it for the next disc</span>
+                <span className="choice__facts">The film carries on onto another disc</span>
+              </label>
+            </li>
+          </ul>
+          {keep && (
+            <p className="namenow__note">
+              It waits on this computer. Put the next disc in and the two are joined into one file, then copied to the
+              library once.
+            </p>
+          )}
+        </div>
+      )}
     </section>
   );
+}
+
+/** True when the disc's film runs well short of the picked film's running time, when both are known. */
+function isShortOf(job: Job, choice: MovieChoice): boolean {
+  const secs = job.titles[0]?.duration_secs;
+  const mins = job.candidates.find((c) => c.movie.id === choice.tmdb_id)?.runtime_mins;
+  return secs != null && mins != null && secs < mins * 60 * 0.8;
 }
 
 /** True when the window is wide enough for the roomy layout. */

@@ -1563,6 +1563,33 @@
   font-size: 12.5px;
 }
 
+.namenow__then {
+  display: grid;
+  gap: 8px;
+}
+
+.namenow__then h3 {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.namenow__then .choice {
+  flex-wrap: wrap;
+  cursor: pointer;
+}
+
+.namenow__then .choice__facts {
+  font-size: 12.5px;
+}
+
+.namenow__note {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
 .picker {
   display: grid;
   gap: 10px;

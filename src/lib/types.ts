@@ -113,6 +113,8 @@ export interface Job {
   note: string | null;
   /** Someone named the film while the disc was ripping; it files itself when done. */
   chosen_during_rip?: boolean;
+  /** With a film chosen during the rip: another disc follows, so it waits in staging for it. */
+  keep_for_next_disc?: boolean;
   /** What TheDiscDB said about the disc, when it was asked. */
   discdb?: DiscDbFinding | null;
   /** MakeMKV's description of the disc, kept for adding it to TheDiscDB. */

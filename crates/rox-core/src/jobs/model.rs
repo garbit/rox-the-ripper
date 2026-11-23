@@ -171,6 +171,11 @@ pub struct Job {
     /// the rip is filed as soon as it is done instead of waiting in review.
     #[serde(default)]
     pub chosen_during_rip: bool,
+    /// With a film chosen during the rip: the person said the film carries
+    /// on onto another disc, so the rip waits in staging for that disc
+    /// instead of being filed when it is done.
+    #[serde(default)]
+    pub keep_for_next_disc: bool,
     /// What TheDiscDB said about the disc, when it was asked.
     #[serde(default)]
     pub discdb: Option<DiscDbFinding>,
@@ -218,6 +223,7 @@ impl Job {
             target: None,
             note: None,
             chosen_during_rip: false,
+            keep_for_next_disc: false,
             discdb: None,
             scan_log: None,
             drive: None,

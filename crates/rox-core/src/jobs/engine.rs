@@ -1181,6 +1181,7 @@ impl Engine {
         &self,
         job_id: &str,
         choice: Option<MovieChoice>,
+        keep_for_next_disc: bool,
     ) -> Result<(), CommandError> {
         let job = {
             let mut shared = self.lock();
@@ -1189,6 +1190,7 @@ impl Engine {
                 return Err(CommandError::WrongState);
             }
             job.chosen_during_rip = choice.is_some();
+            job.keep_for_next_disc = choice.is_some() && keep_for_next_disc;
             job.choice = choice;
             job.clone()
         };
@@ -1992,11 +1994,22 @@ impl Engine {
                 self.inner.filing.notify_one();
             }
             Ok(Decision::Review(reason)) if self.named_during_rip(&id, reason) => {
+                let keep = self.job(&id).is_some_and(|job| job.keep_for_next_disc);
                 self.update_job(&id, |job| {
-                    job.state = JobState::Moving;
+                    job.state = after_naming_during_rip(job);
                     job.review = None;
                 });
-                self.inner.filing.notify_one();
+                if keep {
+                    notice = self.job(&id).map(|job| Notice {
+                        kind: NoticeKind::Done,
+                        title: format!("Waiting for the next disc of {}", job.display_name()),
+                        body: "Put the next disc in: it is joined onto this one before the film is filed."
+                            .to_owned(),
+                        job_id: Some(id.clone()),
+                    });
+                } else {
+                    self.inner.filing.notify_one();
+                }
             }
             Ok(Decision::Review(reason)) => {
                 self.update_job(&id, |job| {
@@ -3063,6 +3076,16 @@ fn shares_to_connect(
     wanted
 }
 
+/// Where a rip named during its copy goes once the copy is done: to the
+/// library, or to wait in staging when the person said another disc follows.
+fn after_naming_during_rip(job: &Job) -> JobState {
+    if job.keep_for_next_disc {
+        JobState::AwaitingPart
+    } else {
+        JobState::Moving
+    }
+}
+
 /// A film disc whose one title was not identified with confidence: the only
 /// kind of disc that can be named while it rips.
 fn can_choose_during_rip(job: &Job) -> bool {
@@ -3485,7 +3508,10 @@ fn interrupt_scans(jobs: &mut [Job], now: u64) -> bool {
 fn after_pick_up(job: &Job) -> (JobState, Option<ReviewReason>) {
     let identified = !job.titles.is_empty() && job.titles.iter().all(|t| t.target.is_some());
     let named = job.chosen_during_rip && job.choice.is_some() && can_choose_during_rip(job);
-    if identified || named {
+    if named {
+        return (after_naming_during_rip(job), None);
+    }
+    if identified {
         return (JobState::Moving, None);
     }
     let reason = match job.kind {
@@ -3763,6 +3789,33 @@ mod tests {
         job.titles = vec![title(None)];
         job.kind = Some(JobKind::Tv);
         assert!(!can_choose_during_rip(&job));
+    }
+
+    #[test]
+    fn a_film_named_during_its_rip_is_filed_or_kept_for_its_next_disc() {
+        let mut job = Job::new("1-x".into(), "FILM_D1".into(), "/s/1-x".into(), 0);
+        job.kind = Some(JobKind::Movie);
+        job.titles = vec![RippedTitle {
+            title_id: 0,
+            duration_secs: Some(3600),
+            size_bytes: None,
+            file: Some(PathBuf::from("/s/1-x/t00/title.mkv")),
+            target: None,
+        }];
+        job.main_title = Some(0);
+        job.choice = Some(MovieChoice {
+            tmdb_id: 7,
+            title: "Film".into(),
+            year: Some(2000),
+            poster_path: None,
+        });
+        job.chosen_during_rip = true;
+        assert_eq!(after_pick_up(&job), (JobState::Moving, None));
+
+        // The person said the film carries on onto another disc.
+        job.keep_for_next_disc = true;
+        assert_eq!(after_naming_during_rip(&job), JobState::AwaitingPart);
+        assert_eq!(after_pick_up(&job), (JobState::AwaitingPart, None));
     }
 
     #[test]

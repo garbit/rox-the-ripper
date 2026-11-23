@@ -8,7 +8,8 @@
 //   disc's keys), identifying, finished, paused,
 //   nodrive, expired, keyexpired (MakeMKV's key ran out and it refused a disc),
 //   keylapsed (the key ran out but MakeMKV carries on), trouble, setup, empty,
-//   legal (the notice not yet accepted),
+//   legal (the notice not yet accepted), naming (a disc it couldn't name,
+//   asking which film it is while it copies),
 //   drives (three drives, one ripping), parts (the second disc of a film
 //   waiting in review to be joined on; `&mkvtoolnix=no` for it not installed), demo (the website's demo: a disc goes
 //   in by itself and is filed in about half a minute)
@@ -453,14 +454,24 @@ export function mockBackend(): Backend {
       }, 400);
     };
     const finish = () => {
-      const picked = jobs.find((j) => j.id === id)?.choice ?? null;
+      const done = jobs.find((j) => j.id === id);
+      const picked = done?.choice ?? null;
       setStatus({ kind: "waiting_for_disc", tray_open: true }, DRIVE);
+      const file = `${STAGING}/${id}/title_t00.mkv`;
+      // Named as the first disc of a longer film: it waits here for the next.
+      if (unsure && picked && done?.keep_for_next_disc) {
+        patchJob(id, {
+          state: "awaiting_part",
+          titles: [{ title_id: 0, duration_secs: seconds, size_bytes: bytes, file }],
+        });
+        return;
+      }
       // Nobody said which film it is, so it is kept for review, not guessed.
       if (unsure && !picked) {
         patchJob(id, {
           state: "needs_review",
           review: "not_confident",
-          titles: [{ title_id: 0, duration_secs: seconds, size_bytes: bytes, file: `${STAGING}/${id}/title_t00.mkv` }],
+          titles: [{ title_id: 0, duration_secs: seconds, size_bytes: bytes, file }],
         });
         return;
       }
@@ -543,6 +554,10 @@ export function mockBackend(): Backend {
     case "scanning":
     case "identifying":
       setTimeout(() => playDisc(scene), 0);
+      break;
+    case "naming":
+      // A disc RoxTheRipper couldn't name, copying while it asks.
+      setTimeout(() => playDisc("ripping", true), 0);
       break;
     case "unlocking":
       // A disc whose keys take MakeMKV minutes to work out: it stays here.
@@ -890,8 +905,12 @@ export function mockBackend(): Backend {
         }
       });
     },
-    chooseDuringRip(jobId, picked) {
-      patchJob(jobId, { choice: picked, chosen_during_rip: picked != null });
+    chooseDuringRip(jobId, picked, keepForNextDisc) {
+      patchJob(jobId, {
+        choice: picked,
+        chosen_during_rip: picked != null,
+        keep_for_next_disc: picked != null && keepForNextDisc,
+      });
       return later(undefined);
     },
     setPaused(paused) {

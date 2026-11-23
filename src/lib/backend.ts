@@ -91,7 +91,7 @@ export interface Backend {
   /** Look a disc in review up again; resolves true if it could now be filed. */
   identifyAgain(jobId: string): Promise<boolean>;
   /** Name the film of a disc that is still ripping; `null` takes it back. */
-  chooseDuringRip(jobId: string, choice: MovieChoice | null): Promise<void>;
+  chooseDuringRip(jobId: string, choice: MovieChoice | null, keepForNextDisc: boolean): Promise<void>;
   /** What joining a rip onto the film in its way involves; null when that isn't on offer. */
   joinOffer(jobId: string): Promise<JoinOffer | null>;
   /** Join a rip in review onto the end of the film already filed under its name. */
@@ -191,7 +191,8 @@ async function tauriBackend(): Promise<Backend> {
     identifyAgain: (jobId) => invoke("identify_again", { jobId }),
     resolveReview: (jobId, titleId, choice) =>
       invoke("resolve_review", { jobId, titleId, choice }),
-    chooseDuringRip: (jobId, choice) => invoke("choose_during_rip", { jobId, choice }),
+    chooseDuringRip: (jobId, choice, keepForNextDisc) =>
+      invoke("choose_during_rip", { jobId, choice, keepForNextDisc }),
     holdForNextDisc: (jobId, titleId, choice) =>
       invoke("hold_for_next_disc", { jobId, titleId, choice }),
     canJoin: () => invoke("can_join"),
