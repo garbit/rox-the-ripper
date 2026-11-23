@@ -156,8 +156,8 @@ export function JobRow({ job, showDay = true }: { job: Job; showDay?: boolean })
             {job.state === "filing_stopped" ? "File now" : job.state === "awaiting_part" ? "File as it is" : "Try again"}
           </button>
         )}
-        <time className="jobrow__time">{showDay ? when(job) : timeOfDay(job.created_at)}</time>
       </div>
+      <time className="jobrow__time">{showDay ? when(job) : timeOfDay(job.created_at)}</time>
     </li>
   );
 }

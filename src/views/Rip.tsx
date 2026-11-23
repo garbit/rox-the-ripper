@@ -581,7 +581,7 @@ function RecentDiscs({ jobs, queue, compact }: { jobs: Job[]; queue: number; com
           })}
         </ul>
       ) : (
-        <ul className="list">
+        <ul className="list list--jobs">
           {jobs.map((job) => (
             <JobRow key={job.id} job={job} />
           ))}

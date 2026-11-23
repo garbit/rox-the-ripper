@@ -603,9 +603,21 @@
   font-size: 12px;
 }
 
+/* Rows in a list of jobs share their columns, so every button and time lines up. */
+.list--jobs {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  column-gap: 12px;
+}
+
+.list--jobs > .jobrow {
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+
 .jobrow {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 12px;
   min-height: 62px;
@@ -649,6 +661,7 @@
 .jobrow__side {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 10px;
 }
 
