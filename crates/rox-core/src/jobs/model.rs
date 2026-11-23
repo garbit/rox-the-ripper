@@ -176,6 +176,17 @@ pub struct Job {
     /// instead of being filed when it is done.
     #[serde(default)]
     pub keep_for_next_disc: bool,
+    /// This disc was joined onto the end of another disc of the same film,
+    /// so it has no file of its own.
+    #[serde(default)]
+    pub joined: bool,
+    /// For a disc joined onto a rip that was waiting in staging: that rip's
+    /// id. `None` when it was joined onto a film already in the library.
+    #[serde(default)]
+    pub joined_onto: Option<String>,
+    /// How many discs this rip's film was joined from: 0 or 1 for one disc.
+    #[serde(default)]
+    pub discs: u32,
     /// What TheDiscDB said about the disc, when it was asked.
     #[serde(default)]
     pub discdb: Option<DiscDbFinding>,
@@ -224,6 +235,9 @@ impl Job {
             note: None,
             chosen_during_rip: false,
             keep_for_next_disc: false,
+            joined: false,
+            joined_onto: None,
+            discs: 0,
             discdb: None,
             scan_log: None,
             drive: None,

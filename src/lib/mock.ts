@@ -8,7 +8,8 @@
 //   disc's keys), identifying, finished, paused,
 //   nodrive, expired, keyexpired (MakeMKV's key ran out and it refused a disc),
 //   keylapsed (the key ran out but MakeMKV carries on), trouble, setup, empty,
-//   legal (the notice not yet accepted), naming (a disc it couldn't name,
+//   joined (a film's two discs joined into one file), legal (the notice not
+//   yet accepted), naming (a disc it couldn't name,
 //   asking which film it is while it copies),
 //   drives (three drives, one ripping), parts (the second disc of a film
 //   waiting in review to be joined on; `&mkvtoolnix=no` for it not installed), demo (the website's demo: a disc goes
@@ -335,6 +336,22 @@ export function mockBackend(): Backend {
         titles: ripped("p-general1", [40.4]),
       }),
       ...jobs.filter((j) => j.id !== "h-general"),
+    ];
+  }
+  if (scene === "joined") {
+    // A film that came on two discs: the second joined onto the first, then filed.
+    jobs = [
+      job("j-phantom2", 12 * 60, {
+        label: "PHANTOM_D2",
+        disc_name: "The Phantom of the Opera",
+        choice: choice(FILMS.phantom),
+        finished_at: NOW - 6 * 60,
+        joined: true,
+        joined_onto: "j-phantom1",
+        note: "Joined onto the earlier disc of The Phantom of the Opera (1925).",
+      }),
+      done("j-phantom1", 55 * 60, FILMS.phantom, { label: "PHANTOM_D1", discs: 2 }),
+      ...jobs.filter((j) => j.id !== "r-phantom"),
     ];
   }
   if (scene === "demo") jobs = jobs.filter((j) => j.id !== "h-general" && j.id !== "r-sintel");
@@ -1009,10 +1026,13 @@ export function mockBackend(): Backend {
             choice: held.choice,
             finished_at: NOW,
             titles: [],
+            joined: true,
+            joined_onto: heldId,
             note: `Joined onto the earlier disc of ${held.choice?.title ?? "the film"}.`,
           });
           patchJob(heldId, {
             state: fileNow ? "moving" : "awaiting_part",
+            discs: Math.max(held.discs ?? 1, 1) + 1,
             titles: held.titles.map((t) => ({
               ...t,
               duration_secs: (t.duration_secs ?? 0) + (part.duration_secs ?? 0),
@@ -1049,6 +1069,7 @@ export function mockBackend(): Backend {
             review: null,
             finished_at: NOW,
             titles: [],
+            joined: true,
             note: "Joined onto the end of the film already in the library.",
             target: waiting?.target ?? null,
           });

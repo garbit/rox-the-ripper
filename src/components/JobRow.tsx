@@ -34,7 +34,7 @@ export function jobStatus(job: Job, progress?: Progress): StatusWords {
     case "waiting_for_library":
       return { tone: "warn", label: "Waiting for library" };
     case "done":
-      return { tone: "ok", label: "Filed", icon: "check" };
+      return job.joined ? { tone: "ok", label: "Joined", icon: "check" } : { tone: "ok", label: "Filed", icon: "check" };
     case "failed":
       return { tone: "err", label: "Failed" };
     case "interrupted":
@@ -50,7 +50,8 @@ function detail(job: Job, moviesDir: string): string {
   switch (job.state) {
     case "done": {
       const where = job.target ? tidyPath(relativeTo(job.target, moviesDir)) : "";
-      const text = job.note ? `${job.note} ${where}` : where;
+      const discs = (job.discs ?? 0) > 1 ? `Joined from ${job.discs} discs into one file. ` : "";
+      const text = `${discs}${job.note ? `${job.note} ` : ""}${where}`.trim();
       return job.discdb?.used ? `${text} · Named by TheDiscDB` : text;
     }
     case "failed":
@@ -62,7 +63,9 @@ function detail(job: Job, moviesDir: string): string {
     case "moving":
       return "Moving into the library.";
     case "awaiting_part":
-      return "Ripped and kept here so the next disc can be joined on. Put that disc in, or file this one as it is.";
+      return (job.discs ?? 0) > 1
+        ? `${job.discs} discs joined so far and kept here so the next can be joined on. Put that disc in, or file the film as it is.`
+        : "Ripped and kept here so the next disc can be joined on. Put that disc in, or file this one as it is.";
     case "filing_stopped":
       return "Ripped and kept safe. Filing was stopped; it starts from the beginning when you ask.";
     case "interrupted":
@@ -85,6 +88,9 @@ function when(job: Job): string {
 export function JobRow({ job, showDay = true }: { job: Job; showDay?: boolean }) {
   const { state, backend, go } = useApp();
   const action = useAction();
+  // A disc joined onto an earlier one shows the film that disc was filed as.
+  const onto = job.joined_onto ? state.jobs.find((other) => other.id === job.joined_onto) : undefined;
+  const filedAs = job.target ?? (onto?.state === "done" ? onto.target : null);
   const status = jobStatus(job, state.progress[job.id]);
   const text = action.error ?? detail(job, state.settings.movies_dir);
   // As the app decides: a film named and still on disk, or a rip whose every
@@ -121,7 +127,7 @@ export function JobRow({ job, showDay = true }: { job: Job; showDay?: boolean })
         )}
       </div>
       <div className="jobrow__side">
-        {job.state === "done" && job.target && <RevealButton path={job.target} label="Show" />}
+        {job.state === "done" && filedAs && <RevealButton path={filedAs} label="Show" />}
         {job.state === "needs_review" && (
           <button type="button" className="btn btn--sm" onClick={() => go("review", job.id)}>
             Review

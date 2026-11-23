@@ -443,6 +443,7 @@ impl Engine {
             Vec::new()
         });
         let recovered = interrupt_scans(&mut jobs, unix_now());
+        mark_old_joins(&mut jobs);
 
         let (events, _) = broadcast::channel(256);
         let engine = Self {
@@ -816,6 +817,7 @@ impl Engine {
                 title.duration_secs = Some(length);
                 title.size_bytes = size.or(title.size_bytes);
             }
+            held.discs = held.discs.max(1) + 1;
             if file_now {
                 held.state = JobState::Moving;
             }
@@ -835,6 +837,8 @@ impl Engine {
             job.error = None;
             job.target = None;
             job.finished_at = Some(unix_now());
+            job.joined = true;
+            job.joined_onto = Some(held_id.to_owned());
             job.note = Some(format!("Joined onto the earlier disc of {name}."));
         });
         if file_now {
@@ -929,6 +933,7 @@ impl Engine {
             job.error = None;
             job.target = Some(film.clone());
             job.finished_at = Some(unix_now());
+            job.joined = true;
             job.note = Some("Joined onto the end of the film already in the library.".to_owned());
         });
         Ok(())
@@ -3076,6 +3081,49 @@ fn shares_to_connect(
     wanted
 }
 
+/// Discs joined before joins were recorded carry only a note saying so:
+/// mark them joined, and link each to the earlier disc it went onto (the
+/// latest earlier rip of the same film that was not itself joined).
+fn mark_old_joins(jobs: &mut [Job]) {
+    for i in 0..jobs.len() {
+        let job = &jobs[i];
+        let Some(note) = job
+            .note
+            .as_deref()
+            .filter(|_| !job.joined && job.state == JobState::Done)
+        else {
+            continue;
+        };
+        let onto_held = note.starts_with("Joined onto the earlier disc of ");
+        if !onto_held && !note.starts_with("Joined onto the end of the film already in the library")
+        {
+            continue;
+        }
+        let film = job.choice.as_ref().map(|c| c.tmdb_id);
+        let created = job.created_at;
+        let held = onto_held
+            .then(|| {
+                jobs.iter()
+                    .enumerate()
+                    .filter(|(j, other)| {
+                        *j != i
+                            && !other.joined
+                            && other.created_at <= created
+                            && film.is_some()
+                            && other.choice.as_ref().map(|c| c.tmdb_id) == film
+                    })
+                    .max_by_key(|(_, other)| other.created_at)
+                    .map(|(j, _)| j)
+            })
+            .flatten();
+        jobs[i].joined = true;
+        if let Some(j) = held {
+            jobs[i].joined_onto = Some(jobs[j].id.clone());
+            jobs[j].discs = jobs[j].discs.max(2);
+        }
+    }
+}
+
 /// Where a rip named during its copy goes once the copy is done: to the
 /// library, or to wait in staging when the person said another disc follows.
 fn after_naming_during_rip(job: &Job) -> JobState {
@@ -3792,6 +3840,46 @@ mod tests {
     }
 
     #[test]
+    fn discs_joined_before_joins_were_recorded_are_marked_on_load() {
+        let film = |id: &str, tmdb_id: u64, created: u64, note: Option<&str>| {
+            let mut job = Job::new(id.into(), "FILM".into(), "/s".into(), created);
+            job.state = JobState::Done;
+            job.choice = Some(MovieChoice {
+                tmdb_id,
+                title: "Film".into(),
+                year: Some(2000),
+                poster_path: None,
+            });
+            job.note = note.map(str::to_owned);
+            job
+        };
+        let mut jobs = vec![
+            film("1-other", 8, 1, None),
+            film("2-first", 7, 2, None),
+            film(
+                "3-second",
+                7,
+                3,
+                Some("Joined onto the earlier disc of Film (2000)."),
+            ),
+            film(
+                "4-onto-library",
+                9,
+                4,
+                Some("Joined onto the end of the film already in the library."),
+            ),
+        ];
+        mark_old_joins(&mut jobs);
+        assert!(!jobs[0].joined && jobs[0].discs == 0);
+        assert!(!jobs[1].joined);
+        assert_eq!(jobs[1].discs, 2);
+        assert!(jobs[2].joined);
+        assert_eq!(jobs[2].joined_onto.as_deref(), Some("2-first"));
+        assert!(jobs[3].joined);
+        assert_eq!(jobs[3].joined_onto, None);
+    }
+
+    #[test]
     fn a_film_named_during_its_rip_is_filed_or_kept_for_its_next_disc() {
         let mut job = Job::new("1-x".into(), "FILM_D1".into(), "/s/1-x".into(), 0);
         job.kind = Some(JobKind::Movie);
@@ -4285,6 +4373,10 @@ fi
             let next = job_named(&bench, "2-next");
             assert_eq!(next.state, JobState::Done);
             assert!(next.titles.iter().all(|t| t.file.is_none()));
+            // Each disc says it was joined: the second onto the first.
+            assert!(next.joined);
+            assert_eq!(next.joined_onto.as_deref(), Some("1-first"));
+            assert_eq!(job_named(&bench, "1-first").discs, 2);
             let wait = async {
                 while job_named(&bench, "1-first").state != JobState::Done {
                     tokio::time::sleep(Duration::from_millis(10)).await;
