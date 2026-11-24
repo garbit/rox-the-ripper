@@ -50,7 +50,7 @@ pub enum Error {
     #[error("MakeMKV could not open the disc{}", .0.as_ref().map(|d| format!(" ({d})")).unwrap_or_default())]
     OpenFailed(Option<String>),
     #[error(
-        "The drive would not unlock this disc. Most likely the disc is from a different region than the drive is set to: compare the region number on the case with your other discs. To rule out a one-off, take the disc out, wipe it and try again. A disc from another region needs a drive set to that region"
+        "The drive would not unlock this disc. This is often the drive itself getting stuck: take the disc out, unplug the drive, plug it back in and try again. If it still fails every time, the disc may be from a different region than the drive is set to"
     )]
     DiscLocked,
     #[error(
@@ -223,7 +223,8 @@ async fn open_failed(detail: Option<String>) -> Error {
 
 /// The error for what MakeMKV last said before failing to open a disc. A
 /// drive that refuses to read scrambled sectors has failed the disc's unlock
-/// handshake, which a region mismatch causes: said in plain words instead.
+/// handshake. Seen on a drive that worked again once unplugged, with discs
+/// of its own region; a region mismatch does it too. Said in plain words.
 fn open_error(detail: Option<String>) -> Error {
     let locked = detail.as_deref().is_some_and(|d| {
         d.to_ascii_uppercase()
@@ -1056,7 +1057,7 @@ echo 'MSG:5070,0,0,"Backup done","Backup done"'"#;
         let refused = "Error 'Scsi error - ILLEGAL REQUEST:READ OF SCRAMBLED SECTOR WITHOUT AUTHENTICATION' occurred while reading 'DVD+R-DL ASUS' at offset '1048576'";
         let error = open_error(Some(refused.to_owned()));
         assert!(matches!(error, Error::DiscLocked));
-        assert!(error.to_string().contains("different region"));
+        assert!(error.to_string().contains("unplug the drive"));
 
         // Anything else keeps MakeMKV's own words.
         let other = open_error(Some("Error 'Scsi error - NOT READY'".to_owned()));
