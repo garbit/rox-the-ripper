@@ -54,8 +54,11 @@ function detail(job: Job, moviesDir: string): string {
       const text = `${discs}${job.note ? `${job.note} ` : ""}${where}`.trim();
       return job.discdb?.used ? `${text} · Named by TheDiscDB` : text;
     }
-    case "failed":
-      return job.error ?? "Something went wrong.";
+    case "failed": {
+      // How long the drive had been at it, to see whether it fails more the longer it is on.
+      const nth = job.drive_disc ? ` (Disc ${job.drive_disc} since the drive was connected.)` : "";
+      return `${job.error ?? "Something went wrong."}${nth}`;
+    }
     case "needs_review":
       return reviewHeadline(job.review);
     case "waiting_for_library":

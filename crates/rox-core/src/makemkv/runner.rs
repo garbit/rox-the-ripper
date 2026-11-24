@@ -212,12 +212,24 @@ async fn someone_else_has_makemkv() -> bool {
     }
 }
 
-/// The error for a disc MakeMKV could not open, naming the likely cause.
-async fn open_failed(detail: Option<String>) -> Error {
-    if someone_else_has_makemkv().await {
-        Error::DriveBusy
-    } else {
-        open_error(detail)
+/// How long a drive is left alone before a disc it would not open is tried
+/// again.
+const OPEN_AGAIN_AFTER: Duration = if cfg!(test) {
+    Duration::from_millis(30)
+} else {
+    Duration::from_secs(8)
+};
+
+/// True for a failure to open the disc at all, which a second go can cure.
+fn worth_opening_again(error: &Error) -> bool {
+    matches!(error, Error::OpenFailed(_) | Error::DiscLocked)
+}
+
+/// Leave the drive alone for a moment, unless the rip is stopped meanwhile.
+async fn wait_to_open_again(cancel: &CancellationToken) -> Result<(), Error> {
+    tokio::select! {
+        () = cancel.cancelled() => Err(Error::Cancelled),
+        () = tokio::time::sleep(OPEN_AGAIN_AFTER) => Ok(()),
     }
 }
 
@@ -253,6 +265,17 @@ pub struct MakeMkv {
 }
 
 impl MakeMkv {
+    /// The error for a disc MakeMKV could not open, naming the likely cause.
+    /// With a made-up drive (tests), a real MakeMKV running on this computer
+    /// has nothing to do with it and is not looked for.
+    async fn open_failed(&self, detail: Option<String>) -> Error {
+        if self.read_disc_files && someone_else_has_makemkv().await {
+            Error::DriveBusy
+        } else {
+            open_error(detail)
+        }
+    }
+
     pub fn new(exe: impl Into<PathBuf>) -> Self {
         Self {
             exe: exe.into(),
@@ -347,6 +370,13 @@ impl MakeMkv {
             // MakeMKV has just dropped its expired key and asks to be started
             // again. Without the key it may read this disc perfectly well.
             Err(Error::KeyExpired) => self.scan_once(source, cancel, &mut on_event).await,
+            // A drive now and then fails to open a disc it opens a moment
+            // later: one more go before saying so.
+            Err(error) if matches!(source, Source::Disc(_)) && worth_opening_again(&error) => {
+                eprintln!("rox: {error}; trying the disc once more");
+                wait_to_open_again(cancel).await?;
+                self.scan_once(source, cancel, &mut on_event).await
+            }
             result => result,
         }
     }
@@ -382,7 +412,7 @@ impl MakeMkv {
                 return Err(refusal);
             }
             if log.has(codes::OPEN_FAILED) {
-                return Err(open_failed(log.open_failure_detail()).await);
+                return Err(self.open_failed(log.open_failure_detail()).await);
             }
         }
         Ok(scan)
@@ -436,7 +466,7 @@ impl MakeMkv {
         self.note_key(&log);
 
         let (saved, failed) = match log.rip_result() {
-            Err(Error::OpenFailed(detail)) => return Err(open_failed(detail).await),
+            Err(Error::OpenFailed(detail)) => return Err(self.open_failed(detail).await),
             result => result?,
         };
         Ok(RipSummary {
@@ -461,6 +491,28 @@ impl MakeMkv {
         cancel: &CancellationToken,
         mut on_event: impl FnMut(ProgressEvent),
     ) -> Result<PathBuf, Error> {
+        match self
+            .backup_once(drive, out_dir, cancel, &mut on_event)
+            .await
+        {
+            // As for a scan: one more go at a disc the drive would not open.
+            Err(error) if worth_opening_again(&error) => {
+                eprintln!("rox: {error}; trying the disc once more");
+                wait_to_open_again(cancel).await?;
+                self.backup_once(drive, out_dir, cancel, &mut on_event)
+                    .await
+            }
+            result => result,
+        }
+    }
+
+    async fn backup_once(
+        &self,
+        drive: u32,
+        out_dir: &Path,
+        cancel: &CancellationToken,
+        on_event: &mut impl FnMut(ProgressEvent),
+    ) -> Result<PathBuf, Error> {
         // MakeMKV refuses a folder that already holds a backup.
         match tokio::fs::remove_dir_all(out_dir).await {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -477,12 +529,12 @@ impl MakeMkv {
         let mut log = MessageLog::default();
         self.run(args, RIP_STALL, cancel, |line, _| {
             log.push(&line);
-            forward(line, &mut on_event);
+            forward(line, on_event);
         })
         .await?;
         self.note_key(&log);
         match log.backup_result() {
-            Err(Error::OpenFailed(detail)) => return Err(open_failed(detail).await),
+            Err(Error::OpenFailed(detail)) => return Err(self.open_failed(detail).await),
             result => result?,
         }
         let video_ts = out_dir.join("VIDEO_TS");

@@ -200,6 +200,13 @@ pub struct Job {
     pub drive: Option<u32>,
     #[serde(default)]
     pub device: Option<String>,
+    /// When the app first saw the drive in its present stretch of being
+    /// connected, and which disc of that stretch this is (1 for the first):
+    /// kept to see whether a drive fails more the longer it has been on.
+    #[serde(default)]
+    pub drive_since: Option<u64>,
+    #[serde(default)]
+    pub drive_disc: Option<u32>,
     /// For TV episodes: the best guess at series, season and episodes, and
     /// what makes it uncertain.
     #[serde(default)]
@@ -242,6 +249,8 @@ impl Job {
             scan_log: None,
             drive: None,
             device: None,
+            drive_since: None,
+            drive_disc: None,
             tv: None,
             disc_hash: None,
             library_root: None,

@@ -240,6 +240,10 @@ struct Shared {
     drives: BTreeMap<u32, DriveSlot>,
     /// Drives listed at least once this session.
     seen: BTreeSet<u32>,
+    /// Per drive, when it was first listed in its present stretch of being
+    /// connected and how many discs it has been given since. A drive that
+    /// drops out of a listing starts afresh.
+    connected: BTreeMap<u32, (u64, u32)>,
     /// How many drives the last listing found.
     drive_count: usize,
     /// Counts discs finished with. A drive listing started before the
@@ -458,6 +462,7 @@ impl Engine {
                     handled: BTreeMap::new(),
                     drives: BTreeMap::new(),
                     seen: BTreeSet::new(),
+                    connected: BTreeMap::new(),
                     drive_count: 0,
                     finished_discs: 0,
                     resting: None,
@@ -1793,6 +1798,13 @@ impl Engine {
             shared
                 .drives
                 .retain(|index, _| listed.contains(index) || busy.contains(index));
+            shared
+                .connected
+                .retain(|index, _| listed.contains(index) || busy.contains(index));
+            let now = unix_now();
+            for index in &listed {
+                shared.connected.entry(*index).or_insert((now, 0));
+            }
             // `handled` is kept for a drive missing from this listing: a USB
             // drive waking from sleep can drop out of one listing and come
             // back with the same disc, which must not be ripped again. It is
@@ -1904,6 +1916,10 @@ impl Engine {
             let mut job = Job::new(id.clone(), drive.disc_name.clone(), staging, now);
             job.drive = Some(drive.index);
             job.device.clone_from(&drive.device);
+            let (since, discs) = shared.connected.entry(drive.index).or_insert((now, 0));
+            *discs += 1;
+            job.drive_since = Some(*since);
+            job.drive_disc = Some(*discs);
             shared.jobs.insert(0, job.clone());
             shared.busy.insert(drive.index, (id, cancel.clone()));
             job
@@ -3997,7 +4013,13 @@ if [ "$mode" = "backup" ]; then
 elif [ "$mode" = "info" ]; then
   case "$last" in
     disc:9999) echo x >> "$dir/listings"; cat "$dir/drives.txt" ;;
-    *) cat "$dir/scan.txt" ;;
+    *)
+      if [ -f "$dir/scan-first.txt" ]; then
+        cat "$dir/scan-first.txt"
+        rm "$dir/scan-first.txt"
+      else
+        cat "$dir/scan.txt"
+      fi ;;
   esac
 else
   if [ -f "$dir/rip-delay" ]; then
@@ -4681,6 +4703,43 @@ fi
                         )
                     });
             }
+        }
+
+        const LOCKED_SCAN: &str = "MSG:2003,0,3,\"Error 'Scsi error - ILLEGAL REQUEST:READ OF SCRAMBLED SECTOR WITHOUT AUTHENTICATION' occurred while reading 'DVD+R-DL ASUS' at offset '1048576'\",\"x\",\"y\"\nMSG:5010,0,0,\"Failed to open disc\",\"Failed to open disc\"\n";
+
+        #[tokio::test]
+        async fn a_disc_the_drive_would_not_open_is_tried_once_more() {
+            // The first go fails; the second finds the disc as usual.
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| fs::write(tools.join("scan-first.txt"), LOCKED_SCAN).unwrap(),
+            );
+            let done = bench.job_in(JobState::Done).await;
+            assert_eq!(bench.engine.snapshot().jobs.len(), 1, "one job, not two");
+            assert!(done.error.is_none());
+            // The first disc since the drive was first seen.
+            assert_eq!(done.drive_disc, Some(1));
+            assert!(done.drive_since.is_some());
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_disc_the_drive_never_opens_fails_after_its_second_go() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| fs::write(tools.join("scan.txt"), LOCKED_SCAN).unwrap(),
+            );
+            let failed = bench.job_in(JobState::Failed).await;
+            assert!(failed.error.unwrap().contains("unplug the drive"));
+            let calls = fs::read_to_string(bench.tools().join("calls")).unwrap();
+            assert_eq!(calls.matches("info disc").count(), 2, "{calls}");
+            bench.engine.shutdown();
         }
 
         #[tokio::test]

@@ -125,6 +125,10 @@ export interface Job {
   discdb?: DiscDbFinding | null;
   /** MakeMKV's description of the disc, kept for adding it to TheDiscDB. */
   scan_log?: string | null;
+  /** When the app first saw the drive in its present stretch of being connected (Unix seconds). */
+  drive_since?: number | null;
+  /** Which disc of that stretch this was: 1 for the first. */
+  drive_disc?: number | null;
   /** MakeMKV's number for the drive the disc was in. */
   drive?: number | null;
   /** For TV episodes: the best guess, and what makes it uncertain. */
