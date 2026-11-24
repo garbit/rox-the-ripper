@@ -50,6 +50,10 @@ pub enum Error {
     #[error("MakeMKV could not open the disc{}", .0.as_ref().map(|d| format!(" ({d})")).unwrap_or_default())]
     OpenFailed(Option<String>),
     #[error(
+        "The drive would not unlock this disc. Most likely the disc is from a different region than the drive is set to: compare the region number on the case with your other discs. To rule out a one-off, take the disc out, wipe it and try again. A disc from another region needs a drive set to that region"
+    )]
+    DiscLocked,
+    #[error(
         "Another program is using the drive (another copy of RoxTheRipper, or MakeMKV itself). Close it and try again"
     )]
     DriveBusy,
@@ -212,6 +216,21 @@ async fn someone_else_has_makemkv() -> bool {
 async fn open_failed(detail: Option<String>) -> Error {
     if someone_else_has_makemkv().await {
         Error::DriveBusy
+    } else {
+        open_error(detail)
+    }
+}
+
+/// The error for what MakeMKV last said before failing to open a disc. A
+/// drive that refuses to read scrambled sectors has failed the disc's unlock
+/// handshake, which a region mismatch causes: said in plain words instead.
+fn open_error(detail: Option<String>) -> Error {
+    let locked = detail.as_deref().is_some_and(|d| {
+        d.to_ascii_uppercase()
+            .contains("SCRAMBLED SECTOR WITHOUT AUTHENTICATION")
+    });
+    if locked {
+        Error::DiscLocked
     } else {
         Error::OpenFailed(detail)
     }
@@ -1030,6 +1049,19 @@ echo 'MSG:5070,0,0,"Backup done","Backup done"'"#;
         };
         assert_eq!(after, Duration::from_millis(1800));
         assert!(doing.contains("Decrypting data"), "{doing}");
+    }
+
+    #[test]
+    fn a_drive_that_will_not_unlock_a_disc_is_said_in_plain_words() {
+        let refused = "Error 'Scsi error - ILLEGAL REQUEST:READ OF SCRAMBLED SECTOR WITHOUT AUTHENTICATION' occurred while reading 'DVD+R-DL ASUS' at offset '1048576'";
+        let error = open_error(Some(refused.to_owned()));
+        assert!(matches!(error, Error::DiscLocked));
+        assert!(error.to_string().contains("different region"));
+
+        // Anything else keeps MakeMKV's own words.
+        let other = open_error(Some("Error 'Scsi error - NOT READY'".to_owned()));
+        assert!(matches!(other, Error::OpenFailed(Some(_))));
+        assert!(matches!(open_error(None), Error::OpenFailed(None)));
     }
 
     #[test]
