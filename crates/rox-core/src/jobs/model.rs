@@ -174,6 +174,11 @@ pub struct Job {
     /// Where the file ended up (or, for a conflict, where it would have gone).
     pub target: Option<PathBuf>,
     pub note: Option<String>,
+    /// Set when some of the disc's wanted titles could not be ripped while
+    /// others could: which ones, in a sentence. The rest of the job carries
+    /// on without them.
+    #[serde(default)]
+    pub missing: Option<String>,
     /// The film was chosen by a person while the disc was still ripping, so
     /// the rip is filed as soon as it is done instead of waiting in review.
     #[serde(default)]
@@ -249,6 +254,7 @@ impl Job {
             staging_dir,
             target: None,
             note: None,
+            missing: None,
             chosen_during_rip: false,
             keep_for_next_disc: false,
             joined: false,

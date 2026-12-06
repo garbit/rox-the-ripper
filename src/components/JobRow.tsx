@@ -51,7 +51,8 @@ function detail(job: Job, moviesDir: string): string {
     case "done": {
       const where = job.target ? tidyPath(relativeTo(job.target, moviesDir)) : "";
       const discs = (job.discs ?? 0) > 1 ? `Joined from ${job.discs} discs into one file. ` : "";
-      const text = `${discs}${job.note ? `${job.note} ` : ""}${where}`.trim();
+      const missing = job.missing ? `${job.missing} ` : "";
+      const text = `${missing}${discs}${job.note ? `${job.note} ` : ""}${where}`.trim();
       return job.discdb?.used ? `${text} · Named by TheDiscDB` : text;
     }
     case "failed": {
@@ -60,7 +61,7 @@ function detail(job: Job, moviesDir: string): string {
       return `${job.error ?? "Something went wrong."}${nth}`;
     }
     case "needs_review":
-      return reviewHeadline(job.review);
+      return job.missing ? `${reviewHeadline(job.review)} ${job.missing}` : reviewHeadline(job.review);
     case "waiting_for_library":
       return "Ripped. It will be filed as soon as the films folder is reachable.";
     case "moving":

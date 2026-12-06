@@ -431,6 +431,46 @@ impl MakeMkv {
         cancel: &CancellationToken,
         mut on_event: impl FnMut(ProgressEvent),
     ) -> Result<RipSummary, Error> {
+        match self
+            .rip_once(
+                source,
+                selection,
+                out_dir,
+                selection_rule,
+                cancel,
+                &mut on_event,
+            )
+            .await
+        {
+            // As for a scan: one more go at a disc the drive would not open.
+            // Every rip opens the disc afresh, so one that scanned a minute
+            // ago can still fail here. Nothing has been written yet.
+            Err(error) if matches!(source, Source::Disc(_)) && worth_opening_again(&error) => {
+                eprintln!("rox: {error}; trying the disc once more");
+                wait_to_open_again(cancel).await?;
+                self.rip_once(
+                    source,
+                    selection,
+                    out_dir,
+                    selection_rule,
+                    cancel,
+                    &mut on_event,
+                )
+                .await
+            }
+            result => result,
+        }
+    }
+
+    async fn rip_once(
+        &self,
+        source: &Source,
+        selection: TitleSelection,
+        out_dir: &Path,
+        selection_rule: Option<&str>,
+        cancel: &CancellationToken,
+        on_event: &mut impl FnMut(ProgressEvent),
+    ) -> Result<RipSummary, Error> {
         tokio::fs::create_dir_all(out_dir).await?;
 
         // One rip starts at a time, so each `makemkvcon` reads its own track
@@ -460,7 +500,7 @@ impl MakeMkv {
         self.run(args, RIP_STALL, cancel, |line, _| {
             starting.take();
             log.push(&line);
-            forward(line, &mut on_event);
+            forward(line, on_event);
         })
         .await?;
         self.note_key(&log);
@@ -981,6 +1021,41 @@ mod tests {
         std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         MakeMkv::new(script).with_settings_file(None)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_rip_the_drive_would_not_open_is_tried_once_more() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let out = dir.path().join("out");
+        // Fails to open the disc the first time it is run, then rips it.
+        let body = format!(
+            r#"if [ ! -e "{0}/tried" ]; then
+  touch "{0}/tried"
+  echo 'MSG:5010,0,0,"Failed to open disc","Failed to open disc"'
+  exit 1
+fi
+touch "{1}/title_t00.mkv"
+echo 'MSG:5036,0,1,"Copy complete. 1 titles saved.","Copy complete. %1 titles saved.","1"'"#,
+            dir.path().display(),
+            out.display()
+        );
+        let makemkv = fake_makemkvcon(dir.path(), &body).with_disc_files(false);
+
+        let summary = makemkv
+            .rip(
+                &Source::Disc(0),
+                TitleSelection::One(0),
+                &out,
+                None,
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(summary.saved, 1);
+        assert_eq!(summary.files, [out.join("title_t00.mkv")]);
     }
 
     #[cfg(unix)]

@@ -454,6 +454,8 @@ pub struct DiscReport {
     /// Set if the tray would not open; the rip itself is unaffected.
     pub eject_error: Option<String>,
     pub discdb: Option<DiscDbFinding>,
+    /// Wanted titles that could not be ripped, when others could.
+    pub failed_titles: Vec<FailedTitle>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -470,10 +472,32 @@ pub enum PipelineError {
     },
     #[error("title {title} did not rip correctly: {detail}")]
     Verify { title: u32, detail: String },
+    #[error(
+        "not enough room in the staging folder: the rip needs about {needed} bytes and {free} are free"
+    )]
+    NoRoom { needed: u64, free: u64 },
     #[error("could not file the rip: {0}")]
     File(#[from] MoveError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+}
+
+/// A title that was wanted and could not be ripped, while others could.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FailedTitle {
+    pub title: u32,
+    /// What went wrong, in words.
+    pub detail: String,
+}
+
+/// What a rip produced.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Ripped {
+    /// One for each of [`Prepared::titles`], in order: the title's file, or
+    /// nothing for a title that could not be ripped.
+    pub files: Vec<Option<PathBuf>>,
+    /// The titles that could not be ripped, and why.
+    pub failed: Vec<FailedTitle>,
 }
 
 type Events<'a> = &'a mut (dyn FnMut(PipelineEvent) + Send);
@@ -504,14 +528,18 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
         let job_dir = self.settings.staging_dir.join(job_id);
 
         let ripped = if matches!(prepared.plan, FilingPlan::AlreadyInLibrary { .. }) {
-            Ok(Vec::new())
+            Ok(Ripped::default())
         } else {
             self.rip(drive, &prepared, &job_dir, cancel, on_event).await
         };
         // The disc is finished with either way, so free the drive before
         // reporting a failure.
         let eject_error = self.eject(drive, on_event).await;
-        let outcome = self.file(&prepared, ripped?, on_event).await?;
+        let Ripped {
+            files,
+            failed: failed_titles,
+        } = ripped?;
+        let outcome = self.file(&prepared, files, on_event).await?;
 
         let Prepared {
             scan,
@@ -534,6 +562,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
             outcome,
             eject_error,
             discdb,
+            failed_titles,
         };
         match &report.outcome {
             Outcome::Filed { .. } => remove_empty_dirs(&job_dir),
@@ -850,7 +879,12 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
     }
 
     /// Rip the prepared titles into `job_dir` and check each file is complete.
-    /// Returns the files in the same order as [`Prepared::titles`].
+    ///
+    /// A title that cannot be read (a scratch, say) does not cost the disc
+    /// its other titles: those are still ripped and returned, with the ones
+    /// that failed listed beside them. Only when no title at all could be
+    /// ripped is that an error, as is anything that ends the whole disc
+    /// (stopped by a person, MakeMKV refusing to work).
     ///
     /// Each file ends up alone in its title's folder, `t00` and so on. Several
     /// wanted titles are ripped in one run when the unwanted ones are small
@@ -864,12 +898,22 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
         job_dir: &Path,
         cancel: &CancellationToken,
         on_event: Events<'_>,
-    ) -> Result<Vec<PathBuf>, PipelineError> {
+    ) -> Result<Ripped, PipelineError> {
         let titles: Vec<&Title> = prepared
             .titles
             .iter()
             .filter_map(|id| find_title(&prepared.scan, *id))
             .collect();
+
+        // Found out now rather than half an hour into the copy. The scan's
+        // sizes run a little high (tracks are left out), which errs safely.
+        let free = free_in(job_dir);
+        let wanted_bytes: Option<u64> = titles.iter().map(|t| t.size_bytes).sum();
+        if let (Some(needed), Some(free)) = (wanted_bytes, free)
+            && needed > free
+        {
+            return Err(PipelineError::NoRoom { needed, free });
+        }
 
         // A disc for review keeps MakeMKV's description of it, ready to add
         // to TheDiscDB once a person has said what it is.
@@ -881,8 +925,15 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
         }
 
         let mut done: Vec<Option<PathBuf>> = vec![None; titles.len()];
-        if rip_in_one_run(&prepared.scan, &prepared.titles) {
-            let all: Option<u64> = prepared.scan.titles.iter().map(|t| t.size_bytes).sum();
+        // The first thing to go wrong, reported if no title is ripped at all.
+        let mut first_error: Option<PipelineError> = None;
+        // A drive that stalls twice is not going to read the rest either,
+        // and each stall is a long wait.
+        let mut stalls = 0;
+        let all: Option<u64> = prepared.scan.titles.iter().map(|t| t.size_bytes).sum();
+        // One run also copies the unwanted titles, which need room too.
+        let room_for_all = !matches!((all, free), (Some(all), Some(free)) if all > free);
+        if room_for_all && rip_in_one_run(&prepared.scan, &prepared.titles) {
             on_event(PipelineEvent::RipPlan { runs: vec![all] });
             on_event(PipelineEvent::Stage(Stage::RippingAll {
                 wanted: titles.len(),
@@ -900,9 +951,17 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                 )
                 .await;
             match ripped {
-                // Some titles failed: whatever was saved is still sorted
-                // below, and the rest are tried one by one.
-                Ok(_) | Err(makemkv::Error::RipFailed { .. }) => {}
+                Ok(_) => {}
+                // Some titles failed, or the drive stuck on one: whatever
+                // was saved is still sorted below, and the rest are tried
+                // one by one.
+                Err(source) if concerns_one_title(&source) => {
+                    stalls += usize::from(matches!(source, makemkv::Error::Stalled(..)));
+                    first_error = Some(PipelineError::Rip {
+                        title: titles.first().map_or(0, |t| t.id),
+                        source,
+                    });
+                }
                 Err(source) => {
                     return Err(PipelineError::Rip {
                         title: titles.first().map_or(0, |t| t.id),
@@ -925,8 +984,19 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                 runs: left.iter().map(|&i| titles[i].size_bytes).collect(),
             });
         }
+        let mut failed: Vec<FailedTitle> = Vec::new();
+        // Set when the disc itself can no longer be read: the titles still
+        // to come are not tried.
+        let mut disc_gone: Option<String> = None;
         for (number, &index) in left.iter().enumerate() {
             let title = titles[index];
+            if let Some(why) = &disc_gone {
+                failed.push(FailedTitle {
+                    title: title.id,
+                    detail: format!("not tried: {why}"),
+                });
+                continue;
+            }
             on_event(PipelineEvent::Stage(Stage::Ripping {
                 title: title.id,
                 number: number + 1,
@@ -936,7 +1006,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
             let out_dir = job_dir.join(format!("t{:02}", title.id));
             // Clear out a short file left by a one-run rip.
             let _ = std::fs::remove_dir_all(&out_dir);
-            let summary = self
+            let ripped = self
                 .reader
                 .rip_title(
                     drive.index,
@@ -946,23 +1016,63 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                     cancel,
                     &mut forward(on_event),
                 )
-                .await
-                .map_err(|source| PipelineError::Rip {
-                    title: title.id,
-                    source,
-                })?;
-
-            on_event(PipelineEvent::Stage(Stage::Verifying));
-            let [file] = summary.files.as_slice() else {
-                return Err(PipelineError::Verify {
-                    title: title.id,
-                    detail: format!("expected one file, found {}", summary.files.len()),
-                });
+                .await;
+            let error = match ripped {
+                Ok(summary) => {
+                    on_event(PipelineEvent::Stage(Stage::Verifying));
+                    let checked = match summary.files.as_slice() {
+                        [file] => self.verify(title, file).map(|()| file.clone()),
+                        files => Err(PipelineError::Verify {
+                            title: title.id,
+                            detail: format!("expected one file, found {}", files.len()),
+                        }),
+                    };
+                    match checked {
+                        Ok(file) => {
+                            done[index] = Some(file);
+                            continue;
+                        }
+                        Err(error) => error,
+                    }
+                }
+                Err(source) if ends_the_disc(&source) => {
+                    return Err(PipelineError::Rip {
+                        title: title.id,
+                        source,
+                    });
+                }
+                Err(source) => {
+                    stalls += usize::from(matches!(source, makemkv::Error::Stalled(..)));
+                    if !concerns_one_title(&source) || stalls >= 2 {
+                        disc_gone = Some(source.to_string());
+                    }
+                    PipelineError::Rip {
+                        title: title.id,
+                        source,
+                    }
+                }
             };
-            self.verify(title, file)?;
-            done[index] = Some(file.clone());
+            // Nothing half-written is left to be mistaken for a rip.
+            let _ = std::fs::remove_dir_all(&out_dir);
+            failed.push(FailedTitle {
+                title: title.id,
+                detail: match &error {
+                    PipelineError::Rip { source, .. } => source.to_string(),
+                    PipelineError::Verify { detail, .. } => detail.clone(),
+                    other => other.to_string(),
+                },
+            });
+            first_error.get_or_insert(error);
         }
-        Ok(done.into_iter().flatten().collect())
+        if done.iter().all(Option::is_none)
+            && let Some(error) = first_error
+        {
+            return Err(error);
+        }
+        Ok(Ripped {
+            files: done,
+            failed,
+        })
     }
 
     /// Open the tray, if the settings ask for it. Returns the reason if the
@@ -985,14 +1095,14 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
     pub async fn file(
         &self,
         prepared: &Prepared,
-        files: Vec<PathBuf>,
+        files: Vec<Option<PathBuf>>,
         on_event: Events<'_>,
     ) -> Result<Outcome, PipelineError> {
         let (library, targets) = match &prepared.plan {
             FilingPlan::Review { reason } => {
                 return Ok(Outcome::NeedsReview {
                     reason: reason.clone(),
-                    files,
+                    files: files.into_iter().flatten().collect(),
                 });
             }
             FilingPlan::AlreadyInLibrary { path } => {
@@ -1006,19 +1116,24 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
             Library::Shows => &self.settings.shows_dir,
         };
 
-        let mut paths = Vec::with_capacity(files.len());
-        for (index, (file, target)) in files.iter().zip(targets).enumerate() {
+        // A title that could not be ripped has no file, and is passed over.
+        let moves: Vec<(&PathBuf, &PathBuf)> = files
+            .iter()
+            .zip(targets)
+            .filter_map(|(file, target)| Some((file.as_ref()?, target)))
+            .collect();
+        let mut paths = Vec::with_capacity(moves.len());
+        for (index, (file, target)) in moves.iter().enumerate() {
             match self.move_one(file, root, target, on_event).await? {
-                Moved::Done => paths.push(target.clone()),
+                Moved::Done => paths.push((*target).clone()),
                 // Whatever is left waits; earlier files are already in place.
                 Moved::LibraryUnavailable => {
                     return Ok(Outcome::WaitingForLibrary {
-                        pending: files[index..]
+                        pending: moves[index..]
                             .iter()
-                            .zip(&targets[index..])
                             .map(|(file, target)| Filing {
-                                file: file.clone(),
-                                target: target.clone(),
+                                file: (*file).clone(),
+                                target: (*target).clone(),
                             })
                             .collect(),
                     });
@@ -1026,7 +1141,10 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                 Moved::Conflict(path) => {
                     return Ok(Outcome::NeedsReview {
                         reason: ReviewReason::DestinationExists { path },
-                        files: files[index..].to_vec(),
+                        files: moves[index..]
+                            .iter()
+                            .map(|(file, _)| (*file).clone())
+                            .collect(),
                     });
                 }
             }
@@ -1160,6 +1278,39 @@ fn titles_to_rip<'s>(
         return Err(PipelineError::NothingToRip);
     }
     Ok((titles, review))
+}
+
+/// Bytes free on the disk `dir` is on, or will be on once it is made.
+fn free_in(dir: &Path) -> Option<u64> {
+    dir.ancestors()
+        .find(|dir| dir.is_dir())
+        .and_then(crate::fsutil::free_bytes)
+}
+
+/// True for a failure that is about the title being ripped and says nothing
+/// of the next: it could not be read or saved, or the drive stuck on it.
+fn concerns_one_title(error: &makemkv::Error) -> bool {
+    matches!(
+        error,
+        makemkv::Error::RipFailed { .. } | makemkv::Error::Stalled(..)
+    )
+}
+
+/// True for a failure after which nothing ripped so far is kept: a person
+/// stopped the rip, or MakeMKV cannot or will not work at all. (A disc
+/// MakeMKV refuses stays in the drive to be ripped whole later.)
+fn ends_the_disc(error: &makemkv::Error) -> bool {
+    use makemkv::Error;
+    matches!(
+        error,
+        Error::Cancelled
+            | Error::NotFound(_)
+            | Error::Spawn(_)
+            | Error::EvaluationExpired
+            | Error::KeyExpired
+            | Error::VersionTooOld
+            | Error::Registration(_)
+    )
 }
 
 /// True when ripping every title in one run should be quicker than one run
@@ -2011,7 +2162,9 @@ mod tests {
             Err(PipelineError::Verify { title: 0, .. })
         ));
         assert_eq!(run.reader.one_runs(), 1);
-        assert_eq!(run.reader.ripped_titles(), [0]);
+        // One bad title does not stop the others being tried; with none
+        // good, the first failure is the one reported.
+        assert_eq!(run.reader.ripped_titles(), [0, 1, 2]);
     }
 
     #[tokio::test]
@@ -2167,7 +2320,9 @@ mod tests {
             .rip(&w.drive, &prepared, &job_dir, &cancel, &mut sink)
             .await
             .unwrap();
-        assert_eq!(files, [job_dir.join("t00/title_t00.mkv")]);
+        assert!(files.failed.is_empty());
+        let files = files.files;
+        assert_eq!(files, [Some(job_dir.join("t00/title_t00.mkv"))]);
         assert!(
             tray.ejected.lock().unwrap().is_empty(),
             "ripping does not eject"
@@ -2199,6 +2354,42 @@ mod tests {
             Err(PipelineError::Rip { title: 0, .. })
         ));
         assert_eq!(run.tray.ejected.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_episode_that_cannot_be_read_does_not_cost_the_others() {
+        let w = world();
+        let scan = disc("FRIENDS_S2_D1", "FRIENDS_S2_D1", &[22.0, 21.5, 22.4, 3.0]);
+        let run = run_with(&w, scan, &meta(), |reader, _, _| {
+            reader.fail_title = Some(1);
+        })
+        .await;
+        let report = run.result.unwrap();
+
+        // The one run saved the others; the missing one was tried once more.
+        assert_eq!(run.reader.one_runs(), 1);
+        assert_eq!(run.reader.ripped_titles(), [1]);
+        let expected: Vec<PathBuf> = friends_s2(&[1, 3])
+            .iter()
+            .map(|p| w.settings.shows_dir.join(p))
+            .collect();
+        assert_eq!(report.outcome, Outcome::Filed { paths: expected });
+        assert_eq!(report.failed_titles.len(), 1);
+        assert_eq!(report.failed_titles[0].title, 1);
+    }
+
+    #[tokio::test]
+    async fn a_disc_there_is_no_room_for_is_not_started() {
+        let w = world();
+        let mut scan = bridget();
+        for title in &mut scan.titles {
+            title.size_bytes = Some(1 << 60);
+        }
+        let run = run_with(&w, scan, &meta(), |_, _, _| {}).await;
+
+        assert!(matches!(run.result, Err(PipelineError::NoRoom { .. })));
+        assert!(run.reader.ripped_titles().is_empty());
+        assert_eq!(run.reader.one_runs(), 0);
     }
 
     #[tokio::test]

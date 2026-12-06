@@ -25,7 +25,7 @@ use super::model::{
 };
 use super::pipeline::{
     self, DiscReader, FileProbe, FilingPlan, FromBackup, Library, Pipeline, PipelineError,
-    PipelineEvent, SCAN_LOG_FILE, Tray, check_running_time,
+    PipelineEvent, Ripped, SCAN_LOG_FILE, Tray, check_running_time,
 };
 use super::store;
 use crate::classify::{DiscKind, TitleFacts, classify};
@@ -309,6 +309,9 @@ enum Stop {
     Failed(String),
     /// MakeMKV would not read the disc, and will not until a person acts.
     Refused(Blocker),
+    /// The staging folder has no room for the rip. Nothing is wrong with the
+    /// disc, which stays in the drive to be ripped once there is room.
+    NoRoom(String),
 }
 
 impl From<makemkv::Error> for Stop {
@@ -356,6 +359,12 @@ impl Stop {
             PipelineError::Verify { detail, .. } => {
                 Self::Failed(format!("The rip is incomplete: {detail}."))
             }
+            PipelineError::NoRoom { needed, free } => Self::NoRoom(format!(
+                "There is not enough room in the staging folder ({}) to rip this disc: it needs about {} and {} is free. Make some room, then rip the disc again.",
+                settings.staging_dir.display(),
+                gigabytes(needed),
+                gigabytes(free),
+            )),
             other => Self::Failed(other.to_string()),
         }
     }
@@ -2040,6 +2049,9 @@ impl Engine {
             return;
         }
 
+        // A disc there was no room for is kept in the drive: it is fine, and
+        // can be ripped again from there once room is made.
+        let keep_disc = matches!(result, Err(Stop::NoRoom(_)));
         let mut notice = None;
         match result {
             Ok(Decision::File) if self.continues_a_held_film(&id) => {
@@ -2106,7 +2118,7 @@ impl Engine {
             }
             Err(Stop::Cancelled) => self.end_without_files(&id, JobState::Cancelled, None),
             Err(Stop::Refused(_)) => unreachable!("dealt with above"),
-            Err(Stop::Failed(message)) => {
+            Err(Stop::Failed(message) | Stop::NoRoom(message)) => {
                 self.end_without_files(&id, JobState::Failed, Some(message.clone()));
                 notice = self.job(&id).map(|job| Notice {
                     kind: NoticeKind::Failed,
@@ -2117,8 +2129,10 @@ impl Engine {
             }
         }
 
-        let ejected =
-            settings.auto_eject && !closing && self.eject(host, drive.device.as_deref()).await;
+        let ejected = settings.auto_eject
+            && !closing
+            && !keep_disc
+            && self.eject(host, drive.device.as_deref()).await;
         let info = DriveInfo {
             index: drive.index,
             name: drive.drive_name.clone(),
@@ -2406,18 +2420,69 @@ impl Engine {
         });
         let staging = settings.staging_dir.join(id);
         let mut watch = Watch::new(self, id);
-        let files = pipeline
+        let Ripped { files, failed } = pipeline
             .rip(drive, &prepared, &staging, cancel, &mut |event| {
                 watch.event(event);
             })
             .await
             .map_err(|error| Stop::from_pipeline(error, settings))?;
+        // A film to be filed unseen is its main title, which comes first:
+        // bonus features without the film are not worth keeping.
+        let film_missing = kind == JobKind::Movie
+            && matches!(prepared.plan, FilingPlan::File { .. })
+            && files.first().is_some_and(Option::is_none);
+        if film_missing {
+            let detail = failed
+                .iter()
+                .find(|f| Some(f.title) == prepared.titles.first().copied())
+                .map_or_else(String::new, |f| f.detail.clone());
+            return Err(Stop::Failed(format!(
+                "The film itself could not be ripped: {detail}"
+            )));
+        }
         self.update_job(id, |job| job.ripped_at = Some(unix_now()));
         let scan_log = staging.join(SCAN_LOG_FILE);
         if scan_log.is_file() {
             self.update_job(id, |job| job.scan_log = Some(scan_log));
         }
+        if !failed.is_empty() {
+            // Say which, by the name each would have been filed under.
+            let names: Vec<String> = failed
+                .iter()
+                .map(|f| {
+                    self.job(id)
+                        .and_then(|job| {
+                            let title = job.titles.iter().find(|t| t.title_id == f.title)?;
+                            let name = title.target.as_ref()?.file_stem()?;
+                            Some(name.to_string_lossy().into_owned())
+                        })
+                        .unwrap_or_else(|| format!("title {}", f.title))
+                })
+                .collect();
+            let missing = format!(
+                "{} of {} titles could not be read from the disc and {} missing: {}.",
+                failed.len(),
+                prepared.titles.len(),
+                if failed.len() == 1 { "is" } else { "are" },
+                names.join(", ")
+            );
+            self.update_job(id, |job| job.missing = Some(missing.clone()));
+            if let Some(job) = self.job(id) {
+                self.notify(Notice {
+                    kind: NoticeKind::Failed,
+                    title: format!("Part of {} could not be ripped", job.display_name()),
+                    body: format!(
+                        "{missing} The rest was kept. The disc may be scratched or dirty: clean it and rip it again for the missing part. ({})",
+                        failed[0].detail
+                    ),
+                    job_id: Some(id.to_owned()),
+                });
+            }
+        }
         for (title_id, file) in prepared.titles.iter().zip(files) {
+            let Some(file) = file else {
+                continue;
+            };
             let size = fs::metadata(&file).map(|m| m.len()).ok();
             self.update_job(id, |job| {
                 if let Some(ripped) = job.titles.iter_mut().find(|t| t.title_id == *title_id) {
@@ -3144,6 +3209,11 @@ fn shares_to_connect(
         }
     }
     wanted
+}
+
+/// A size in gigabytes, to one decimal place: `4.7 GB`.
+fn gigabytes(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / 1e9)
 }
 
 /// Discs joined before joins were recorded carry only a note saying so:
@@ -4793,6 +4863,31 @@ fi
             assert!(failed.error.unwrap().contains("unplug the drive"));
             let calls = fs::read_to_string(bench.tools().join("calls")).unwrap();
             assert_eq!(calls.matches("info disc").count(), 2, "{calls}");
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_disc_there_is_no_room_for_stays_in_the_drive_unripped() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    // The film is said to be far bigger than any disk.
+                    let huge = SCAN.replace(
+                        "TINFO:0,11,0,\"7051618304\"",
+                        "TINFO:0,11,0,\"1152921504606846976\"",
+                    );
+                    assert_ne!(huge, SCAN);
+                    fs::write(tools.join("scan.txt"), huge).unwrap();
+                },
+            );
+            let failed = bench.job_in(JobState::Failed).await;
+            assert!(failed.error.unwrap().contains("not enough room"));
+            let calls = fs::read_to_string(bench.tools().join("calls")).unwrap();
+            assert!(!calls.contains("mkv"), "{calls}");
+            assert_eq!(bench.ejects.load(Ordering::Relaxed), 0);
             bench.engine.shutdown();
         }
 

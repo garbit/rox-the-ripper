@@ -114,6 +114,8 @@ export interface Job {
   /** Where the film was filed (or, for a conflict, the file in the way). */
   target: string | null;
   note: string | null;
+  /** Some wanted titles could not be ripped while others could: which, in a sentence. */
+  missing?: string | null;
   /** Someone named the film while the disc was ripping; it files itself when done. */
   chosen_during_rip?: boolean;
   /** With a film chosen during the rip: another disc follows, so it waits in staging for it. */

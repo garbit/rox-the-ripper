@@ -837,6 +837,12 @@ fn print_report(report: &DiscReport) {
     if let Some(found) = &report.discdb {
         println!("{}", describe_discdb(found));
     }
+    for failed in &report.failed_titles {
+        println!(
+            "Title {} could not be ripped and is missing: {}",
+            failed.title, failed.detail
+        );
+    }
     if let Some(error) = &report.eject_error {
         println!("The tray did not open: {error}");
     }
