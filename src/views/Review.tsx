@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FilmPicker, toChoice } from "../components/FilmPicker";
+import { SeriesPicker, type SeriesPick } from "../components/SeriesPicker";
 import { Banner, ConfirmButton, Empty, Page, PathText, RevealButton, useAction } from "../components/ui";
 import { reviewExplanation, reviewHeadline, tvDoubtCopy } from "../lib/copy";
 import { dayLabel, filmName, jobName, plural, runtime, size, timeOfDay } from "../lib/format";
@@ -8,6 +9,16 @@ import type { DiscDbFinding, Job, JoinOffer, MovieChoice } from "../lib/types";
 
 const DISCDB_CONTRIBUTE = "https://thediscdb.com/contribute";
 
+/** Kept across visits: the pitch for TheDiscDB is made once, not on every rip. */
+const PITCH_HIDDEN = "rox.review.discdb-pitch-hidden";
+
+/** A rip that has just left the queue, and how. */
+interface Settled {
+  id: string;
+  name: string;
+  how: "filed" | "held" | "discarded" | "joined";
+}
+
 export function Review() {
   const { state, focusJob } = useApp();
   const queue = reviewQueue(state.jobs);
@@ -15,12 +26,20 @@ export function Review() {
   useEffect(() => {
     if (focusJob) setSelectedId(focusJob);
   }, [focusJob]);
+  const [settled, setSettled] = useState<Settled | null>(null);
 
-  const selected = queue.find((job) => job.id === selectedId) ?? queue[0];
+  // When the rip being looked at leaves the queue, the one after it takes
+  // its place, so a stack is worked through in order.
+  const place = useRef(0);
+  const found = queue.findIndex((job) => job.id === selectedId);
+  const index = found >= 0 ? found : Math.min(place.current, queue.length - 1);
+  const selected = queue[index];
+  place.current = Math.max(index, 0);
 
   if (!selected) {
     return (
       <Page title="Needs review">
+        {settled && <Outcome settled={settled} onClose={() => setSettled(null)} />}
         <Empty icon="inbox" title="Nothing needs a look">
           When RoxTheRipper can't name a disc with confidence, it rips it anyway and parks it here, so a stack of
           discs never stalls on one awkward label.
@@ -31,6 +50,8 @@ export function Review() {
 
   return (
     <Page title="Needs review">
+      {settled && <Outcome settled={settled} onClose={() => setSettled(null)} />}
+      <DiscDbPitch queue={queue} />
       <div className="review">
         <ul className="review__list" aria-label="Rips waiting for review">
           {queue.map((job) => (
@@ -43,17 +64,257 @@ export function Review() {
               >
                 <span className="review__item-name">{jobName(job)}</span>
                 <span className="review__item-why">{reviewHeadline(job.review)}</span>
+                <span className="review__item-when">
+                  Ripped {dayLabel(job.created_at).toLowerCase()} at {timeOfDay(job.created_at)}
+                </span>
               </button>
             </li>
           ))}
         </ul>
-        <ReviewDetail key={selected.id} job={selected} />
+        <ReviewDetail key={selected.id} job={selected} onSettled={setSettled} />
       </div>
     </Page>
   );
 }
 
-function ReviewDetail({ job }: { job: Job }) {
+/** What became of the rip just dealt with, so it doesn't simply vanish. */
+function Outcome({ settled, onClose }: { settled: Settled; onClose: () => void }) {
+  const { state } = useApp();
+  const job = state.jobs.find((j) => j.id === settled.id);
+  const name = job && settled.how !== "joined" ? jobName(job) : settled.name;
+  let text: string;
+  let tone: "ok" | "info" | "err" = "ok";
+  if (settled.how === "discarded") {
+    text = `The rip of ${name} was discarded.`;
+    tone = "info";
+  } else if (settled.how === "joined") {
+    text = `Joined onto the end of ${name}.`;
+  } else if (settled.how === "held") {
+    text = `${name} is kept here until its next disc goes in. It's listed on the Rip screen, where it can be filed as it is.`;
+    tone = "info";
+  } else if (job?.state === "needs_review") {
+    // Back in the queue, with its own explanation: nothing to add.
+    return null;
+  } else if (job?.state === "failed") {
+    text = `${name} could not be filed${job.error ? `: ${job.error}` : "."}`;
+    tone = "err";
+  } else if (job?.state === "waiting_for_library") {
+    text = `${name} is named, and will be copied as soon as the library folder is back.`;
+    tone = "info";
+  } else if (job?.state === "done") {
+    text = `${name} is in your library.`;
+  } else {
+    text = `${name} is being copied into your library.`;
+    tone = "info";
+  }
+  return (
+    <div className="review__outcome">
+      <Banner
+        tone={tone}
+        action={
+          <>
+            {job?.state === "done" && job.target && settled.how === "filed" && (
+              <RevealButton path={job.target} label="Show in library" />
+            )}
+            <button type="button" className="btn btn--quiet btn--sm" onClick={onClose}>
+              Dismiss
+            </button>
+          </>
+        }
+      >
+        {text}
+      </Banner>
+    </div>
+  );
+}
+
+/**
+ * With TheDiscDB lookup off, say once, above the queue, that it could name
+ * some of these, and offer to turn it on. Rips that kept their fingerprint
+ * and MakeMKV's description are looked up straight away.
+ */
+function DiscDbPitch({ queue }: { queue: Job[] }) {
+  const { state, backend, saveSettings, go } = useApp();
+  const action = useAction();
+  const [hidden, setHidden] = useState(() => localStorage.getItem(PITCH_HIDDEN) === "1");
+  const [result, setResult] = useState<string | null>(null);
+  const unsure = queue.filter((job) => job.review !== "conflict" && job.review !== "next_part");
+  if (result) {
+    return (
+      <div className="review__outcome">
+        <Banner
+          tone="info"
+          action={
+            <button type="button" className="btn btn--quiet btn--sm" onClick={() => setResult(null)}>
+              Dismiss
+            </button>
+          }
+        >
+          {result}
+        </Banner>
+      </div>
+    );
+  }
+  if (state.settings.discdb || hidden || unsure.length === 0) return null;
+  const askable = unsure.filter((job) => job.disc_hash && job.scan_log);
+  const hide = () => {
+    localStorage.setItem(PITCH_HIDDEN, "1");
+    setHidden(true);
+  };
+  const turnOn = () =>
+    void action.run(async () => {
+      await saveSettings({ discdb: true });
+      let named = 0;
+      for (const job of askable) {
+        // One that can't be looked up shouldn't stop the others being asked about.
+        if (await backend.identifyAgain(job.id).catch(() => false)) named += 1;
+      }
+      setResult(
+        askable.length === 0
+          ? "TheDiscDB is on. It's asked about each disc from the next one on."
+          : named === 0
+            ? `TheDiscDB is on, but it couldn't name ${askable.length === 1 ? "the rip" : `any of the ${askable.length} rips`} it was asked about.`
+            : `TheDiscDB is on. It named and filed ${named} of the ${plural(askable.length, "rip")} it was asked about.`,
+      );
+    });
+  return (
+    <section className="review__pitch">
+      <div>
+        <h2>TheDiscDB might know {unsure.length === 1 ? "this disc" : "some of these discs"}</h2>
+        <p className="muted">
+          It's a community record of what each title on a disc is: which is the film, which episode is which.
+          Asking it is off. Turning it on sends TheDiscDB a fingerprint of each disc, made from the sizes of
+          its files.{" "}
+          {askable.length > 0
+            ? `${askable.length === unsure.length ? (unsure.length === 1 ? "This rip" : "These rips") : `${askable.length} of these rips`} can be looked up right away.`
+            : "These rips were made before RoxTheRipper kept what it needs, so it helps from the next disc on."}
+        </p>
+        {action.error && <p className="review__error">{action.error}</p>}
+      </div>
+      <div className="review__actions">
+        <button type="button" className="btn btn--sm" disabled={action.busy} onClick={turnOn}>
+          {action.busy ? "Asking TheDiscDB…" : askable.length > 0 ? "Turn on and look them up" : "Turn on TheDiscDB"}
+        </button>
+        <button type="button" className="btn btn--sm btn--quiet" onClick={() => go("settings")}>
+          Settings
+        </button>
+        <button type="button" className="btn btn--sm btn--quiet" disabled={action.busy} onClick={hide}>
+          Not now
+        </button>
+      </div>
+    </section>
+  );
+}
+
+type Mode = "film" | "tv";
+
+function ReviewDetail({ job, onSettled }: { job: Job; onSettled: (settled: Settled) => void }) {
+  const { backend } = useApp();
+  const looking = useAction();
+  const [stillUnsure, setStillUnsure] = useState(false);
+  const top = useRef<HTMLElement>(null);
+  // A different rip starts at its top, not where the last one was scrolled to.
+  useEffect(() => {
+    top.current?.closest(".page__body")?.scrollTo({ top: 0 });
+  }, []);
+
+  const ripped = job.titles.filter((t) => t.file != null);
+  const totalBytes = ripped.reduce((sum, t) => sum + (t.size_bytes ?? 0), 0);
+  const [mode, setMode] = useState<Mode>(job.kind === "tv" || job.review === "tv" ? "tv" : "film");
+  // A film disc with one or two titles is not asked whether it is TV.
+  const eitherKind = job.kind !== "movie" || ripped.length > 2;
+
+  const again = () =>
+    void looking.run(async () => {
+      setStillUnsure(false);
+      const filed = await backend.identifyAgain(job.id);
+      if (filed) onSettled({ id: job.id, name: jobName(job), how: "filed" });
+      setStillUnsure(!filed);
+    });
+
+  return (
+    <article className="review__detail" ref={top}>
+      <header className="review__head">
+        <div>
+          <h2>{jobName(job)}</h2>
+          <p className="muted">
+            Disc label {job.label || "(none)"} · ripped {dayLabel(job.created_at).toLowerCase()} at{" "}
+            {timeOfDay(job.created_at)} · {plural(ripped.length, "file")}, {size(totalBytes)}
+          </p>
+          {stillUnsure && <p className="muted">Looked it up again: still not sure, so it stays here.</p>}
+          {looking.error && <p className="review__error">{looking.error}</p>}
+        </div>
+        <div className="review__actions">
+          {job.review !== "conflict" && (
+            <button
+              type="button"
+              className="btn btn--quiet btn--sm"
+              disabled={looking.busy}
+              onClick={again}
+              title="Identify this rip again from what was recorded when it was ripped"
+            >
+              {looking.busy ? "Looking it up…" : "Look it up again"}
+            </button>
+          )}
+          <RevealButton path={ripped[0]?.file ?? job.staging_dir} label="Show files" />
+        </div>
+      </header>
+
+      <Banner
+        tone={job.review === "conflict" ? "err" : "warn"}
+        action={
+          job.review === "conflict" && job.target ? <RevealButton path={job.target} label="Show it" /> : undefined
+        }
+      >
+        {reviewExplanation(job)}
+        {job.review === "conflict" && job.target && (
+          <>
+            {" "}
+            The file in the way: <PathText path={job.target} />
+          </>
+        )}
+      </Banner>
+
+      {eitherKind && (
+        <section className="review__block">
+          <h3>What's on this disc?</h3>
+          <div className="planrow__tabs" role="tablist" aria-label="What's on this disc">
+            {(
+              [
+                ["film", "A film"],
+                ["tv", "TV episodes"],
+              ] as [Mode, string][]
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={mode === value}
+                className={`planrow__tab${mode === value ? " planrow__tab--on" : ""}`}
+                onClick={() => setMode(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {mode === "tv" && eitherKind ? (
+        <EpisodesForm job={job} onSettled={onSettled} />
+      ) : (
+        <FilmForm job={job} onSettled={onSettled} />
+      )}
+    </article>
+  );
+}
+
+/** One ripped title as a line to choose from, with a way to look at the file itself. */
+function titleFacts(title: Job["titles"][number]): string {
+  return `${runtime(title.duration_secs)} · ${size(title.size_bytes)}`;
+}
+
+function FilmForm({ job, onSettled }: { job: Job; onSettled: (settled: Settled) => void }) {
   const { backend, state } = useApp();
   const filing = useAction();
 
@@ -63,10 +324,15 @@ function ReviewDetail({ job }: { job: Job }) {
     ripped.length === 1 ? (ripped[0]?.title_id ?? null) : job.main_title,
   );
 
-  // Offer the suggestion as already chosen only where the film itself was not in doubt.
+  // Offer the suggestion as already chosen only where the film itself was not
+  // in doubt. A rip held because its film is already filed shows that film.
   const trusted = job.review === "several_features";
   const [picked, setPicked] = useState<MovieChoice | null>(
-    trusted && job.candidates[0] ? toChoice(job.candidates[0].movie) : null,
+    job.review === "conflict" && job.choice
+      ? job.choice
+      : trusted && job.candidates[0]
+        ? toChoice(job.candidates[0].movie)
+        : null,
   );
 
   // Where the chosen film would land, worked out by the same code that files it.
@@ -85,57 +351,48 @@ function ReviewDetail({ job }: { job: Job }) {
   }, [backend, picked]);
 
   const others = ripped.length - 1;
-  const canFile = picked != null && titleId != null && !filing.busy;
+  // Filing it under the film that is already there would only be refused again.
+  const inTheWay = job.review === "conflict" && picked != null && picked.tmdb_id === job.choice?.tmdb_id;
+  const canFile = picked != null && titleId != null && !filing.busy && !inTheWay;
+  const settle = (how: Settled["how"], act: () => Promise<unknown>) =>
+    void filing.run(act).then((ok) => {
+      if (ok) onSettled({ id: job.id, name: picked ? filmName(picked) : jobName(job), how });
+    });
   const file = () => {
     if (picked == null || titleId == null) return;
-    void filing.run(() => backend.resolveReview(job.id, titleId, picked));
+    settle("filed", () => backend.resolveReview(job.id, titleId, picked));
   };
   const hold = () => {
     if (picked == null || titleId == null) return;
-    void filing.run(() => backend.holdForNextDisc(job.id, titleId, picked));
+    settle("held", () => backend.holdForNextDisc(job.id, titleId, picked));
   };
   // Not when the film's earlier disc is already waiting: then this one is joined on.
   const waiting = state.jobs.some(
     (other) => other.state === "awaiting_part" && other.choice?.tmdb_id === picked?.tmdb_id,
   );
+  // A film waiting for its next disc that this rip plausibly carries on.
+  const heldLikely = state.jobs.some(
+    (other) => other.state === "awaiting_part" && other.id !== job.id && carriesOn(job, other, picked),
+  );
   const partial = waiting ? null : looksPartial(job, titleId, picked);
+  const disc = discNumber(job.label);
+  // Keeping a rip for its next disc is only offered where another disc is likely.
+  const mayCarryOn = !waiting && !heldLikely && !inTheWay && (partial != null || disc != null);
+  const deleting = others > 0 ? (others === 1 ? "the other title" : `the other ${others} titles`) : null;
 
-  const totalBytes = ripped.reduce((sum, t) => sum + (t.size_bytes ?? 0), 0);
+  const generic = job.review === "generic_label";
 
   return (
-    <article className="review__detail">
-      <header className="review__head">
-        <div>
-          <h2>{jobName(job)}</h2>
-          <p className="muted">
-            Disc label {job.label || "(none)"} · ripped {dayLabel(job.created_at).toLowerCase()} at{" "}
-            {timeOfDay(job.created_at)} · {plural(ripped.length, "file")}, {size(totalBytes)}
-          </p>
-        </div>
-        <RevealButton path={ripped[0]?.file ?? job.staging_dir} label="Show files" />
-      </header>
-
-      <Banner tone={job.review === "conflict" ? "err" : "warn"}>
-        {reviewExplanation(job)}
-        {job.review === "conflict" && job.target && (
-          <>
-            {" "}
-            The file in the way: <PathText path={job.target} />
-          </>
-        )}
-      </Banner>
-
-      <TurnOnDiscDb job={job} />
-      <LookUpAgain job={job} />
-      <JoinOntoFilm job={job} />
-      <JoinOntoHeld job={job} titleId={titleId} />
+    <>
+      <JoinOntoFilm job={job} onSettled={onSettled} />
+      {heldLikely && <JoinOntoHeld job={job} titleId={titleId} picked={picked} onSettled={onSettled} />}
 
       {ripped.length > 1 && (
         <section className="review__block">
           <h3>Which title is the film?</h3>
           <ul className="choices">
             {ripped.map((title, index) => (
-              <li key={title.title_id}>
+              <li key={title.title_id} className="choice-row">
                 <label className={`choice${titleId === title.title_id ? " choice--on" : ""}`}>
                   <input
                     type="radio"
@@ -144,13 +401,16 @@ function ReviewDetail({ job }: { job: Job }) {
                     onChange={() => setTitleId(title.title_id)}
                   />
                   <span className="choice__name">Title {index + 1}</span>
-                  <span className="choice__facts">
-                    {runtime(title.duration_secs)} · {size(title.size_bytes)}
-                  </span>
+                  <span className="choice__facts">{titleFacts(title)}</span>
                 </label>
+                {title.file && <RevealButton path={title.file} label="Show" />}
               </li>
             ))}
           </ul>
+          <p className="muted">
+            “Show” finds a title's file so you can play it and see which it is. The ones you don't choose are
+            deleted when you file.
+          </p>
         </section>
       )}
 
@@ -158,25 +418,40 @@ function ReviewDetail({ job }: { job: Job }) {
         <h3>Which film is it?</h3>
         <FilmPicker
           candidates={job.candidates}
-          initialQuery={job.disc_name ?? ""}
+          initialQuery={generic ? "" : (job.disc_name ?? "")}
           picked={picked}
           onPick={setPicked}
+          autoFocus={generic}
+          emptyHint={
+            job.review === "no_match" && job.disc_name
+              ? `TMDB had nothing under “${job.disc_name}”. Try the title on the box, or a shorter spelling.`
+              : generic
+                ? "Type the title on the box and search."
+                : undefined
+          }
         />
       </section>
+
+      {/* A waiting film this rip shows no sign of belonging to is offered last, and quietly. */}
+      {!heldLikely && <JoinOntoHeld job={job} titleId={titleId} picked={picked} onSettled={onSettled} />}
 
       <DiscDbNote job={job} />
 
       <footer className="review__foot">
         <div className="review__target">
-          {picked ? (
+          {inTheWay ? (
+            <span className="muted">
+              This film is already in your library. If this is its next disc, join it on above. Otherwise change
+              the film, or discard this rip.
+            </span>
+          ) : picked ? (
             <>
               <span className="review__target-label">Will be filed as</span>
               {target ? <PathText path={target.replace(state.settings.movies_dir, "Films folder")} /> : <span className="muted">{filmName(picked)}</span>}
-              {others > 0 && (
+              {titleId == null && <span className="muted">Choose which title is the film.</span>}
+              {deleting && (
                 <span className="review__warning">
-                  {others === 1
-                    ? "The other ripped title will be deleted."
-                    : `The other ${others} ripped titles will be deleted.`}
+                  {others === 1 ? "The other ripped title will be deleted." : `The other ${others} ripped titles will be deleted.`}
                 </span>
               )}
             </>
@@ -184,6 +459,12 @@ function ReviewDetail({ job }: { job: Job }) {
             <span className="muted">Choose a film to file this rip.</span>
           )}
           {partial && <span className="review__warning">{partial}</span>}
+          {!partial && mayCarryOn && (
+            <span className="muted">
+              The label says disc {disc}. If the film carries on onto another disc, keep this one for the next
+              disc: they're joined here, then copied to the library once.
+            </span>
+          )}
           {filing.error && <span className="review__error">{filing.error}</span>}
         </div>
         <div className="review__buttons">
@@ -192,24 +473,274 @@ function ReviewDetail({ job }: { job: Job }) {
             icon="trash"
             confirmLabel={`Delete ${plural(ripped.length, "file")}`}
             disabled={filing.busy}
-            onConfirm={() => void filing.run(() => backend.discardJob(job.id))}
+            onConfirm={() => settle("discarded", () => backend.discardJob(job.id))}
           />
-          <button
-            type="button"
-            className={`btn${partial ? " btn--primary" : ""}`}
-            disabled={!canFile}
-            onClick={hold}
-            title="Name it, but keep it here so the next disc can be joined on before anything is copied to the library"
-          >
-            Keep for the next disc
-          </button>
-          <button type="button" className={`btn${partial ? "" : " btn--primary"}`} disabled={!canFile} onClick={file}>
-            {filing.busy ? "Working…" : "File it"}
-          </button>
+          {mayCarryOn &&
+            (deleting ? (
+              <ConfirmButton
+                label="Keep for the next disc"
+                confirmLabel={`Keep it, delete ${deleting}`}
+                cancelLabel="Not yet"
+                outlined={!partial}
+                danger={!partial}
+                primary={partial != null}
+                disabled={!canFile}
+                onConfirm={hold}
+              />
+            ) : (
+              <button type="button" className={`btn${partial ? " btn--primary" : ""}`} disabled={!canFile} onClick={hold}>
+                Keep for the next disc
+              </button>
+            ))}
+          {deleting ? (
+            <ConfirmButton
+              label={filing.busy ? "Working…" : "File it…"}
+              confirmLabel={`File it, delete ${deleting}`}
+              cancelLabel="Not yet"
+              primary={!partial}
+              outlined
+              disabled={!canFile}
+              onConfirm={file}
+            />
+          ) : (
+            <button type="button" className={`btn${partial ? "" : " btn--primary"}`} disabled={!canFile} onClick={file}>
+              {filing.busy ? "Working…" : "File it"}
+            </button>
+          )}
         </div>
       </footer>
-    </article>
+    </>
   );
+}
+
+/** `3` or `3-4`: the episode, or run of episodes, one title holds. */
+function episodeRange(text: string): { episode: number; last_episode: number | null } | null {
+  const found = /^(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?$/.exec(text.trim());
+  if (!found?.[1]) return null;
+  const episode = Number(found[1]);
+  const last = found[2] != null ? Number(found[2]) : null;
+  if (episode < 1 || (last != null && last <= episode)) return null;
+  return { episode, last_episode: last };
+}
+
+/**
+ * A disc of TV episodes: the series, the season, and which episode each
+ * ripped title is, starting from RoxTheRipper's own best guess.
+ */
+function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settled) => void }) {
+  const { backend } = useApp();
+  const filing = useAction();
+  const ripped = job.titles.filter((t) => t.file != null).sort((a, b) => a.title_id - b.title_id);
+  const guess = job.tv ?? null;
+
+  const [series, setSeries] = useState<SeriesPick | null>(guess?.candidates[0]?.series ?? null);
+  const [season, setSeason] = useState(guess?.season != null ? String(guess.season) : "1");
+  const [numbers, setNumbers] = useState<Record<number, string>>(() => {
+    const filled: Record<number, string> = {};
+    ripped.forEach((title, index) => {
+      const known = guess?.assignments.find((a) => a.title_id === title.title_id);
+      filled[title.title_id] = known
+        ? `${known.episode}${known.last_episode ? `-${known.last_episode}` : ""}`
+        : guess?.assignments.length
+          ? ""
+          : String(index + 1);
+    });
+    return filled;
+  });
+
+  /** Number every title in the disc's order, from `first`. */
+  const renumber = (first: number) =>
+    setNumbers(Object.fromEntries(ripped.map((title, index) => [title.title_id, String(first + index)])));
+
+  const seasonNo = /^\d{1,3}$/.test(season.trim()) ? Number(season.trim()) : null;
+  const rows = ripped.map((title) => {
+    const text = numbers[title.title_id] ?? "";
+    return { title, text, range: text.trim() ? episodeRange(text) : null };
+  });
+  const episodes = rows.flatMap((row) => (row.range ? [{ title_id: row.title.title_id, ...row.range }] : []));
+  const bad = rows.filter((row) => row.text.trim() && !row.range).length;
+  const skipped = rows.filter((row) => !row.text.trim()).length;
+  const taken = new Set<number>();
+  let clash = false;
+  for (const e of episodes) {
+    for (let n = e.episode; n <= (e.last_episode ?? e.episode); n += 1) {
+      if (taken.has(n)) clash = true;
+      taken.add(n);
+    }
+  }
+  const problem =
+    series == null
+      ? "Choose the series."
+      : seasonNo == null
+        ? "Give the season as a number."
+        : bad > 0
+          ? "An episode is a number, or a run like 3-4 for a title that holds two."
+          : clash
+            ? "Two titles have the same episode number."
+            : episodes.length === 0
+              ? "Give at least one title its episode number."
+              : null;
+  const canFile = problem == null && !filing.busy;
+
+  const name = series ? `${series.name}${series.year ? ` (${series.year})` : ""}` : null;
+  const numbersUsed = [...taken].sort((a, b) => a - b);
+  const settle = (how: Settled["how"], act: () => Promise<unknown>) =>
+    void filing.run(act).then((ok) => {
+      if (ok) onSettled({ id: job.id, name: name ?? jobName(job), how });
+    });
+  const file = () => {
+    if (series == null || seasonNo == null || problem != null) return;
+    settle("filed", () => backend.resolveReviewTv(job.id, series.id, seasonNo, episodes));
+  };
+
+  const guessed = tvGuess(job);
+  const doubts = guess?.doubts ?? [];
+  const firstNumber = episodes.length > 0 ? Math.min(...episodes.map((e) => e.episode)) : 1;
+
+  return (
+    <>
+      {(guessed || doubts.length > 0) && (
+        <section className="review__block">
+          {guessed && (
+            <p>
+              <span className="muted">Best guess:</span> {guessed}
+            </p>
+          )}
+          {doubts.length > 0 && (
+            <ul className="review__doubts">
+              {doubts.map((doubt) => (
+                <li key={doubt}>{tvDoubtCopy(doubt)}</li>
+              ))}
+            </ul>
+          )}
+          <p className="muted">Check it against the box, put right anything that's wrong, then file.</p>
+        </section>
+      )}
+
+      <section className="review__block">
+        <h3>Which series is it?</h3>
+        <SeriesPicker
+          picked={series}
+          onPick={setSeries}
+          initialQuery={job.disc_name ?? ""}
+          disabled={filing.busy}
+        />
+      </section>
+
+      <section className="review__block">
+        <h3>Which episodes are these?</h3>
+        <div className="review__season">
+          <label>
+            Season
+            <input
+              className="input"
+              inputMode="numeric"
+              value={season}
+              onChange={(e) => setSeason(e.target.value)}
+              aria-label="Season"
+            />
+          </label>
+          <button
+            type="button"
+            className="btn btn--sm btn--quiet"
+            onClick={() => renumber(firstNumber)}
+            title="Number every title in the disc's order, starting from the first one's number"
+          >
+            Number them in order from {firstNumber}
+          </button>
+        </div>
+        <ul className="review__episodes">
+          {rows.map((row, index) => (
+            <li key={row.title.title_id} className={row.text.trim() ? undefined : "review__episode--skipped"}>
+              <span className="choice__name">Title {index + 1}</span>
+              <span className="choice__facts">{titleFacts(row.title)}</span>
+              {row.title.file && <RevealButton path={row.title.file} label="Show" />}
+              <label>
+                Episode
+                <input
+                  className={`input${row.text.trim() && !row.range ? " input--bad" : ""}`}
+                  inputMode="numeric"
+                  value={row.text}
+                  placeholder="none"
+                  onChange={(e) => setNumbers((now) => ({ ...now, [row.title.title_id]: e.target.value }))}
+                  aria-label={`Episode number of title ${index + 1}`}
+                />
+              </label>
+            </li>
+          ))}
+        </ul>
+        <p className="muted">
+          “Show” finds a title's file so you can play it. Leave the number empty for a title that isn't an
+          episode: it is deleted when you file.
+        </p>
+      </section>
+
+      <DiscDbNote job={job} />
+
+      <footer className="review__foot">
+        <div className="review__target">
+          {problem ? (
+            <span className="muted">{problem}</span>
+          ) : (
+            <>
+              <span className="review__target-label">Will be filed as</span>
+              <span>
+                {name}, season {seasonNo}, episode{numbersUsed.length === 1 ? "" : "s"} {spans(numbersUsed)}
+              </span>
+              {skipped > 0 && (
+                <span className="review__warning">
+                  {skipped === 1
+                    ? "The title without a number will be deleted."
+                    : `The ${skipped} titles without a number will be deleted.`}
+                </span>
+              )}
+            </>
+          )}
+          {filing.error && <span className="review__error">{filing.error}</span>}
+        </div>
+        <div className="review__buttons">
+          <ConfirmButton
+            label="Discard rip"
+            icon="trash"
+            confirmLabel={`Delete ${plural(ripped.length, "file")}`}
+            disabled={filing.busy}
+            onConfirm={() => settle("discarded", () => backend.discardJob(job.id))}
+          />
+          {skipped > 0 ? (
+            <ConfirmButton
+              label={filing.busy ? "Working…" : `File ${plural(episodes.length, "episode")}…`}
+              confirmLabel={`File them, delete ${plural(skipped, "title")}`}
+              cancelLabel="Not yet"
+              primary
+              disabled={!canFile}
+              onConfirm={file}
+            />
+          ) : (
+            <button type="button" className="btn btn--primary" disabled={!canFile} onClick={file}>
+              {filing.busy ? "Working…" : `File ${plural(episodes.length, "episode")}`}
+            </button>
+          )}
+        </div>
+      </footer>
+    </>
+  );
+}
+
+/** Numbers as runs: `1–6`, `1–3, 5`. */
+function spans(numbers: number[]): string {
+  const runs: string[] = [];
+  let start: number | null = null;
+  let prev: number | null = null;
+  for (const n of [...numbers, Number.NaN]) {
+    if (start != null && prev != null && n === prev + 1) {
+      prev = n;
+      continue;
+    }
+    if (start != null && prev != null) runs.push(start === prev ? `${start}` : `${start}–${prev}`);
+    start = n;
+    prev = n;
+  }
+  return runs.join(", ");
 }
 
 /** The disc number a label carries, as in `FILM_D1` or `FILM_DISC_2`. */
@@ -233,16 +764,51 @@ function looksPartial(job: Job, titleId: number | null, picked: MovieChoice | nu
   }. If the film carries on onto another disc, keep this one for the next disc: they're joined here, then copied to the library once.`;
 }
 
+/** A name with case, punctuation and disc numbers taken out, for comparing. */
+function plainName(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\b(disc|disk|cd|d)\s*\d\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Whether a rip plausibly carries on the film `held` is waiting with. */
+function carriesOn(job: Job, held: Job, picked: MovieChoice | null): boolean {
+  const id = held.choice?.tmdb_id;
+  if (id == null) return false;
+  if (picked?.tmdb_id === id || job.choice?.tmdb_id === id) return true;
+  // Once a film is picked, only that film's earlier disc is the likely one.
+  if (picked != null) return false;
+  if (job.candidates.some((c) => c.movie.id === id)) return true;
+  const mine = plainName(job.disc_name ?? job.label);
+  const theirs = plainName(held.choice?.title ?? "");
+  return mine.length > 2 && theirs.length > 2 && (mine.includes(theirs) || theirs.includes(mine));
+}
+
 /**
  * A film waiting in staging for its next disc: offer to join this rip onto
  * the end of it. Both files are on this computer, so it is quick, and the
- * finished film is copied to the library once.
+ * finished film is copied to the library once. Only a film this rip could
+ * plausibly belong to is offered outright; any other is one step away.
  */
-function JoinOntoHeld({ job, titleId }: { job: Job; titleId: number | null }) {
+function JoinOntoHeld({
+  job,
+  titleId,
+  picked,
+  onSettled,
+}: {
+  job: Job;
+  titleId: number | null;
+  picked: MovieChoice | null;
+  onSettled: (settled: Settled) => void;
+}) {
   const { backend, state } = useApp();
   const action = useAction();
   const [tool, setTool] = useState<boolean | null>(null);
   const [asked, setAsked] = useState(0);
+  const [showOthers, setShowOthers] = useState(false);
   const held = state.jobs.filter((other) => other.state === "awaiting_part" && other.id !== job.id);
   const any = held.length > 0;
   useEffect(() => {
@@ -256,53 +822,70 @@ function JoinOntoHeld({ job, titleId }: { job: Job; titleId: number | null }) {
       live = false;
     };
   }, [backend, any, asked]);
-  if (!any || job.kind === "tv" || tool == null) return null;
+  if (!any || tool == null) return null;
+
+  const likely = held.filter((film) => carriesOn(job, film, picked));
+  const others = held.filter((film) => !likely.includes(film));
+  const shown = showOthers ? held : likely;
+  if (shown.length === 0) {
+    return (
+      <button type="button" className="link review__more" onClick={() => setShowOthers(true)}>
+        Join this rip onto a film that's waiting for its next disc…
+      </button>
+    );
+  }
 
   const part = job.titles.find((t) => t.title_id === titleId)?.duration_secs ?? null;
-  const join = (heldId: string, fileNow: boolean) => {
+  const join = (film: Job, fileNow: boolean) => {
     if (titleId == null) return;
-    void action.run(() => backend.joinHeld(job.id, titleId, heldId, fileNow));
+    void action.run(() => backend.joinHeld(job.id, titleId, film.id, fileNow)).then((ok) => {
+      if (ok) onSettled({ id: job.id, name: jobName(film), how: "joined" });
+    });
   };
   return (
     <section className="review__block review__offer">
-      <h3>Is this the next disc of a film that's waiting?</h3>
-      {held.map((film) => {
+      <h3>
+        {likely.length > 0
+          ? "Is this the next disc of a film that's waiting?"
+          : "Join onto a film that's waiting for its next disc"}
+      </h3>
+      {shown.map((film) => {
         const sofar = film.titles.find((t) => t.file != null)?.duration_secs ?? null;
         return (
-          <div key={film.id}>
+          <div key={film.id} className="review__block">
             <p className="muted">
               {jobName(film)} is waiting for its next disc
               {sofar != null ? ` (${runtime(sofar)} so far)` : ""}. Joining puts this rip
               {part != null ? ` (${runtime(part)})` : ""} on the end of it
               {sofar != null && part != null ? `, making ${runtime(sofar + part)}` : ""}. The picture and sound
-              are copied as they are, not re-encoded.
+              are copied as they are, not re-encoded. It can't be taken apart again afterwards.
             </p>
             {tool && (
-              <div className="review__discdb">
-                <button
-                  type="button"
-                  className="btn btn--sm btn--primary"
+              <div className="review__actions">
+                <ConfirmButton
+                  label={action.busy ? "Joining…" : "Join and file"}
+                  confirmLabel={`Join onto ${film.choice?.title ?? "it"} and file`}
+                  cancelLabel="Not now"
+                  outlined
+                  danger={false}
                   disabled={action.busy || titleId == null}
-                  onClick={() => join(film.id, true)}
-                >
-                  {action.busy ? "Joining…" : "Join and file"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn--sm"
+                  onConfirm={() => join(film, true)}
+                />
+                <ConfirmButton
+                  label="Join, another disc to come"
+                  confirmLabel={`Join onto ${film.choice?.title ?? "it"} and keep waiting`}
+                  cancelLabel="Not now"
+                  danger={false}
                   disabled={action.busy || titleId == null}
-                  onClick={() => join(film.id, false)}
-                  title="Join this disc on and keep waiting: the film has yet another disc"
-                >
-                  Join, another disc to come
-                </button>
+                  onConfirm={() => join(film, false)}
+                />
               </div>
             )}
           </div>
         );
       })}
       {!tool && (
-        <div className="review__discdb">
+        <div className="review__actions">
           <span className="muted">
             Joining needs MKVToolNix, which isn't installed. In Terminal: <code>brew install mkvtoolnix</code>
           </span>
@@ -313,6 +896,11 @@ function JoinOntoHeld({ job, titleId }: { job: Job; titleId: number | null }) {
       )}
       {titleId == null && <p className="muted">Choose which title carries the film on first.</p>}
       {action.error && <p className="review__error">{action.error}</p>}
+      {!showOthers && others.length > 0 && (
+        <button type="button" className="link review__more" onClick={() => setShowOthers(true)}>
+          {others.length === 1 ? "Another film is waiting too…" : `${others.length} other films are waiting too…`}
+        </button>
+      )}
     </section>
   );
 }
@@ -321,7 +909,7 @@ function JoinOntoHeld({ job, titleId }: { job: Job; titleId: number | null }) {
  * A film that came on several discs: when a rip is held because its film is
  * already in the library, offer to join it onto the end of that file.
  */
-function JoinOntoFilm({ job }: { job: Job }) {
+function JoinOntoFilm({ job, onSettled }: { job: Job; onSettled: (settled: Settled) => void }) {
   const { backend } = useApp();
   const action = useAction();
   const [offer, setOffer] = useState<JoinOffer | null>(null);
@@ -354,7 +942,7 @@ function JoinOntoFilm({ job }: { job: Job }) {
         the end.
       </p>
       {offer.mkvmerge ? (
-        <div className="review__discdb">
+        <div className="review__actions">
           <ConfirmButton
             label={action.busy ? "Joining…" : "Join onto the end"}
             icon="check"
@@ -363,13 +951,17 @@ function JoinOntoFilm({ job }: { job: Job }) {
             cancelLabel="Not now"
             confirmLabel="Join them into one file"
             disabled={action.busy}
-            onConfirm={() => void action.run(() => backend.joinPart(job.id))}
+            onConfirm={() =>
+              void action.run(() => backend.joinPart(job.id)).then((ok) => {
+                if (ok) onSettled({ id: job.id, name: jobName(job), how: "joined" });
+              })
+            }
           />
           {action.busy && <span className="muted">This takes a few minutes. You can carry on ripping.</span>}
           {action.error && <span className="review__error">{action.error}</span>}
         </div>
       ) : (
-        <div className="review__discdb">
+        <div className="review__actions">
           <span className="muted">
             Joining needs MKVToolNix, which isn't installed. In Terminal: <code>brew install mkvtoolnix</code>
           </span>
@@ -417,7 +1009,7 @@ function DiscDbNote({ job }: { job: Job }) {
         Once you know what each title is, you can add the disc there with a free account. It asks
         for MakeMKV's description of the disc, which RoxTheRipper has saved for you.
       </p>
-      <div className="review__discdb">
+      <div className="review__actions">
         <RevealButton path={job.scan_log} label="Show MakeMKV's description" />
         <button type="button" className="btn btn--quiet btn--sm" onClick={() => void backend.openUrl(DISCDB_CONTRIBUTE)}>
           Open TheDiscDB
@@ -439,88 +1031,4 @@ function tvGuess(job: Job): string | null {
   const first = Math.min(...numbers);
   const last = Math.max(...numbers);
   return `${name}, season ${tv.season}, episode${first === last ? ` ${first}` : `s ${first}–${last}`}`;
-}
-
-/**
- * Ask RoxTheRipper to identify a rip again from what it recorded: identification may
- * have improved since it was ripped, or TMDB may have been out of reach.
- */
-function LookUpAgain({ job }: { job: Job }) {
-  const { backend } = useApp();
-  const action = useAction();
-  const [stillUnsure, setStillUnsure] = useState(false);
-  if (job.review === "conflict") return null;
-  const guess = job.kind === "tv" ? tvGuess(job) : null;
-  const doubts = job.kind === "tv" ? (job.tv?.doubts ?? []) : [];
-  const again = () =>
-    void action.run(async () => {
-      setStillUnsure(false);
-      const filed = await backend.identifyAgain(job.id);
-      setStillUnsure(!filed);
-    });
-  return (
-    <section className="review__block">
-      {guess && (
-        <p>
-          <span className="muted">Best guess:</span> {guess}
-        </p>
-      )}
-      {doubts.length > 0 && (
-        <ul className="review__doubts">
-          {doubts.map((doubt) => (
-            <li key={doubt}>{tvDoubtCopy(doubt)}</li>
-          ))}
-        </ul>
-      )}
-      <div className="review__discdb">
-        <button type="button" className="btn btn--sm" disabled={action.busy} onClick={again}>
-          {action.busy ? "Looking it up…" : "Look it up again"}
-        </button>
-        {stillUnsure && <span className="muted">Still not sure, so it stays here.</span>}
-        {action.error && <span className="review__error">{action.error}</span>}
-      </div>
-    </section>
-  );
-}
-
-/**
- * With TheDiscDB lookup off, say so where it would have helped, and offer to
- * turn it on. A rip that kept its fingerprint and MakeMKV's description can
- * be looked up straight away; an older one only helps the next disc.
- */
-function TurnOnDiscDb({ job }: { job: Job }) {
-  const { state, backend, saveSettings, go } = useApp();
-  const action = useAction();
-  const [stillUnsure, setStillUnsure] = useState(false);
-  if (state.settings.discdb || job.review === "conflict") return null;
-  const canAskNow = Boolean(job.disc_hash && job.scan_log);
-  const turnOn = () =>
-    void action.run(async () => {
-      setStillUnsure(false);
-      await saveSettings({ discdb: true });
-      if (canAskNow) setStillUnsure(!(await backend.identifyAgain(job.id)));
-    });
-  return (
-    <section className="review__block review__offer">
-      <h3>TheDiscDB might know this disc</h3>
-      <p className="muted">
-        TheDiscDB is a community record of what each title on a disc is: which is the film, which
-        episode is which. RoxTheRipper can ask it, but that's off. Turning it on sends TheDiscDB a fingerprint
-        of each disc, made from the sizes of its files.{" "}
-        {canAskNow
-          ? "RoxTheRipper kept what it needs to ask about this rip right away."
-          : "This rip was made before RoxTheRipper kept what it needs, so it helps from the next disc on (or put this one in again)."}
-      </p>
-      <div className="review__discdb">
-        <button type="button" className="btn btn--sm btn--primary" disabled={action.busy} onClick={turnOn}>
-          {action.busy ? "Asking TheDiscDB…" : canAskNow ? "Turn on TheDiscDB and look it up" : "Turn on TheDiscDB"}
-        </button>
-        <button type="button" className="btn btn--sm btn--quiet" onClick={() => go("settings")}>
-          Settings
-        </button>
-        {stillUnsure && <span className="muted">TheDiscDB couldn't name it either, so it stays here.</span>}
-        {action.error && <span className="review__error">{action.error}</span>}
-      </div>
-    </section>
-  );
 }

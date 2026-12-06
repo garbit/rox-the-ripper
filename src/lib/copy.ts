@@ -49,15 +49,15 @@ export function reviewExplanation(job: Job): string {
     case "several_features":
       return `This disc has ${count} feature-length titles — usually two cuts of the film, or widescreen and fullscreen copies. All were ripped. Choose the one to keep; the other${count > 2 ? "s are" : " is"} deleted when you file it.`;
     case "tv":
-      return `This is a TV disc (${plural(count, "title")} of similar length), but RoxTheRipper couldn't be sure of the series, the season or which episodes these are, so they're kept here. Episodes can't be named by hand yet, but RoxTheRipper can look the disc up again. If it's really a film, choose the title and the film below.`;
+      return `This is a TV disc (${plural(count, "title")} of similar length), but RoxTheRipper couldn't be sure of the series, the season or which episodes these are, so nothing was filed. Check its best guess below, put right what's wrong, and file them. If it's really a film, switch to “A film”.`;
     case "unknown_kind":
-      return `RoxTheRipper couldn't tell whether this disc is a film or a set of episodes, so it ripped ${count === 1 ? "the title" : `the ${count} longest titles`}. If one of them is a film, choose it and the film below.`;
+      return `RoxTheRipper couldn't tell whether this disc is a film or a set of episodes, so it ripped ${count === 1 ? "the title" : `the ${count} longest titles`}. Say which it is below, then name it.`;
     case "lookup_failed":
       return "The disc was ripped, but TMDB couldn't be reached to look it up (no connection, or the key was refused). Search for the film below.";
     case "next_part":
       return "This disc was named as a film whose earlier disc is waiting here for its next one, so it wasn't filed as a film of its own. Join it on below. If it's really something else, pick the film it is.";
     case "conflict":
-      return "The library already has a file under this film's name, and it isn't the same as this rip. Nothing was replaced. If this is the next disc of the same film, join it on below. Otherwise pick a different film, or discard this rip.";
+      return "The library already has a file under this film's name, and it isn't the same as this rip. Nothing was replaced. If this is the next disc of the same film, join it on below. Otherwise change the film, or discard this rip.";
     default:
       return "This rip needs you to say what it is.";
   }

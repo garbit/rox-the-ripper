@@ -84,6 +84,16 @@ export interface Backend {
 
   /** File one ripped title as a film. The job's other ripped titles are deleted. */
   resolveReview(jobId: string, titleId: number, choice: MovieChoice): Promise<void>;
+  /**
+   * File ripped titles as episodes of one season of a series. Titles given no
+   * episode are deleted.
+   */
+  resolveReviewTv(
+    jobId: string,
+    seriesId: number,
+    season: number,
+    episodes: { title_id: number; episode: number; last_episode: number | null }[],
+  ): Promise<void>;
   /** Name a rip as a film but keep it in staging, for the next disc to be joined on. */
   holdForNextDisc(jobId: string, titleId: number, choice: MovieChoice): Promise<void>;
   /** Whether MKVToolNix, which joins discs, is installed. */
@@ -195,6 +205,8 @@ async function tauriBackend(): Promise<Backend> {
     identifyAgain: (jobId) => invoke("identify_again", { jobId }),
     resolveReview: (jobId, titleId, choice) =>
       invoke("resolve_review", { jobId, titleId, choice }),
+    resolveReviewTv: (jobId, seriesId, season, episodes) =>
+      invoke("resolve_review_tv", { jobId, seriesId, season, episodes }),
     chooseDuringRip: (jobId, choice, keepForNextDisc) =>
       invoke("choose_during_rip", { jobId, choice, keepForNextDisc }),
     holdForNextDisc: (jobId, titleId, choice) =>

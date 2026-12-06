@@ -35,6 +35,8 @@ export function FilmPicker({
   onPick,
   limit,
   disabled,
+  autoFocus,
+  emptyHint,
 }: {
   candidates: MovieCandidate[];
   initialQuery: string;
@@ -43,6 +45,10 @@ export function FilmPicker({
   /** Show at most this many cards. */
   limit?: number;
   disabled?: boolean;
+  /** Put the cursor in the search box: for when searching is the only way on. */
+  autoFocus?: boolean;
+  /** What to say when there are no suggestions and nothing has been searched yet. */
+  emptyHint?: string;
 }) {
   const { backend } = useApp();
   const searching = useAction();
@@ -94,6 +100,7 @@ export function FilmPicker({
           placeholder="Search TMDB by title"
           aria-label="Search TMDB by title"
           spellCheck={false}
+          autoFocus={autoFocus}
         />
         <button type="submit" className="btn btn--sm" disabled={searching.busy || !query.trim()}>
           {searching.busy ? "Searching…" : "Search"}
@@ -144,7 +151,7 @@ export function FilmPicker({
         <p className="muted review__none">
           {results != null
             ? "TMDB has nothing under that title. Try a shorter or different spelling."
-            : "No suggestions. Search for the film by its title."}
+            : (emptyHint ?? "No suggestions. Search for the film by its title.")}
         </p>
       )}
     </div>

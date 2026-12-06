@@ -212,6 +212,14 @@ pub enum CommandError {
     Makemkv(String),
     #[error("this rip is being joined onto its film; wait for that to finish")]
     Joining,
+    #[error("give at least one title its episode number")]
+    NoEpisodes,
+    #[error("two titles were given episode {0}")]
+    SameEpisode(u32),
+    #[error("TMDB lists no episode {1} in season {0} of that series")]
+    NoSuchEpisode(u32, u32),
+    #[error("episode {0} is already in the library, at {1}; nothing was replaced")]
+    EpisodeFiled(u32, String),
     #[error(transparent)]
     Join(#[from] join::JoinError),
     #[error(transparent)]
@@ -220,6 +228,16 @@ pub enum CommandError {
     Eject(#[from] EjectError),
     #[error("{0}")]
     Io(#[from] std::io::Error),
+}
+
+/// Which episode one ripped title is, as a person said: `last_episode` for a
+/// title that holds a run of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub struct EpisodeAnswer {
+    pub title_id: u32,
+    pub episode: u32,
+    #[serde(default)]
+    pub last_episode: Option<u32>,
 }
 
 /// Handle on the running app. Cheap to clone.
@@ -1193,6 +1211,103 @@ impl Engine {
             }
         });
         Some(filed)
+    }
+
+    /// Settle a job in review as episodes of one season of a series, as a
+    /// person named them. Titles given no episode are deleted. Nothing is
+    /// changed unless every episode exists on TMDB and none is already in
+    /// the library.
+    pub async fn resolve_review_tv<H: Host>(
+        &self,
+        host: &H,
+        job_id: &str,
+        series_id: u64,
+        season: u32,
+        episodes: &[EpisodeAnswer],
+    ) -> Result<(), CommandError> {
+        let job = self.job(job_id).ok_or(CommandError::UnknownJob)?;
+        if job.state != JobState::NeedsReview || job.review == Some(ReviewReason::Conflict) {
+            return Err(CommandError::WrongState);
+        }
+        if episodes.is_empty() {
+            return Err(CommandError::NoEpisodes);
+        }
+        let mut taken = BTreeSet::new();
+        for answer in episodes {
+            if !job
+                .titles
+                .iter()
+                .any(|t| t.title_id == answer.title_id && t.file.is_some())
+            {
+                return Err(CommandError::UnknownTitle);
+            }
+            let last = answer.last_episode.filter(|last| *last > answer.episode);
+            for number in answer.episode..=last.unwrap_or(answer.episode) {
+                if !taken.insert(number) {
+                    return Err(CommandError::SameEpisode(number));
+                }
+            }
+        }
+
+        let settings = self.settings();
+        let lookup = |e: MetadataError| CommandError::Lookup(e.to_string());
+        let meta = host.metadata(&settings).map_err(lookup)?;
+        let series = meta.series(series_id).await.map_err(lookup)?.summary();
+        let listed = meta.season(series_id, season).await.map_err(lookup)?;
+        let name = SeriesName {
+            title: &series.name,
+            year: series.year,
+            tmdb_id: series.id,
+            server: settings.media_server,
+        };
+        let mut targets = Vec::with_capacity(episodes.len());
+        for answer in episodes {
+            let known = |number: u32| listed.episodes.iter().find(|e| e.number == number);
+            let Some(first) = known(answer.episode) else {
+                return Err(CommandError::NoSuchEpisode(season, answer.episode));
+            };
+            let last = answer.last_episode.filter(|last| *last > answer.episode);
+            if let Some(last) = last
+                && known(last).is_none()
+            {
+                return Err(CommandError::NoSuchEpisode(season, last));
+            }
+            // A run of episodes is named by its first only when it has one name.
+            let episode_name = if last.is_none() {
+                first.name.as_deref()
+            } else {
+                None
+            };
+            let path = name.episode_path(
+                &settings.shows_dir,
+                season,
+                answer.episode,
+                last,
+                episode_name,
+                "mkv",
+            );
+            if let Some(there) = already_filed(&path) {
+                return Err(CommandError::EpisodeFiled(
+                    answer.episode,
+                    there.display().to_string(),
+                ));
+            }
+            targets.push((answer.title_id, path));
+        }
+
+        let note = season_note(&series, season);
+        let filed = self.file_as(job_id, &settings.shows_dir, &targets, |job| {
+            job.kind = Some(JobKind::Tv);
+            job.main_title = None;
+            job.choice = None;
+            job.target = None;
+            job.note = Some(note);
+        });
+        if filed {
+            Ok(())
+        } else {
+            Err(CommandError::WrongState)
+        }
     }
 
     /// Send a job in review to be filed: each title in `targets` goes where
@@ -4768,6 +4883,116 @@ fi
                     format!("episode {}", episode - 1)
                 );
             }
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_tv_disc_in_review_is_filed_as_the_episodes_a_person_gives() {
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, staging| {
+                    let dir = staging.join("1-dvd-video");
+                    let mut job =
+                        Job::new("1-dvd-video".into(), "DVD_VIDEO".into(), dir.clone(), 1);
+                    job.state = JobState::NeedsReview;
+                    job.review = Some(ReviewReason::Tv);
+                    job.kind = Some(JobKind::Tv);
+                    job.main_title = None;
+                    job.titles = (0..3u32)
+                        .map(|i| {
+                            let folder = dir.join(format!("t{i:02}"));
+                            fs::create_dir_all(&folder).unwrap();
+                            let file = folder.join(format!("title_t{i:02}.mkv"));
+                            fs::write(&file, format!("title {i}")).unwrap();
+                            RippedTitle {
+                                title_id: i,
+                                duration_secs: Some(1800),
+                                size_bytes: None,
+                                file: Some(file),
+                                target: None,
+                            }
+                        })
+                        .collect();
+                    vec![job]
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let host = FakeHost {
+                tools: PathBuf::new(),
+                films: Vec::new(),
+                shows: blackadder,
+                record: None,
+                ejects: Arc::default(),
+                leftover: Arc::default(),
+                stuck_tray: Arc::default(),
+            };
+            let answer = |title_id, episode| EpisodeAnswer {
+                title_id,
+                episode,
+                last_episode: None,
+            };
+            let give = |episodes: Vec<EpisodeAnswer>| {
+                let (engine, host) = (bench.engine.clone(), &host);
+                async move {
+                    engine
+                        .resolve_review_tv(host, "1-dvd-video", 7246, 2, &episodes)
+                        .await
+                }
+            };
+
+            // Nothing is changed by an answer that cannot be carried out.
+            assert!(matches!(
+                give(Vec::new()).await,
+                Err(CommandError::NoEpisodes)
+            ));
+            assert!(matches!(
+                give(vec![answer(0, 4), answer(1, 4)]).await,
+                Err(CommandError::SameEpisode(4))
+            ));
+            assert!(matches!(
+                give(vec![answer(0, 40)]).await,
+                Err(CommandError::NoSuchEpisode(2, 40))
+            ));
+            assert!(matches!(
+                give(vec![answer(9, 4)]).await,
+                Err(CommandError::UnknownTitle)
+            ));
+            let staged = bench.engine.job("1-dvd-video").unwrap();
+            assert_eq!(staged.state, JobState::NeedsReview);
+            assert!(
+                staged
+                    .titles
+                    .iter()
+                    .all(|t| t.file.as_ref().unwrap().exists())
+            );
+
+            // The first and last titles are episodes 4 and 5; the middle one is not an episode.
+            let middle = staged.titles[1].file.clone().unwrap();
+            give(vec![answer(0, 4), answer(2, 5)]).await.unwrap();
+            let job = bench.job_in(JobState::Done).await;
+            assert_eq!(job.kind, Some(JobKind::Tv));
+            assert!(!middle.exists());
+            let season = bench
+                .shows
+                .join("Blackadder (1983) [tmdbid-7246]/Season 02");
+            let mut filed: Vec<(String, String)> = fs::read_dir(&season)
+                .unwrap()
+                .flatten()
+                .map(|entry| {
+                    (
+                        entry.file_name().to_string_lossy().into_owned(),
+                        fs::read_to_string(entry.path()).unwrap(),
+                    )
+                })
+                .collect();
+            filed.sort();
+            assert_eq!(filed.len(), 2);
+            assert!(filed[0].0.starts_with("Blackadder (1983) S02E04"));
+            assert_eq!(filed[0].1, "title 0");
+            assert!(filed[1].0.starts_with("Blackadder (1983) S02E05"));
+            assert_eq!(filed[1].1, "title 2");
             bench.engine.shutdown();
         }
 

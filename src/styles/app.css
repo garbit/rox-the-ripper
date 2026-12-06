@@ -793,10 +793,138 @@
   color: var(--text-2);
 }
 
-.review__discdb {
+.review__actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
+}
+
+.review__head .review__actions {
+  flex: none;
+  flex-wrap: nowrap;
+}
+
+.review__more {
+  justify-self: start;
+}
+
+/* What became of the rip just dealt with, and the one-off TheDiscDB offer. */
+.review__outcome,
+.review__pitch {
+  margin-bottom: 14px;
+}
+
+.review__pitch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.review__pitch h2 {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.review__pitch p {
+  max-width: 78ch;
+  margin-top: 2px;
+  font-size: 12.5px;
+}
+
+.review__pitch .review__actions {
+  flex: none;
+}
+
+.review__item-when {
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A title to choose, with a way to look at its file beside it. */
+.choice-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.choice-row .choice {
+  flex: 1;
+  min-width: 0;
+}
+
+.choice--button {
+  width: 100%;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.choice--button:hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+
+/* TV episodes: the season, then one line per ripped title. */
+.review__season {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.review__season label,
+.review__episodes label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.review__season .input,
+.review__episodes .input {
+  width: 76px;
+}
+
+.review__episodes {
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+
+.review__episodes li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+}
+
+.review__episodes li + li {
+  border-top: 1px solid var(--line);
+}
+
+.review__episodes .choice__facts {
+  flex: 1;
+}
+
+.review__episode--skipped .choice__name,
+.review__episode--skipped .choice__facts {
+  color: var(--text-3);
+}
+
+.input--bad {
+  border-color: var(--err);
 }
 
 .review__block-head {
@@ -958,7 +1086,11 @@
 
 .review__foot {
   position: sticky;
-  bottom: 0;
+  /* The page's own bottom padding is part of what scrolls, so without this
+     the bar would stick that far above the window's edge with the page
+     showing through beneath it. */
+  bottom: -32px;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2343,8 +2475,13 @@
 /* Title choices sit in columns when there is room. */
 .review__block .choices {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
   gap: 6px;
+}
+
+.review__block .choice__name,
+.review__block .choice__facts {
+  white-space: nowrap;
 }
 
 /* Organise rows: what the file is beside where it goes, when there is room. */

@@ -12,8 +12,8 @@ use std::time::Duration;
 use rox_core::identify::forgiving::forgiving_search;
 use rox_core::identify::{Metadata, MetadataError, MovieSummary, SeriesSummary, TvMetadata};
 use rox_core::jobs::{
-    AppPaths, Engine, Event, Host, JoinOffer, MovieChoice, Notice, NoticeKind, Options, Preflight,
-    Snapshot, SystemHost, ignore_dvd_autoplay, preflight,
+    AppPaths, Engine, EpisodeAnswer, Event, Host, JoinOffer, MovieChoice, Notice, NoticeKind,
+    Options, Preflight, Snapshot, SystemHost, ignore_dvd_autoplay, preflight,
 };
 use rox_core::legal;
 use rox_core::library::catalogue::{
@@ -529,6 +529,21 @@ fn resolve_review(
 ) -> CommandResult<()> {
     app.engine
         .resolve_review(&job_id, title_id, choice)
+        .map_err(text)
+}
+
+/// File a rip in review as the episodes a person says its titles are.
+#[tauri::command]
+async fn resolve_review_tv(
+    app: State<'_, App>,
+    job_id: String,
+    series_id: u64,
+    season: u32,
+    episodes: Vec<EpisodeAnswer>,
+) -> CommandResult<()> {
+    app.engine
+        .resolve_review_tv(&app.host, &job_id, series_id, season, &episodes)
+        .await
         .map_err(text)
 }
 
@@ -1232,6 +1247,7 @@ pub fn run() {
             rip_again,
             check_again,
             resolve_review,
+            resolve_review_tv,
             join_offer,
             join_part,
             hold_for_next_disc,

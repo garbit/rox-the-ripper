@@ -1001,6 +1001,31 @@ export function mockBackend(): Backend {
       }, 2000);
       return later(undefined);
     },
+    resolveReviewTv(jobId, _seriesId, season, episodes) {
+      const current = jobs.find((j) => j.id === jobId);
+      if (!current) return Promise.reject("that disc is no longer in the list");
+      const kept = new Set(episodes.map((e) => e.title_id));
+      const series = current.tv?.candidates[0]?.series;
+      const name = series ? `${series.name}${series.year ? ` (${series.year})` : ""}` : (current.disc_name ?? "Series");
+      patchJob(jobId, {
+        state: "moving",
+        review: null,
+        kind: "tv",
+        titles: current.titles.filter((t) => kept.has(t.title_id)),
+        note: `${name}, season ${season}`,
+      });
+      setTimeout(
+        () =>
+          patchJob(jobId, {
+            state: "done",
+            target: `${settings.shows_dir}/${name}/Season ${String(season).padStart(2, "0")}`,
+            finished_at: NOW,
+            titles: [],
+          }),
+        2000,
+      );
+      return later(undefined);
+    },
     holdForNextDisc(jobId, titleId, picked) {
       const current = jobs.find((j) => j.id === jobId);
       if (!current) return Promise.reject("that disc is no longer in the list");

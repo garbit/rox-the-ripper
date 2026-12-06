@@ -161,6 +161,7 @@ export function ConfirmButton({
   disabled,
   danger = true,
   outlined = false,
+  primary = false,
 }: {
   label: string;
   confirmLabel: string;
@@ -171,6 +172,8 @@ export function ConfirmButton({
   danger?: boolean;
   /** A bordered button rather than a quiet one, for the main action of a panel. */
   outlined?: boolean;
+  /** The screen's main action, which happens to need asking twice. */
+  primary?: boolean;
 }) {
   const [armed, setArmed] = useState(false);
   useEffect(() => {
@@ -183,7 +186,7 @@ export function ConfirmButton({
     return (
       <button
         type="button"
-        className={`btn ${outlined ? (danger ? "btn--danger-outline" : "") : danger ? "btn--danger-quiet" : "btn--quiet"}`}
+        className={`btn ${primary ? "btn--primary" : outlined ? (danger ? "btn--danger-outline" : "") : danger ? "btn--danger-quiet" : "btn--quiet"}`}
         disabled={disabled}
         onClick={() => setArmed(true)}
       >
