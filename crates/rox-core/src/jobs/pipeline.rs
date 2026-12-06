@@ -1344,7 +1344,16 @@ fn titles_to_rip<'s>(
         ),
         DiscKind::Tv { episodes, .. } => (episodes.clone(), None),
         DiscKind::Unknown => {
-            let mut by_length: Vec<&Title> = scan.titles.iter().collect();
+            // A repeat of a title already in the list would be copied for
+            // nothing: the person choosing gains no version from it.
+            let repeats = |id: u32| {
+                classification
+                    .dropped
+                    .iter()
+                    .any(|(dropped, reason)| *dropped == id && *reason == DropReason::Duplicate)
+            };
+            let mut by_length: Vec<&Title> =
+                scan.titles.iter().filter(|t| !repeats(t.id)).collect();
             by_length.sort_by_key(|t| std::cmp::Reverse(t.duration_secs));
             (
                 by_length
@@ -2184,6 +2193,46 @@ mod tests {
             w.settings.movies_dir.read_dir().unwrap().count() == 1,
             "only the marker"
         );
+    }
+
+    /// The titles of a German *Beauty and the Beast* DVD (2026-12-06): two
+    /// cuts, each in variants a few cells apart, and the longer cut's two
+    /// variants listed a second time as titles 5 and 6.
+    #[test]
+    fn an_unclear_disc_is_not_ripped_twice_over() {
+        const LONG_A: &str = "7-8,9,11-29,30-32,33-35,36,37,39,40,42-47,48-49,50-51,52";
+        const LONG_B: &str = "7-8,10,11-29,30-32,33-35,36,38,39,41,42-47,48-49,50-51,52";
+        let titles: [(u32, u64, &str); 8] = [
+            (5258, 3_822_641_152, LONG_A),
+            (5258, 3_824_474_112, LONG_B),
+            (4864, 3_564_210_176, LONG_A),
+            (4864, 3_566_043_136, LONG_B),
+            (4864, 3_023_415_296, "7-28,29-46,47"),
+            (5258, 3_822_641_152, LONG_A),
+            (5258, 3_824_474_112, LONG_B),
+            (285, 178_620_416, "1,2"),
+        ];
+        let mut scan = disc(
+            "BEAUTY_AND_THE_BEAST_DE",
+            "BEAUTY_AND_THE_BEAST_DE",
+            &[0.0; 8],
+        );
+        for (title, (secs, bytes, map)) in scan.titles.iter_mut().zip(titles) {
+            title.duration_secs = Some(secs);
+            title.size_bytes = Some(bytes);
+            title.segments_map = Some(map.to_owned());
+        }
+        let classification = classify(&title_facts(&scan));
+        assert_eq!(classification.kind, DiscKind::Unknown);
+
+        let (chosen, review) = titles_to_rip(&scan, &classification).unwrap();
+        let ids: Vec<u32> = chosen.iter().map(|t| t.id).collect();
+        assert_eq!(
+            ids,
+            [0, 1, 2],
+            "both long variants and one short, no repeat"
+        );
+        assert!(matches!(review, Some(ReviewReason::UnclearDisc)));
     }
 
     #[test]
