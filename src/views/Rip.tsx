@@ -838,26 +838,35 @@ function LastDisc({ job }: { job: Job }) {
 
 /** Rips on their way into the library. The drive is free by now, so this is the only place Check and File show. */
 function FilingNow({ jobs, progress }: { jobs: Job[]; progress: Record<string, Progress> }) {
-  const { backend } = useApp();
-  const action = useAction();
-  // The one that is moving, then the ones queued behind it.
-  const moving = jobs.find((job) => progress[job.id]?.stage === "move") ?? jobs[jobs.length - 1];
-  if (!moving) return null;
-  const fraction = progress[moving.id]?.stage === "move" ? (progress[moving.id]?.fraction ?? null) : null;
-  const after = jobs.filter((job) => job.id !== moving.id);
+  // A few move at once; the rest are queued behind them. Oldest first.
+  const oldestFirst = [...jobs].reverse();
+  const started = oldestFirst.filter((job) => progress[job.id]?.stage === "move");
+  const moving = started.length > 0 ? started : oldestFirst.slice(0, 1);
+  const queued = jobs.length - moving.length;
   return (
     <section className="filing" aria-live="polite">
       <Icon name="folder" size={16} />
+      <ul className="filing__list">
+        {moving.map((job) => (
+          <FilingRow key={job.id} job={job} progress={progress[job.id]} />
+        ))}
+        {queued > 0 && <li className="muted">{plural(queued, "more rip")} waiting to be filed.</li>}
+      </ul>
+    </section>
+  );
+}
+
+function FilingRow({ job, progress }: { job: Job; progress: Progress | undefined }) {
+  const { backend } = useApp();
+  const action = useAction();
+  const fraction = progress?.stage === "move" ? (progress.fraction ?? null) : null;
+  return (
+    <li className="filing__row">
       <div className="filing__text">
         <div className="filing__line">
           <span className="filing__name">
-            Filing {jobName(moving)} in the library{fraction != null ? ` · ${percent(fraction)}` : "…"}
+            Filing {jobName(job)} in the library{fraction != null ? ` · ${percent(fraction)}` : "…"}
           </span>
-          {after.length > 0 && (
-            <span className="muted">
-              then {after.length === 1 ? jobName(after[0]!) : `${after.length} more`}
-            </span>
-          )}
         </div>
         <ProgressBar fraction={fraction} />
         {action.error && <p className="stage__error">{action.error}</p>}
@@ -867,11 +876,11 @@ function FilingNow({ jobs, progress }: { jobs: Job[]; progress: Record<string, P
         className="btn btn--sm"
         disabled={action.busy}
         title="Stop this move. The rip is kept, and can be filed later from History."
-        onClick={() => void action.run(() => backend.stopFiling(moving.id))}
+        onClick={() => void action.run(() => backend.stopFiling(job.id))}
       >
         Stop
       </button>
-    </section>
+    </li>
   );
 }
 

@@ -745,6 +745,22 @@ export function mockBackend(): Backend {
         300,
       );
       break;
+    case "filingmany": {
+      // Several rips going into the library at once, and one still queued.
+      const ids = ["w-goldrush", "h-general", "r-sintel", "r-phantom"];
+      jobs = jobs.map((j) => (ids.includes(j.id) ? { ...j, state: "moving", review: null, note: null, choice: j.choice ?? choice(FILMS.sintel) } : j));
+      setTimeout(
+        () =>
+          [0.71, 0.34, 0.08].forEach((fraction, at) =>
+            emit({
+              type: "progress",
+              data: { job_id: ids[at]!, stage: "move", task: "", fraction, title_index: 1, title_count: 1, eta_secs: null },
+            }),
+          ),
+        300,
+      );
+      break;
+    }
     case "paused":
       status.paused = true;
       status.activity = { kind: "paused" };

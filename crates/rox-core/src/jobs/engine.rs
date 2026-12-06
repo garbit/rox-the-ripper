@@ -2995,15 +2995,48 @@ impl Engine {
             // last disc of a sitting was being filed). Stay awake until the
             // queue is empty.
             let mut awake = None;
-            while let Some(id) = self.next_to_file() {
-                if shutdown.is_cancelled() {
-                    return;
+            // A few at a time, so a short film is not kept waiting behind a
+            // long one, and rips bound for different disks do not queue for
+            // each other. More than a few gains nothing: they share the one
+            // disk or network link.
+            let mut moving: JoinSet<String> = JoinSet::new();
+            let mut under_way: Vec<String> = Vec::new();
+            loop {
+                while under_way.len() < FILING_AT_ONCE && !shutdown.is_cancelled() {
+                    let Some(id) = self.next_to_file(&under_way) else {
+                        break;
+                    };
+                    if awake.is_none() && self.inner.options.keep_awake {
+                        awake = platform::KeepAwake::start();
+                    }
+                    under_way.push(id.clone());
+                    let engine = self.clone();
+                    moving.spawn(async move {
+                        engine.file_job(&id).await;
+                        id
+                    });
                 }
-                if awake.is_none() && self.inner.options.keep_awake {
-                    awake = platform::KeepAwake::start();
+                // Moves under way are seen through, shutdown or not: each
+                // gives up by itself when its job is stopped.
+                let Some(ended) = moving.join_next().await else {
+                    break;
+                };
+                match ended {
+                    Ok(id) => {
+                        filed |= self.job(&id).is_some_and(|job| job.state == JobState::Done);
+                        under_way.retain(|other| *other != id);
+                    }
+                    // A move that panicked: nothing says which, so wait for
+                    // the rest and let the next pass look again.
+                    Err(_) => {
+                        while moving.join_next().await.is_some() {}
+                        under_way.clear();
+                        break;
+                    }
                 }
-                self.file_job(&id).await;
-                filed |= self.job(&id).is_some_and(|job| job.state == JobState::Done);
+            }
+            if shutdown.is_cancelled() {
+                return;
             }
             drop(awake);
             // Once per batch, so a run of discs does not start a scan each.
@@ -3018,14 +3051,12 @@ impl Engine {
         }
     }
 
-    /// Oldest job that is queued for the move.
-    fn next_to_file(&self) -> Option<String> {
-        self.lock()
-            .jobs
-            .iter()
-            .rev()
-            .find(|job| job.state == JobState::Moving)
-            .map(|job| job.id.clone())
+    /// Oldest job that is queued for the move and can start beside the
+    /// ones `under_way`: not one of them, and not bound for the same place
+    /// as one of them (two discs of one film, or of one season), which take
+    /// their turns so that which file is in the other's way stays certain.
+    fn next_to_file(&self, under_way: &[String]) -> Option<String> {
+        next_to_file(&self.lock().jobs, under_way)
     }
 
     /// Where the network shares the libraries live on are written down, so
@@ -3404,6 +3435,43 @@ impl Engine {
             job_id: Some(id.to_owned()),
         });
     }
+}
+
+/// How many rips are moved into the library at the same time.
+const FILING_AT_ONCE: usize = 3;
+
+/// Where a job's files are bound, near enough to tell two jobs that would
+/// meet there: the folder its titles go into, or the film it was named as.
+#[derive(Debug, PartialEq, Eq)]
+enum FilingPlace {
+    Folder(PathBuf),
+    Film(u64),
+}
+
+/// Of `jobs`, newest first: the oldest queued for the move that can start
+/// beside the ones `under_way`.
+fn next_to_file(jobs: &[Job], under_way: &[String]) -> Option<String> {
+    let busy: Vec<FilingPlace> = jobs
+        .iter()
+        .filter(|job| under_way.contains(&job.id))
+        .filter_map(filing_place)
+        .collect();
+    jobs.iter()
+        .rev()
+        .find(|job| {
+            job.state == JobState::Moving
+                && !under_way.contains(&job.id)
+                && filing_place(job).is_none_or(|place| !busy.contains(&place))
+        })
+        .map(|job| job.id.clone())
+}
+
+fn filing_place(job: &Job) -> Option<FilingPlace> {
+    job.titles
+        .iter()
+        .find_map(|title| title.target.as_deref()?.parent().map(Path::to_owned))
+        .map(FilingPlace::Folder)
+        .or_else(|| job.choice.as_ref().map(|c| FilingPlace::Film(c.tmdb_id)))
 }
 
 /// Where in a job's staging folder the whole-disc copy goes.
@@ -4231,6 +4299,65 @@ mod tests {
         let job = Job::new("7-disc".into(), "DISC".into(), elsewhere, 7);
         remove_job_files(&job);
         assert!(film.exists());
+    }
+
+    #[test]
+    fn rips_are_filed_side_by_side_unless_they_are_bound_for_the_same_place() {
+        let film = |id: &str, tmdb_id: u64, state: JobState| {
+            let mut job = Job::new(id.into(), "DVD_VIDEO".into(), format!("/s/{id}").into(), 0);
+            job.state = state;
+            job.choice = Some(MovieChoice {
+                tmdb_id,
+                title: "A film".into(),
+                year: None,
+                poster_path: None,
+            });
+            job
+        };
+        let episodes = |id: &str, season: &str| {
+            let mut job = film(id, 0, JobState::Moving);
+            job.choice = None;
+            job.titles = vec![RippedTitle {
+                title_id: 0,
+                duration_secs: None,
+                size_bytes: None,
+                file: Some(format!("/s/{id}/t00.mkv").into()),
+                target: Some(format!("/shows/A Show/{season}/A Show S01E01.mkv").into()),
+            }];
+            job
+        };
+        // Newest first, as the engine keeps them.
+        let jobs = vec![
+            episodes("6-other-season", "Season 02"),
+            episodes("5-same-season", "Season 01"),
+            episodes("4-season", "Season 01"),
+            film("3-part-two", 603, JobState::Moving),
+            film("2-review", 11, JobState::NeedsReview),
+            film("1-film", 603, JobState::Moving),
+        ];
+        let under = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+
+        // The oldest goes first, and only what is queued for the move.
+        assert_eq!(next_to_file(&jobs, &[]).as_deref(), Some("1-film"));
+        // The same film's other disc waits its turn; another title does not.
+        assert_eq!(
+            next_to_file(&jobs, &under(&["1-film"])).as_deref(),
+            Some("4-season")
+        );
+        // Nor do two discs of one season go at once, though another season may.
+        assert_eq!(
+            next_to_file(&jobs, &under(&["1-film", "4-season"])).as_deref(),
+            Some("6-other-season")
+        );
+        assert_eq!(
+            next_to_file(&jobs, &under(&["1-film", "4-season", "6-other-season"])),
+            None
+        );
+        // Once the first disc is filed, its second can go.
+        assert_eq!(
+            next_to_file(&jobs, &under(&["4-season"])).as_deref(),
+            Some("1-film")
+        );
     }
 
     #[test]

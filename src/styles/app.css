@@ -3203,3 +3203,26 @@ a.demo-download__btn {
   font-size: 12px;
   line-height: 1.4;
 }
+
+/* Rip: several rips being filed at once, a line each. */
+.filing {
+  align-items: flex-start;
+}
+
+.filing > .icon {
+  margin-top: 3px;
+}
+
+.filing__list {
+  display: grid;
+  flex: 1;
+  gap: 10px;
+  min-width: 0;
+  list-style: none;
+}
+
+.filing__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
