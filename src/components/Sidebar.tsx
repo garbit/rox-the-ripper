@@ -63,6 +63,35 @@ function nowLine(
   }
 }
 
+/**
+ * With several drives, the strip counts them rather than following one: how
+ * many are ripping, and whether any wants a person (a disc to take out, or a
+ * disc that needs naming), which is what to know from another screen.
+ */
+function severalLine(status: Status, jobs: Job[]): ReturnType<typeof nowLine> | null {
+  const drives = status.drives ?? [];
+  const held = ["starting", "blocked", "paused", "no_drive", "trouble"].includes(status.activity.kind);
+  if (drives.length < 2 || held) return null;
+  const ripping = drives.filter((d) => d.activity.kind === "working" || d.activity.kind === "disc_loading").length;
+  const takeOut = drives.filter((d) => d.activity.kind === "disc_finished").length;
+  const unnamed = drives.filter((d) => {
+    const job = d.activity.kind === "working" ? jobs.find((j) => j.id === (d.activity as { job_id: string }).job_id) : undefined;
+    return job?.state === "ripping" && job.kind === "movie" && !job.choice && job.titles.every((t) => !t.target);
+  }).length;
+  const free = drives.length - ripping - takeOut;
+  const parts = [
+    ripping > 0 ? `${ripping} ripping` : "",
+    takeOut > 0 ? `${takeOut} to take out` : "",
+    unnamed > 0 ? `${unnamed} to name` : "",
+    takeOut === 0 && free > 0 ? `${free} free` : "",
+  ].filter(Boolean);
+  return {
+    text: parts.join(" · "),
+    tone: takeOut + unnamed > 0 ? "attention" : ripping > 0 ? "busy" : "idle",
+    fraction: null,
+  };
+}
+
 export function Sidebar() {
   const { state, view, go } = useApp();
   const waiting = reviewQueue(state.jobs).length;
@@ -70,7 +99,7 @@ export function Sidebar() {
 
   const { activity } = state.status;
   const job = activity.kind === "working" ? state.jobs.find((j) => j.id === activity.job_id) : undefined;
-  const now = nowLine(state.status, job, job ? state.progress[job.id] : undefined);
+  const now = severalLine(state.status, state.jobs) ?? nowLine(state.status, job, job ? state.progress[job.id] : undefined);
 
   const link = (item: Item) => (
     <li key={item.view}>

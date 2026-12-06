@@ -2653,31 +2653,236 @@
   color: var(--err);
 }
 
-/* Rip: with more than one drive, a panel for each, side by side. Each is
-   the big panel made compact: a smaller disc, no poster, its drive's name
-   along the top. Panels in a row share a height, so they line up. */
-.stages {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
-  gap: 16px;
-  align-items: stretch;
-}
-
-.stages .stage {
-  --stage-gap: 20px;
-  grid-template-columns: auto minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  row-gap: 16px;
-  min-height: 340px;
-  padding: 18px 22px 20px;
-}
-
-.stage__drive {
+/* Rip: every part of the panel keeps its place from step to step. The text
+   beside the disc is one block of a fixed height, read from the top: status,
+   title, a line or two of words, room for four figures, the bar, and the
+   buttons at its foot. A step with less to say leaves its room empty rather
+   than letting what follows move up, so Stop is never somewhere new. */
+.stage__text {
   display: flex;
-  grid-column: 1 / -1;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  align-self: center;
+  min-width: 0;
+  min-height: 300px;
+}
+
+.stage--working .stage__headline {
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage--working .stage__detail {
+  display: -webkit-box;
+  overflow: hidden;
+  min-height: calc(2 * 1.5em);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* Two figures to a row at every width, so finding the film (and its poster
+   taking room) never re-flows them. */
+.stage .stats {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  max-width: 420px;
+}
+
+.stage--working .stats {
+  min-height: 122px;
+}
+
+.stage--working .stage__actions {
+  margin-top: auto;
+  padding-top: 16px;
+}
+
+.stage .bar {
+  flex: none;
+}
+
+/* The poster's place while the film isn't known yet. */
+.poster--wait {
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--line);
+  opacity: 0.55;
+}
+
+.stage {
+  min-height: 450px;
+}
+
+@media (min-width: 1181px) {
+  .stage {
+    min-height: 480px;
+  }
+
+  .stage__text {
+    min-height: 314px;
+  }
+}
+
+/* How the last disc went, under the invitation to put the next one in. */
+.lastdisc {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 14px;
+  color: var(--text);
+}
+
+.lastdisc__label {
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.lastdisc__name {
+  overflow: hidden;
+  max-width: 26ch;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Rips on their way into the library, under the panel. */
+.filing,
+.heldfilm,
+.heldstrip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.filing > .icon,
+.heldstrip > .icon {
+  flex: none;
+  color: var(--text-2);
+}
+
+.filing__text,
+.heldfilm__text,
+.heldstrip__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.filing__line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 7px;
+}
+
+.filing__name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filing__line .muted {
+  flex: none;
+}
+
+.heldfilm h2,
+.heldstrip h2 {
+  font-size: 14.5px;
+  font-weight: 650;
+}
+
+.heldfilm p,
+.heldstrip p {
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.heldfilm .poster--sm {
+  width: 38px;
+}
+
+.heldfilm__actions,
+.heldstrip__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.heldstrip {
+  margin: 0 0 12px;
+  border-color: var(--warn-soft);
+  background: var(--warn-soft);
+}
+
+/* Rip, with more than one drive: a row for each, always. A row has the same
+   parts in the same places whatever its drive is doing (art, the drive and
+   its state, one line of figures, a bar, buttons at the end) and one height,
+   so drives starting, finishing or being paused never rearrange the list. */
+.drives {
+  display: grid;
+  gap: 10px;
+  list-style: none;
+}
+
+.driverow {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 18px;
+  min-height: 116px;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+/* The drive that wants a person stands out from the ones getting on with it. */
+.driverow--you {
+  border-color: var(--warn-solid);
+  box-shadow:
+    inset 3px 0 0 var(--warn-solid),
+    var(--shadow);
+}
+
+.driverow__art {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 84px;
+}
+
+.driverow__art .poster--sm {
+  width: 56px;
+  border-radius: 6px;
+}
+
+.driverow__main {
+  min-width: 0;
+}
+
+.driverow__top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 20px;
+}
+
+.driverow__drive {
+  flex: 0 2 auto;
+  overflow: hidden;
+  min-width: 5ch;
   color: var(--text-2);
   font-size: 12px;
   font-weight: 600;
@@ -2685,38 +2890,95 @@
   white-space: nowrap;
 }
 
-.stages .stage .disc {
-  width: 88px !important;
-  height: 88px !important;
+.driverow__top .stage__eyebrow {
+  flex: 0 1 auto;
+  overflow: hidden;
+  min-width: 0;
+  margin: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* Two figures to a row beside the disc. */
-.stages .stats {
-  grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+.driverow__top .chip {
+  flex: none;
 }
 
-.stages .stage__headline {
-  font-size: 20px;
+.driverow--spinning .stage__eyebrow {
+  color: var(--accent);
 }
 
-.stages .stage .poster--lg {
-  display: none;
+.driverow--done .stage__eyebrow,
+.driverow--inviting .stage__eyebrow {
+  color: var(--ok);
 }
 
-.stages .stage .bar {
-  max-width: none;
+.driverow__headline {
+  overflow: hidden;
+  margin-top: 3px;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* Too narrow for the disc beside the figures: the figures and bar say it. */
-@container (max-width: 350px) {
-  .stages .stage .disc {
-    display: none;
+.driverow__detail {
+  overflow: hidden;
+  height: 24px;
+  margin-top: 2px;
+  line-height: 24px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.driverow__detail .lastdisc {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  max-width: 100%;
+  margin: 0;
+  vertical-align: top;
+}
+
+/* Room for the bar whether or not there is one. */
+.driverow__bar {
+  height: 6px;
+  margin-top: 8px;
+}
+
+.driverow__bar .bar {
+  margin: 0;
+}
+
+.driverow__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  /* Wide enough for the widest pair of buttons, so the text beside them
+     keeps its width as the buttons change. */
+  min-width: 212px;
+}
+
+/* The question about this drive's disc opens inside its row. */
+.driverow .namenow {
+  grid-column: 1 / -1;
+  margin-top: 14px;
+}
+
+@container (max-width: 700px) {
+  .driverow__actions {
+    grid-column: 2 / -1;
+    justify-content: flex-start;
+    min-width: 0;
+    margin-top: 10px;
   }
+}
 
-  .stages .stage__text {
-    grid-column: 1 / -1;
-    padding-left: 0;
-  }
+.drives {
+  container-type: inline-size;
 }
 
 /* Library: putting a wrongly named film or show right. */
@@ -2932,4 +3194,12 @@ a.demo-download__btn {
 
 .planrow__numbers label {
   white-space: nowrap;
+}
+
+/* Rip: today's count, under the Recent discs heading. */
+.recent__tally {
+  margin: -2px 0 8px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.4;
 }

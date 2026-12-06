@@ -1,10 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Disc, type DiscMode } from "../components/Disc";
 import { FilmPicker } from "../components/FilmPicker";
 import type { IconName } from "../components/Icon";
 import { Icon } from "../components/Icon";
 import { JobRow, jobStatus } from "../components/JobRow";
-import { Banner, Chip, ConfirmButton, Page, Poster, ProgressBar, useAction } from "../components/ui";
+import { Banner, Chip, ConfirmButton, Page, Poster, ProgressBar, RevealButton, useAction } from "../components/ui";
 import { demo, type Backend } from "../lib/backend";
 import { blockerCopy } from "../lib/copy";
 import {
@@ -21,7 +21,7 @@ import {
   timeOfDay,
 } from "../lib/format";
 import { reviewQueue, useApp, type View } from "../lib/store";
-import type { Activity, DriveInfo, Job, MovieChoice, Progress, Settings } from "../lib/types";
+import type { Activity, DriveInfo, DriveStatus, Job, MovieChoice, Progress, Settings } from "../lib/types";
 
 /** Everything the big panel at the top shows for one moment in time. */
 interface Scene {
@@ -37,18 +37,46 @@ interface Scene {
   bar?: number | null;
   actions?: ReactNode;
   poster?: Job;
+  /** A disc is being worked on: every part keeps its room, filled or not, so nothing moves from step to step. */
+  working?: boolean;
+  /** The same in a few words, for a drive's row when there are several. */
+  brief?: ReactNode;
+  /** The drive wants a person: a disc to take out, or something gone wrong. */
+  wantsYou?: boolean;
 }
 
-/** Discs in every drive at once are shown side by side, unless something holds up every drive. */
+/** What holds up every drive at once. With several drives it is said once, above their rows. */
 const FOR_EVERY_DRIVE: ReadonlySet<Activity["kind"]> = new Set(["starting", "blocked", "paused", "no_drive"]);
+
+/** Once a second drive has been seen, the screen keeps a row per drive, so unplugging one doesn't rearrange it. */
+let seenSeveral = false;
+
+/** Each drive's name, numbered where two are the same model. */
+function driveLabels(slots: DriveStatus[]): Map<number, string> {
+  const names = slots.map((slot) => driveLabel(slot.drive.name, slot.drive.index));
+  const labels = new Map<number, string>();
+  slots.forEach((slot, at) => {
+    const same = names.filter((name) => name === names[at]).length;
+    const nth = names.slice(0, at + 1).filter((name) => name === names[at]).length;
+    labels.set(slot.drive.index, same > 1 ? `${names[at]} · ${nth}` : (names[at] ?? ""));
+  });
+  return labels;
+}
 
 export function Rip() {
   const { state, backend, go } = useApp();
   const action = useAction();
   const { status, jobs, progress, settings } = state;
   const { activity } = status;
-  const drives = status.drives ?? [];
-  const sideBySide = drives.length > 1 && !FOR_EVERY_DRIVE.has(activity.kind);
+  const listed = status.drives ?? [];
+  if (listed.length > 1) seenSeveral = true;
+  const drives: DriveStatus[] =
+    listed.length > 1 ? listed : seenSeveral && status.drive ? [{ drive: status.drive, activity }] : [];
+  const several = drives.length > 0;
+  // Something holds every drive: said once above the rows, which stay where they are.
+  const held = several && FOR_EVERY_DRIVE.has(activity.kind);
+  const sideBySide = several && !held;
+  const labels = driveLabels(drives);
 
   // The jobs being worked on, one per busy drive.
   const working = (sideBySide ? drives.map((d) => d.activity) : [activity])
@@ -75,18 +103,14 @@ export function Rip() {
     busy,
     run: runner,
     drive,
+    several,
   });
 
   const queue = reviewQueue(jobs);
   const wide = useWide();
   const recent = jobs.filter((job) => !working.some((w) => w.id === job.id)).slice(0, 8);
   const canPause = activity.kind !== "blocked" && activity.kind !== "starting";
-  // Which drive a disc is in, said only when there is more than one.
-  const whereIs = (job: Job): string | undefined => {
-    if (!sideBySide) return undefined;
-    const slot = drives.find((d) => d.activity.kind === "working" && d.activity.job_id === job.id);
-    return slot ? driveLabel(slot.drive.name, slot.drive.index) : undefined;
-  };
+  const filing = jobs.filter((job) => job.state === "moving");
 
   return (
     <Page
@@ -111,7 +135,7 @@ export function Rip() {
         )
       }
     >
-      <div className={`rip rip--${busyDrives > 0 ? "working" : "idle"}${sideBySide ? " rip--drives" : ""}`}>
+      <div className={`rip rip--${busyDrives > 0 ? "working" : "idle"}${several ? " rip--drives" : ""}`}>
       {status.makemkv_key_expired && activity.kind !== "blocked" && (
         <Banner
           tone="warn"
@@ -125,48 +149,40 @@ export function Rip() {
           drive until you add a new one.
         </Banner>
       )}
-      {sideBySide ? (
-        <div className="stages">
-          {drives.map(({ drive, activity: doing }) => (
-            <DriveStage key={drive.index} drive={drive} activity={doing} context={context} />
-          ))}
-        </div>
+      {several ? (
+        <>
+          {held && <HeldStrip scene={sceneFor(activity, context(undefined, action.busy, run))} error={action.error} />}
+          <ul className="drives">
+            {drives.map(({ drive, activity: doing }) => (
+              <DriveRow
+                key={drive.index}
+                drive={drive}
+                activity={doing}
+                held={held ? activity.kind : null}
+                label={labels.get(drive.index) ?? ""}
+                context={context}
+              />
+            ))}
+          </ul>
+        </>
       ) : (
         <StagePanel
           scene={sceneFor(activity, context(status.drive?.index, action.busy, run))}
           job={current}
-          done={activity.kind === "disc_finished"}
+          done={activity.kind === "disc_finished" ? stepsDone(jobs.find((j) => j.id === activity.job_id)) : 0}
           discSize={wide ? 232 : 176}
           error={action.error}
         />
       )}
 
-      {working.filter(canNameNow).map((job) => (
-        <NameWhileRipping key={job.id} job={job} where={whereIs(job)} />
-      ))}
+      {!several && working.filter(canNameNow).map((job) => <NameWhileRipping key={job.id} job={job} bring />)}
+
+      {filing.length > 0 && <FilingNow jobs={filing} progress={progress} />}
 
       {jobs
         .filter((job) => job.state === "awaiting_part")
         .map((job) => (
-          <p className="hint" key={job.id}>
-            <Icon name="disc" size={14} />
-            {jobName(job)} is waiting for its next disc. Put it in and it can be joined on.{" "}
-            <button
-              type="button"
-              className="link"
-              disabled={action.busy}
-              onClick={run(() => backend.retryJob(job.id))}
-              title="There is no other disc: file what was ripped"
-            >
-              File it as it is
-            </button>{" "}
-            <ConfirmButton
-              label="Discard"
-              confirmLabel="Delete the rip"
-              disabled={action.busy}
-              onConfirm={run(() => backend.discardJob(job.id))}
-            />
-          </p>
+          <WaitingForNextDisc key={job.id} job={job} />
         ))}
 
       {status.paused && busyDrives > 0 && (
@@ -194,37 +210,27 @@ function StagePanel({
   done,
   discSize,
   error,
-  label,
 }: {
   scene: Scene;
   job: Job | undefined;
-  done: boolean;
+  /** Steps a finished disc got through; 0 while a disc is in progress or there is none. */
+  done: number;
   discSize: number;
   error: string | null;
-  /** The drive's name, when the panel is one of several. */
-  label?: string;
 }) {
   return (
-    <section
-      className={`stage stage--${scene.disc}${label ? " stage--drive" : ""}`}
-      aria-live="polite"
-      aria-label={label}
-    >
-      {label && (
-        <div className="stage__drive" title={label}>
-          <Icon name="disc" size={13} />
-          {label}
-        </div>
-      )}
+    <section className={`stage stage--${scene.disc}${scene.working ? " stage--working" : ""}`} aria-live="polite">
       <Disc mode={scene.disc} glyph={scene.glyph} fraction={scene.fraction} size={discSize} />
       <div className="stage__text">
         {/* Always there, even empty, so headlines line up from state to state. */}
         <div className="stage__eyebrow">{scene.eyebrow ?? "\u00a0"}</div>
-        <h2 className="stage__headline">{scene.headline}</h2>
-        {scene.detail && <p className="stage__detail">{scene.detail}</p>}
-        {scene.stats && (
+        <h2 className="stage__headline" title={scene.headline}>
+          {scene.headline}
+        </h2>
+        {(scene.detail || scene.working) && <p className="stage__detail">{scene.detail}</p>}
+        {(scene.stats || scene.working) && (
           <dl className="stats">
-            {scene.stats.map(([name, value]) => (
+            {(scene.stats ?? []).map(([name, value]) => (
               <div className={`stats__tile${name === "Now" ? " stats__tile--wide" : ""}`} key={name}>
                 <dt>{name}</dt>
                 <dd title={value}>{value}</dd>
@@ -236,39 +242,133 @@ function StagePanel({
         {error && <p className="stage__error">{error}</p>}
         {scene.actions && <div className="stage__actions">{scene.actions}</div>}
       </div>
-      {scene.poster?.choice && (
+      {/* The poster's place is kept from the moment a disc goes in, so the
+          text beside it doesn't narrow when the film is found. */}
+      {scene.poster?.choice ? (
         <Poster path={scene.poster.choice.poster_path} title={scene.poster.choice.title} size="lg" />
+      ) : (
+        scene.working && <div className="poster poster--lg poster--wait" aria-hidden="true" />
       )}
       <RipSteps job={job} done={done} />
     </section>
   );
 }
 
-/** One drive's panel, when there are several side by side: its own tray, stop and errors. */
-function DriveStage({
+/** With several drives: what holds all of them up, said once above their rows. */
+function HeldStrip({ scene, error }: { scene: Scene; error: string | null }) {
+  return (
+    <section className="heldstrip" aria-live="polite">
+      <Icon name={scene.glyph ?? "disc"} size={20} />
+      <div className="heldstrip__text">
+        <h2>{scene.headline}</h2>
+        {scene.detail && <p>{scene.detail}</p>}
+        {error && <p className="stage__error">{error}</p>}
+      </div>
+      {scene.actions && <div className="heldstrip__actions">{scene.actions}</div>}
+    </section>
+  );
+}
+
+/**
+ * One drive's row, when there are several. Every row has the same parts in
+ * the same places whatever its drive is doing, so the list never rearranges:
+ * the disc or poster, the drive's name and state, one line of figures, a
+ * bar, and its buttons at the end.
+ */
+function DriveRow({
   drive,
   activity,
+  held,
+  label,
   context,
 }: {
   drive: DriveInfo;
   activity: Activity;
+  /** What is holding every drive, when something is. */
+  held: Activity["kind"] | null;
+  label: string;
   context: (drive: number | undefined, busy: boolean, run: Runner) => SceneContext;
 }) {
   const action = useAction();
   const run: Runner = (work) => () => void action.run(work);
   const { state } = useApp();
-  const scene = sceneFor(activity, context(drive.index, action.busy, run));
-  const job = activity.kind === "working" ? state.jobs.find((j) => j.id === activity.job_id) : undefined;
+  const ctx = context(drive.index, action.busy, run);
+  const scene = held ? heldDrive(drive, held, ctx) : sceneFor(activity, ctx);
+  const job = !held && activity.kind === "working" ? state.jobs.find((j) => j.id === activity.job_id) : undefined;
+  const step = job ? stepOf(job) : null;
+  const naming = job != null && canNameNow(job);
+  const figures = scene.stats?.map(([name, value]) => figure(name, value)).join(" · ");
   return (
-    <StagePanel
-      scene={scene}
-      job={job}
-      done={activity.kind === "disc_finished"}
-      discSize={88}
-      error={action.error}
-      label={driveLabel(drive.name, drive.index)}
-    />
+    <li className={`driverow driverow--${scene.disc}${scene.wantsYou || naming ? " driverow--you" : ""}`} aria-label={label}>
+      <div className="driverow__art">
+        {scene.poster?.choice ? (
+          <Poster path={scene.poster.choice.poster_path} title={scene.poster.choice.title} size="sm" />
+        ) : (
+          <Disc mode={scene.disc} glyph={scene.glyph} fraction={scene.fraction} size={64} />
+        )}
+      </div>
+      <div className="driverow__main" aria-live="polite">
+        <div className="driverow__top">
+          <span className="driverow__drive" title={label}>
+            {label}
+          </span>
+          <span className="stage__eyebrow">
+            {scene.eyebrow ?? ""}
+            {step != null && ` · step ${step} of 5`}
+          </span>
+          {(scene.wantsYou || naming) && <Chip tone="warn">Needs you</Chip>}
+        </div>
+        <h2 className="driverow__headline" title={scene.headline}>
+          {scene.headline}
+        </h2>
+        <div className="driverow__detail">{figures || scene.brief || scene.detail || "\u00a0"}</div>
+        <div className="driverow__bar">{scene.bar !== undefined && <ProgressBar fraction={scene.bar} />}</div>
+        {action.error && <p className="stage__error">{action.error}</p>}
+      </div>
+      <div className="driverow__actions">{scene.actions}</div>
+      {naming && job && <NameWhileRipping job={job} />}
+    </li>
   );
+}
+
+/** How many of the five steps a disc still in the drive got through: none if it has no rip to show, all but File if it waits to be named. */
+function stepsDone(job: Job | undefined): number {
+  if (job?.state === "failed" || job?.state === "interrupted" || job?.state === "cancelled") return 0;
+  return job?.state === "needs_review" || job?.state === "awaiting_part" ? 4 : 5;
+}
+
+/** A figure as it reads in a line of them: `39%`, `16 min left`. */
+function figure(name: string, value: string): string {
+  if (name === "Time left") return value === "…" ? "working out the time left" : `${value} left`;
+  if (name === "Time so far") return `${value} so far`;
+  if (name === "Speed" && value === "…") return "";
+  return value;
+}
+
+/** Which of the five steps a disc is at, from 1. */
+function stepOf(job: Job): number {
+  return job.state === "scanning" ? 1 : job.state === "identifying" ? 2 : job.state === "ripping" ? 3 : 4;
+}
+
+/** A drive's row while something holds every drive: what is in it, and its tray. */
+function heldDrive(drive: DriveInfo, held: Activity["kind"], context: SceneContext): Scene {
+  const { busy, run, backend } = context;
+  const disc = drive.disc_label.trim();
+  return {
+    disc: drive.state === "inserted" ? "still" : "absent",
+    glyph: "disc",
+    eyebrow: held === "paused" ? "Paused" : "On hold",
+    headline: drive.state === "inserted" ? (disc ? `${disc} is in the drive` : "A disc is in the drive") : "No disc",
+    brief: held === "paused" ? "Left alone until you resume." : "Waiting for the trouble above to be put right.",
+    // The drive's own button does nothing while the computer has a disc mounted.
+    actions:
+      held === "paused" ? (
+        <button type="button" className="btn btn--sm" disabled={busy} onClick={run(() => backend.openTray(drive.index))}>
+          <Icon name="eject" size={14} />
+          Open tray
+        </button>
+      ) : undefined,
+  };
 }
 
 /** Turns work into a click handler that runs it and shows its error. */
@@ -287,6 +387,8 @@ interface SceneContext {
   run: Runner;
   /** The drive the panel is about, for its tray and "rip again". */
   drive: number | undefined;
+  /** There is a row per drive: a disc's result belongs to the drive it was in. */
+  several: boolean;
 }
 
 /** The panel's content for `activity`. */
@@ -328,19 +430,22 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
         disc: "absent",
         glyph: "pause",
         eyebrow: "Paused",
-        headline: "RoxTheRipper is leaving the drive alone",
-        detail: "Other apps, MakeMKV included, can use the drive. Discs you put in won't be ripped until you resume.",
+        headline: context.several ? "Leaving the drives alone" : "Leaving the drive alone",
+        detail: `Other apps, MakeMKV included, can use ${context.several ? "them" : "the drive"}. Discs you put in won't be ripped until you resume.`,
         actions: (
           <>
             <button type="button" className="btn btn--primary" onClick={run(() => backend.setPaused(false))}>
               <Icon name="play" size={14} />
               Resume
             </button>
-            {/* The drive's own button does nothing while the computer has a disc mounted. */}
-            <button type="button" className="btn" disabled={busy} onClick={run(() => backend.openTray(drive))}>
-              <Icon name="eject" size={14} />
-              Open tray
-            </button>
+            {/* The drive's own button does nothing while the computer has a disc mounted.
+                With several drives each row has its own. */}
+            {drive !== undefined && (
+              <button type="button" className="btn" disabled={busy} onClick={run(() => backend.openTray(drive))}>
+                <Icon name="eject" size={14} />
+                Open tray
+              </button>
+            )}
           </>
         ),
       };
@@ -352,17 +457,25 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
         detail: "Plug in a DVD drive. RoxTheRipper looks again every few seconds.",
       };
 
-    case "waiting_for_disc":
+    case "waiting_for_disc": {
+      const last = lastDisc(jobs, drive, context.several);
+      const result = last && <LastDisc job={last} />;
       return activity.tray_open
         ? {
             disc: "inviting",
             eyebrow: "Ready",
             headline: "Put a disc in",
-            detail: demo
-              ? "This is the demo, so there's no real drive. Insert an example disc and watch it go from Read to File."
-              : "Push the tray shut and RoxTheRipper takes it from there. The tray opens again when the disc is done.",
+            detail: (
+              <>
+                {demo
+                  ? "This is the demo, so there's no real drive. Insert an example disc and watch it go from Read to File."
+                  : "Push the tray shut and RoxTheRipper takes it from there. The tray opens again when the disc is done."}
+                {result}
+              </>
+            ),
+            brief: result ?? "Push the tray shut and it starts.",
             actions: demo ? (
-              <button type="button" className="btn btn--primary" disabled={busy} onClick={run(() => backend.ripAgain())}>
+              <button type="button" className="btn btn--primary" disabled={busy} onClick={run(() => backend.ripAgain(drive))}>
                 <Icon name="disc" size={14} />
                 Insert a disc
               </button>
@@ -372,7 +485,13 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
             disc: "inviting",
             eyebrow: "Ready",
             headline: "The tray is shut and empty",
-            detail: "Open it to put a disc in.",
+            detail: (
+              <>
+                Open it to put a disc in.
+                {result}
+              </>
+            ),
+            brief: result ?? "Open it to put a disc in.",
             actions: (
               <button type="button" className="btn btn--primary" disabled={busy} onClick={run(() => backend.openTray(drive))}>
                 <Icon name="eject" size={14} />
@@ -380,6 +499,7 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
               </button>
             ),
           };
+    }
 
     case "disc_loading":
       return {
@@ -392,22 +512,81 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
 
     case "disc_finished": {
       const finished = jobs.find((j) => j.id === activity.job_id);
+      const name = finished ? jobName(finished) : "This disc";
+      const takeOut = settings.auto_eject
+        ? "The tray didn't open by itself. Take the disc out to carry on."
+        : "Take the disc out to carry on. (Opening the tray automatically is turned off in Settings.)";
+      const tray = (
+        <button type="button" className="btn btn--primary" disabled={busy} onClick={run(() => backend.openTray(drive))}>
+          <Icon name="eject" size={14} />
+          Open tray
+        </button>
+      );
+      // A long job to start with one click by mistake.
+      const again = (
+        <ConfirmButton
+          label="Rip it again"
+          confirmLabel="Yes, rip it again"
+          cancelLabel="No"
+          danger={false}
+          outlined
+          disabled={busy}
+          onConfirm={run(() => backend.ripAgain(drive))}
+        />
+      );
+      const went = finished?.state;
+      if (went === "failed" || went === "interrupted" || went === "cancelled") {
+        const stopped = went === "cancelled";
+        return {
+          disc: "absent",
+          glyph: stopped ? "stop" : "alert",
+          eyebrow: stopped ? "Stopped" : "Not ripped",
+          headline: stopped ? `${name} was stopped` : `${name} couldn't be ripped`,
+          detail: (
+            <>
+              {!stopped && finished?.error ? `${finished.error} ` : ""}
+              Nothing was filed. Take the disc out, or try it again.
+            </>
+          ),
+          brief: stopped ? "Nothing was filed. The disc is still in the drive." : (finished?.error ?? "Nothing was filed."),
+          wantsYou: true,
+          actions: (
+            <>
+              {tray}
+              {again}
+            </>
+          ),
+        };
+      }
+      if (went === "needs_review") {
+        return {
+          disc: "done",
+          eyebrow: "Ripped",
+          headline: `${name} needs a look`,
+          detail: `It's ripped, but RoxTheRipper couldn't name it with confidence, so it's waiting in Needs review. ${takeOut}`,
+          brief: "Ripped, and waiting in Needs review. Take the disc out.",
+          wantsYou: true,
+          actions: (
+            <>
+              {tray}
+              <button type="button" className="btn" onClick={() => finished && go("review", finished.id)}>
+                Review
+              </button>
+            </>
+          ),
+        };
+      }
       return {
         disc: "done",
         eyebrow: "Finished",
-        headline: finished ? `${jobName(finished)} is done` : "This disc is done",
-        detail: settings.auto_eject
-          ? "The tray didn't open by itself. Take the disc out to carry on."
-          : "Take the disc out to carry on. (Opening the tray automatically is turned off in Settings.)",
+        headline: finished ? `${name} is done` : "This disc is done",
+        detail: takeOut,
+        brief: "Take the disc out to carry on.",
+        wantsYou: true,
         actions: (
           <>
-            <button type="button" className="btn btn--primary" disabled={busy} onClick={run(() => backend.openTray(drive))}>
-              <Icon name="eject" size={14} />
-              Open tray
-            </button>
-            <button type="button" className="btn" disabled={busy} onClick={run(() => backend.ripAgain(drive))}>
-              Rip it again
-            </button>
+            {tray}
+            {again}
           </>
         ),
       };
@@ -419,6 +598,8 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
         glyph: "alert",
         eyebrow: "Trouble with the drive",
         headline: "MakeMKV didn't answer properly",
+        brief: activity.message,
+        wantsYou: true,
         detail: (
           <>
             {activity.message}. RoxTheRipper keeps trying. If MakeMKV's own window is open, close it: only one program
@@ -432,16 +613,38 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
         ),
       };
 
-    case "working":
+    case "working": {
+      // A film the app matched by itself can be called wrong while it copies:
+      // the rip then waits in review instead of being filed under that name.
+      const matched =
+        current?.state === "ripping" && current.kind === "movie" && current.choice != null && !current.chosen_during_rip;
       return working(current, current ? progress[current.id] : undefined, now, (
-        <ConfirmButton
-          label="Stop ripping"
-          icon="stop"
-          outlined
-          confirmLabel="Stop and delete this rip"
-          onConfirm={run(() => backend.cancelRip(activity.job_id))}
-        />
+        <>
+          <ConfirmButton
+            label="Stop ripping"
+            icon="stop"
+            outlined
+            confirmLabel="Stop and delete this rip"
+            onConfirm={run(() => backend.cancelRip(activity.job_id))}
+          />
+          {matched && current && (
+            <button
+              type="button"
+              className="btn btn--quiet"
+              disabled={busy}
+              title={
+                current.doubted
+                  ? "File it as this film when the copy finishes"
+                  : "Carry on copying, but keep it in Needs review to be named instead of filing it as this film"
+              }
+              onClick={run(() => backend.doubtMatch(current.id, !current.doubted))}
+            >
+              {current.doubted ? "It is this film" : "Not this film?"}
+            </button>
+          )}
+        </>
       ));
+    }
   }
 }
 
@@ -489,14 +692,36 @@ function preparing(progress: Progress | undefined): string {
   return progress?.task || "Opening the disc";
 }
 
+/** How sure the app is of the film it is copying, in a sentence. */
+function matchNote(job: Job): string {
+  if (canNameNow(job)) {
+    return job.choice ? "Named by you." : "Not sure which film this is. Say which below, or leave it for Needs review.";
+  }
+  if (!job.choice) return "";
+  if (job.doubted) return "You said this isn't the right film. It will wait in Needs review to be named.";
+  return job.discdb?.used ? "Named by TheDiscDB." : "Matched on its name and running time.";
+}
+
+/** `about 16:42`, for a copy with this many seconds to go. */
+function finishTime(now: number, etaSecs: number | null | undefined): string | null {
+  if (etaSecs == null || etaSecs < 90) return null;
+  return `Should finish about ${timeOfDay(Math.floor(now / 1000) + etaSecs)}.`;
+}
+
+/**
+ * A disc being worked on. Every step shows the same parts in the same places
+ * (a line of words, four figures' worth of room, a bar, Stop), so the panel
+ * holds still from Read to File and Stop never moves under the pointer.
+ */
 function working(job: Job | undefined, progress: Progress | undefined, now: number, stop: ReactNode): Scene {
   if (!job) {
-    return { disc: "spinning", fraction: null, headline: "Working on a disc" };
+    return { disc: "spinning", fraction: null, headline: "Working on a disc", working: true, bar: null };
   }
   const name = jobName(job);
-  const base = { disc: "spinning" as const, actions: stop };
+  const base = { disc: "spinning" as const, actions: stop, working: true, poster: job };
   const phase = progress?.phase_fraction ?? null;
   const elapsed = runningFor(progress, now);
+  const soFar: [string, string] = ["Time so far", elapsed != null ? clockTime(elapsed) : "0:00"];
 
   // Copying the whole disc before reading it ("Unlock each DVD once").
   if (job.state === "scanning" && progress?.stage === "rip" && progress.active_secs != null) {
@@ -509,10 +734,8 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
       headline: name,
       detail: "Then it's read from this copy, without unlocking the disc again.",
       stats: [
-        ...(progress.fraction != null ? ([["Copied", percent(progress.fraction)]] as [string, string][]) : []),
-        ...(read
-          ? ([["Read", read.total ? sizeOf(read.done, read.total) : size(read.done)]] as [string, string][])
-          : []),
+        ["Copied", progress.fraction != null ? percent(progress.fraction) : "…"],
+        ["Read", read ? (read.total ? sizeOf(read.done, read.total) : size(read.done)) : "…"],
         ["Speed", rate ? speed(rate) : "…"],
         ["Time left", timeLeftShort(progress.eta_secs ?? null) ?? "…"],
       ],
@@ -520,17 +743,16 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
     };
   }
   if (job.state === "scanning") {
+    const unlocking = preparing(progress) === UNLOCKING;
     return {
       ...base,
       fraction: null,
       eyebrow: "Reading the disc",
       headline: name,
-      detail: preparing(progress) === UNLOCKING ? UNLOCKING_NOTE : undefined,
-      stats: [
-        ["Now", preparing(progress)],
-        ["Time so far", elapsed != null ? clockTime(elapsed) : "0:00"],
-      ],
-      bar: phase,
+      detail: unlocking ? UNLOCKING_NOTE : undefined,
+      stats: [["Now", preparing(progress)], soFar],
+      // Unlocking has no measure: MakeMKV's own bar sits full for minutes, which looks finished or stuck.
+      bar: unlocking ? null : phase,
     };
   }
   if (job.state === "identifying") {
@@ -539,7 +761,7 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
       fraction: null,
       eyebrow: "Identifying",
       headline: name,
-      detail: "Looking it up on TMDB.",
+      stats: [["Now", "Looking it up on TMDB"], soFar],
       bar: null,
     };
   }
@@ -551,28 +773,146 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
   const active = progress?.active_secs ?? null;
   // The recent speed; failing that, the average since copying began.
   const rate = progress?.bytes_per_sec || (read && active && active >= 10 ? read.done / active : null);
-
-  const titleOf: [string, string][] = many ? [["Title", `${progress.title_index} of ${progress.title_count}`]] : [];
-  const stats: [string, string][] =
-    fraction != null
-      ? [
-          ["Copied", percent(fraction)],
-          ...(read ? ([["Read", sizeOf(read.done, read.total)]] as [string, string][]) : []),
-          ["Speed", rate ? speed(rate) : "…"],
-          ["Time left", timeLeftShort(progress?.eta_secs ?? null) ?? "…"],
-          ...titleOf,
-        ]
-      : [["Now", preparing(progress)], ["Time so far", elapsed != null ? clockTime(elapsed) : "0:00"], ...titleOf];
+  const note = matchNote(job);
+  const finish = fraction != null ? finishTime(now, progress?.eta_secs) : null;
+  // Before the first figure arrives MakeMKV is opening (and maybe unlocking) the disc again.
+  const before = fraction == null ? `${preparing(progress)}.` : null;
 
   return {
     ...base,
     fraction,
-    eyebrow: "Copying",
+    eyebrow: many ? `Copying · title ${progress.title_index} of ${progress.title_count}` : "Copying",
     headline: name,
-    stats,
-    bar: fraction ?? phase,
-    poster: job,
+    detail: [note, before ?? (job.doubted ? null : finish)].filter(Boolean).join(" ") || undefined,
+    stats: [
+      ["Copied", fraction != null ? percent(fraction) : "…"],
+      ["Read", read ? sizeOf(read.done, read.total) : "…"],
+      ["Speed", rate ? speed(rate) : "…"],
+      ["Time left", timeLeftShort(progress?.eta_secs ?? null) ?? "…"],
+    ],
+    bar: fraction ?? (before === `${UNLOCKING}.` ? null : phase),
   };
+}
+
+/** The last disc that was in a drive, if it was today's work: shown until the next one goes in. */
+function lastDisc(jobs: Job[], drive: number | undefined, several: boolean): Job | undefined {
+  const mine = jobs.filter(
+    (job) =>
+      job.state !== "scanning" &&
+      job.state !== "identifying" &&
+      job.state !== "ripping" &&
+      job.state !== "discarded" &&
+      (!several || job.drive === drive),
+  );
+  const last = mine.reduce<Job | undefined>((best, job) => (!best || job.created_at > best.created_at ? job : best), undefined);
+  return last && Date.now() / 1000 - last.created_at < 6 * 3600 ? last : undefined;
+}
+
+/** How the last disc went, in a line: its name, where it stands, and the one thing to do about it. */
+function LastDisc({ job }: { job: Job }) {
+  const { state, go } = useApp();
+  const status = jobStatus(job, state.progress[job.id]);
+  return (
+    <span className="lastdisc">
+      <span className="lastdisc__label">Last disc</span>
+      <span className="lastdisc__name" title={jobName(job)}>
+        {jobName(job)}
+      </span>
+      <Chip tone={status.tone} icon={status.icon}>
+        {status.label}
+      </Chip>
+      {job.state === "done" && job.target && <RevealButton path={job.target} label="Show" />}
+      {job.state === "needs_review" && (
+        <button type="button" className="btn btn--sm" onClick={() => go("review", job.id)}>
+          Review
+        </button>
+      )}
+      {(job.state === "failed" || job.state === "interrupted") && (
+        <button type="button" className="btn btn--sm btn--quiet" onClick={() => go("history", job.id)}>
+          Why
+        </button>
+      )}
+    </span>
+  );
+}
+
+/** Rips on their way into the library. The drive is free by now, so this is the only place Check and File show. */
+function FilingNow({ jobs, progress }: { jobs: Job[]; progress: Record<string, Progress> }) {
+  const { backend } = useApp();
+  const action = useAction();
+  // The one that is moving, then the ones queued behind it.
+  const moving = jobs.find((job) => progress[job.id]?.stage === "move") ?? jobs[jobs.length - 1];
+  if (!moving) return null;
+  const fraction = progress[moving.id]?.stage === "move" ? (progress[moving.id]?.fraction ?? null) : null;
+  const after = jobs.filter((job) => job.id !== moving.id);
+  return (
+    <section className="filing" aria-live="polite">
+      <Icon name="folder" size={16} />
+      <div className="filing__text">
+        <div className="filing__line">
+          <span className="filing__name">
+            Filing {jobName(moving)} in the library{fraction != null ? ` · ${percent(fraction)}` : "…"}
+          </span>
+          {after.length > 0 && (
+            <span className="muted">
+              then {after.length === 1 ? jobName(after[0]!) : `${after.length} more`}
+            </span>
+          )}
+        </div>
+        <ProgressBar fraction={fraction} />
+        {action.error && <p className="stage__error">{action.error}</p>}
+      </div>
+      <button
+        type="button"
+        className="btn btn--sm"
+        disabled={action.busy}
+        title="Stop this move. The rip is kept, and can be filed later from History."
+        onClick={() => void action.run(() => backend.stopFiling(moving.id))}
+      >
+        Stop
+      </button>
+    </section>
+  );
+}
+
+/** A film kept for its next disc: what is held, and the two ways out. */
+function WaitingForNextDisc({ job }: { job: Job }) {
+  const { backend } = useApp();
+  const action = useAction();
+  const secs = job.titles.find((t) => t.title_id === job.main_title)?.duration_secs;
+  const discs = job.discs ?? 1;
+  return (
+    <section className="heldfilm">
+      <Poster path={job.choice?.poster_path ?? null} title={jobName(job)} size="sm" />
+      <div className="heldfilm__text">
+        <h2>{jobName(job)} is waiting for its next disc</h2>
+        <p>
+          {discs > 1 ? `${discs} discs joined so far` : "Its first disc is ripped"}
+          {secs ? ` (${Math.round(secs / 60)} min)` : ""} and kept on this computer. Put the next disc in and it can be
+          joined on.
+        </p>
+        {action.error && <p className="stage__error">{action.error}</p>}
+      </div>
+      <div className="heldfilm__actions">
+        <button
+          type="button"
+          className="btn btn--sm"
+          disabled={action.busy}
+          onClick={() => void action.run(() => backend.retryJob(job.id))}
+          title="There is no other disc: file what was ripped"
+        >
+          File it as it is
+        </button>
+        <ConfirmButton
+          label="Discard"
+          icon="trash"
+          confirmLabel="Delete the rip"
+          disabled={action.busy}
+          onConfirm={() => void action.run(() => backend.discardJob(job.id))}
+        />
+      </div>
+    </section>
+  );
 }
 
 /**
@@ -581,10 +921,10 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
  * and the panel keeps its shape when one goes in. A finished disc still in
  * the drive has every step ticked.
  */
-function RipSteps({ job, done }: { job: Job | undefined; done: boolean }) {
+function RipSteps({ job, done }: { job: Job | undefined; done: number }) {
   const steps = ["Read", "Identify", "Copy", "Check", "File"];
   const at = done
-    ? steps.length
+    ? done
     : !job
     ? -1
     : job.state === "scanning"
@@ -600,7 +940,7 @@ function RipSteps({ job, done }: { job: Job | undefined; done: boolean }) {
       aria-label={job || done ? "Progress through this disc" : "What happens to each disc"}
     >
       {steps.map((label, index) => {
-        const state = index < at ? "done" : index === at ? "now" : "next";
+        const state = index < at ? "done" : index === at && !done ? "now" : "next";
         return (
           <li key={label} className={`ripstep ripstep--${state}`}>
             <span className="ripstep__mark" aria-hidden="true">
@@ -615,9 +955,14 @@ function RipSteps({ job, done }: { job: Job | undefined; done: boolean }) {
 }
 
 /** While an unsure disc rips, let the person say which film it is, and whether another disc follows. */
-function NameWhileRipping({ job, where }: { job: Job; where?: string }) {
+function NameWhileRipping({ job, bring = false }: { job: Job; bring?: boolean }) {
   const { backend, state } = useApp();
   const action = useAction();
+  // Under the big panel the question starts below the fold: show it once, as it appears.
+  const box = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (bring) box.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [bring]);
   const saved = job.chosen_during_rip ? job.choice : null;
   // Shown at once; the app catches up a moment later.
   const [picked, setPicked] = useState<MovieChoice | null>(saved);
@@ -644,12 +989,10 @@ function NameWhileRipping({ job, where }: { job: Job; where?: string }) {
     ? state.jobs.find((other) => other.state === "awaiting_part" && other.choice?.tmdb_id === picked.tmdb_id)
     : undefined;
 
-  const said = !picked ? "Which film is this?" : waiting ? "The next disc of a film that's waiting" : "This disc's film";
-  // With discs in more than one drive, say which disc is meant.
-  const heading = where ? `${said} (${where})` : said;
+  const heading = !picked ? "Which film is this?" : waiting ? "The next disc of a film that's waiting" : "This disc's film";
 
   return (
-    <section className="namenow">
+    <section className="namenow" ref={box}>
       <div className="namenow__head">
         <h2>{heading}</h2>
         {!picked && <p className="muted">Pick it now and RoxTheRipper carries on from there when the copy finishes.</p>}
@@ -734,7 +1077,8 @@ function useWide(): boolean {
 
 /** Recent discs: a compact list in the side pane, full rows under the panel on narrow windows. */
 function RecentDiscs({ jobs, queue, compact }: { jobs: Job[]; queue: number; compact: boolean }) {
-  const { go } = useApp();
+  const { go, state } = useApp();
+  const tally = todaysTally(state.jobs);
   return (
     <section className={compact ? "recent recent--compact" : "section"}>
       {queue > 0 && (
@@ -755,6 +1099,7 @@ function RecentDiscs({ jobs, queue, compact }: { jobs: Job[]; queue: number; com
           All history
         </button>
       </div>
+      {tally && <p className="recent__tally">{tally}</p>}
       {jobs.length === 0 ? (
         <p className="muted">Discs you rip appear here.</p>
       ) : compact ? (
@@ -790,6 +1135,22 @@ function RecentDiscs({ jobs, queue, compact }: { jobs: Job[]; queue: number; com
       )}
     </section>
   );
+}
+
+/** `Today: 6 discs · 5 filed · 1 needs a look`, once a disc has been through today. */
+function todaysTally(jobs: Job[]): string | null {
+  const today = jobs.filter((job) => dayLabel(job.created_at) === "Today" && job.state !== "discarded");
+  if (today.length === 0) return null;
+  const count = (...states: Job["state"][]) => today.filter((job) => states.includes(job.state)).length;
+  const parts = [
+    [count("done"), "filed"],
+    [count("moving", "waiting_for_library", "filing_stopped"), "still to file"],
+    [count("needs_review"), count("needs_review") === 1 ? "needs a look" : "need a look"],
+    [count("awaiting_part"), "waiting for a next disc"],
+    [count("failed", "interrupted"), "failed"],
+  ] as const;
+  const said = parts.filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`);
+  return [`Today: ${plural(today.length, "disc")}`, ...said].join(" · ");
 }
 
 function dayOrTime(unix: number): string {

@@ -122,6 +122,8 @@ export interface Job {
   chosen_during_rip?: boolean;
   /** With a film chosen during the rip: another disc follows, so it waits in staging for it. */
   keep_for_next_disc?: boolean;
+  /** A person said during the rip that the matched film is wrong: it goes to review instead of being filed. */
+  doubted?: boolean;
   /** This disc was joined onto the end of another disc of the film, so it has no file of its own. */
   joined?: boolean;
   /** The rip it was joined onto, when that rip was waiting here; none when joined onto a filed film. */

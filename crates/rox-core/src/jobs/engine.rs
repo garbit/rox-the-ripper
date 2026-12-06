@@ -1380,6 +1380,25 @@ impl Engine {
         Ok(())
     }
 
+    /// Say, while a disc is being ripped, that the film the app matched it
+    /// to is wrong (or, with `doubted` false, that it was right after all).
+    /// The copy carries on; when it finishes the rip waits in review to be
+    /// named, instead of being filed under the wrong film.
+    pub fn doubt_match(&self, job_id: &str, doubted: bool) -> Result<(), CommandError> {
+        let job = {
+            let mut shared = self.lock();
+            let job = find_job(&mut shared.jobs, job_id)?;
+            if !can_doubt_match(job) {
+                return Err(CommandError::WrongState);
+            }
+            job.doubted = doubted;
+            job.clone()
+        };
+        self.persist();
+        self.emit(Event::Job(Box::new(job)));
+        Ok(())
+    }
+
     /// True when a person named this disc's film during the rip and the
     /// reason for review is only that the app could not name it itself.
     fn named_during_rip(&self, id: &str, reason: ReviewReason) -> bool {
@@ -2234,6 +2253,19 @@ impl Engine {
                     title: format!("Next disc of {}", job.display_name()),
                     body: "It is ripped and ready to join onto the disc that is waiting."
                         .to_owned(),
+                    job_id: Some(id.clone()),
+                });
+            }
+            Ok(Decision::File) if self.job(&id).is_some_and(|job| job.doubted) => {
+                // A person said the match is wrong: keep the rip to be named.
+                self.update_job(&id, |job| {
+                    job.state = JobState::NeedsReview;
+                    job.review = Some(ReviewReason::NotConfident);
+                });
+                notice = self.job(&id).map(|job| Notice {
+                    kind: NoticeKind::NeedsReview,
+                    title: format!("Needs review: {}", job.display_name()),
+                    body: "It is ripped and waiting for you to say which film it is.".to_owned(),
                     job_id: Some(id.clone()),
                 });
             }
@@ -3523,6 +3555,15 @@ fn after_naming_during_rip(job: &Job) -> JobState {
 
 /// A film disc whose one title was not identified with confidence: the only
 /// kind of disc that can be named while it rips.
+/// True while a film the app matched by itself is still being ripped: the
+/// one time a person can say the match is wrong before it is filed.
+fn can_doubt_match(job: &Job) -> bool {
+    job.state == JobState::Ripping
+        && job.kind == Some(JobKind::Movie)
+        && job.choice.is_some()
+        && !job.chosen_during_rip
+}
+
 fn can_choose_during_rip(job: &Job) -> bool {
     job.kind == Some(JobKind::Movie)
         && job.titles.len() == 1
@@ -4190,6 +4231,35 @@ mod tests {
         let job = Job::new("7-disc".into(), "DISC".into(), elsewhere, 7);
         remove_job_files(&job);
         assert!(film.exists());
+    }
+
+    #[test]
+    fn only_a_film_the_app_matched_itself_can_be_doubted_and_only_while_it_rips() {
+        let mut job = Job::new("1-x".into(), "THE_MATRIX".into(), "/s/1-x".into(), 0);
+        job.kind = Some(JobKind::Movie);
+        job.state = JobState::Ripping;
+        // Nothing matched: there is nothing to doubt.
+        assert!(!can_doubt_match(&job));
+
+        job.choice = Some(MovieChoice {
+            tmdb_id: 603,
+            title: "The Matrix".into(),
+            year: Some(1999),
+            poster_path: None,
+        });
+        assert!(can_doubt_match(&job));
+
+        // A person's own choice is changed by choosing again, not doubted.
+        job.chosen_during_rip = true;
+        assert!(!can_doubt_match(&job));
+        job.chosen_during_rip = false;
+
+        // Episodes are not films, and a filed film is put right in the library.
+        job.kind = Some(JobKind::Tv);
+        assert!(!can_doubt_match(&job));
+        job.kind = Some(JobKind::Movie);
+        job.state = JobState::Done;
+        assert!(!can_doubt_match(&job));
     }
 
     #[test]

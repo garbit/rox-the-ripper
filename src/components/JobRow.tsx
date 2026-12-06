@@ -1,5 +1,5 @@
 import { reviewHeadline } from "../lib/copy";
-import { dayLabel, jobName, percent, relativeTo, ripTime, tidyPath, timeOfDay } from "../lib/format";
+import { dayLabel, driveLabel, jobName, percent, relativeTo, ripTime, tidyPath, timeOfDay } from "../lib/format";
 import { useApp } from "../lib/store";
 import type { Job, Progress } from "../lib/types";
 import type { IconName } from "./Icon";
@@ -106,7 +106,11 @@ export function JobRow({
   const filedAs = job.target ?? (onto?.state === "done" ? onto.target : null);
   const status = jobStatus(job, state.progress[job.id]);
   const text = action.error ?? detail(job, state.settings.movies_dir);
-  const timing = showTiming ? ripTime(job) : null;
+  // Which drive it was in, where there is more than one to tell apart.
+  const drives = state.status.drives ?? [];
+  const inDrive = drives.find((d) => d.drive.index === job.drive)?.drive;
+  const where = showTiming && drives.length > 1 && inDrive ? `In the ${driveLabel(inDrive.name, inDrive.index)}` : null;
+  const timing = showTiming ? [ripTime(job), where].filter(Boolean).join(" · ") || null : null;
   // As the app decides: a film named and still on disk, or a rip whose every
   // remaining file already knows where it goes (episodes).
   const ripped = job.titles.filter((t) => t.file != null);

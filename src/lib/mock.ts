@@ -32,6 +32,7 @@ import type {
   Activity,
   AppEvent,
   Details,
+  DriveInfo,
   Job,
   MovieCandidate,
   MovieChoice,
@@ -264,6 +265,10 @@ function history(): Job[] {
 }
 
 const DRIVE = { index: 0, name: "ASUS SDRW-08U9M-U", state: "empty_open" as const, disc_label: "" };
+/** The disc in the history that failed. */
+const FAILED = "f-dvd";
+/** What one drive does by itself, as against what stops every drive. */
+const FOR_ONE_DRIVE: ReadonlySet<Activity["kind"]> = new Set(["waiting_for_disc", "disc_loading", "working", "disc_finished"]);
 
 export function mockBackend(): Backend {
   const scene = new URLSearchParams(window.location.search).get("scene") ?? (demo ? "demo" : "waiting");
@@ -368,8 +373,23 @@ export function mockBackend(): Backend {
     drive: DRIVE,
   };
 
+  // As the app ranks them: the busiest drive's doings are the status's own.
+  const busyness = (activity: Activity) =>
+    activity.kind === "working" ? 0 : activity.kind === "disc_loading" ? 1 : activity.kind === "disc_finished" ? 2 : 3;
   const setStatus = (activity: Activity, drive = status.drive) => {
-    status = { ...status, activity, drive };
+    const slots = status.drives ?? [];
+    if (slots.length > 1 && drive && FOR_ONE_DRIVE.has(activity.kind)) {
+      // With several drives, one drive's news changes its own row.
+      const drives = slots.map((slot) => (slot.drive.index === drive.index ? { drive, activity } : slot));
+      const main = [...drives].sort((a, b) => busyness(a.activity) - busyness(b.activity) || a.drive.index - b.drive.index)[0];
+      const idle = !drives.some((slot) => slot.activity.kind === "working");
+      status =
+        status.paused && idle
+          ? { ...status, drives, activity: { kind: "paused" }, drive: null }
+          : { ...status, drives, activity: main?.activity ?? activity, drive: main?.drive ?? drive };
+    } else {
+      status = { ...status, activity, drive };
+    }
     emit({ type: "status", data: status });
   };
   const putJob = (next: Job) => {
@@ -391,6 +411,7 @@ export function mockBackend(): Backend {
     unsure = false,
     f: Film = unsure ? FILMS.sintel : FILMS.general,
     id = "live-disc",
+    at: DriveInfo = inDrive,
   ) {
     // The demo runs a whole disc in about half a minute.
     const quick = scene === "demo";
@@ -400,10 +421,10 @@ export function mockBackend(): Backend {
     const started = Date.now();
     const elapsed = () => Math.round((Date.now() - started) / 1000) + (from === "ripping" ? 260 : 0);
     putJob({
-      ...job(id, 0, { state: "scanning", label: unsure ? "SINTEL_SE" : "DVD_VIDEO", titles: [] }),
+      ...job(id, 0, { state: "scanning", label: unsure ? "SINTEL_SE" : "DVD_VIDEO", titles: [], drive: at.index }),
       created_at: Math.floor(Date.now() / 1000),
     });
-    setStatus({ kind: "working", job_id: id }, inDrive);
+    setStatus({ kind: "working", job_id: id }, { ...at, state: "inserted" });
     const progress = (patch: Partial<Progress>) =>
       emit({
         type: "progress",
@@ -480,7 +501,7 @@ export function mockBackend(): Backend {
     const finish = () => {
       const done = jobs.find((j) => j.id === id);
       const picked = done?.choice ?? null;
-      setStatus({ kind: "waiting_for_disc", tray_open: true }, DRIVE);
+      setStatus({ kind: "waiting_for_disc", tray_open: true }, { ...at, state: "empty_open", disc_label: "" });
       const file = `${STAGING}/${id}/title_t00.mkv`;
       // Named as the first disc of a longer film: it waits here for the next.
       if (unsure && picked && done?.keep_for_next_disc) {
@@ -490,8 +511,8 @@ export function mockBackend(): Backend {
         });
         return;
       }
-      // Nobody said which film it is, so it is kept for review, not guessed.
-      if (unsure && !picked) {
+      // Nobody said which film it is (or the match was called wrong), so it is kept for review, not guessed.
+      if ((unsure && !picked) || done?.doubted) {
         patchJob(id, {
           state: "needs_review",
           review: "not_confident",
@@ -644,7 +665,55 @@ export function mockBackend(): Backend {
           activity: { kind: "waiting_for_disc", tray_open: true },
         },
       ];
-      setTimeout(() => playDisc("ripping"), 0);
+      jobs = jobs.map((j) => (j.id === "h-general" ? { ...j, drive: 1 } : j));
+      setTimeout(() => playDisc("ripping", false, FILMS.goldrush), 0);
+      break;
+    case "drives2":
+    case "drives4":
+    case "drivessame":
+    case "drivespaused":
+    case "drivesnaming": {
+      // Several drives in other mixes: two, four, two of one model, all paused,
+      // and one whose disc needs naming while it copies.
+      const lg = { index: 1, name: scene === "drivessame" ? DRIVE.name : "LG WH16NS40", state: "empty_open" as const, disc_label: "" };
+      const pioneer = { index: 2, name: "Pioneer BDR-XD08", state: "inserted" as const, disc_label: "SAFETY_LAST" };
+      const hp = { index: 3, name: "hp DVD-RAM GH80N", state: "empty_closed" as const, disc_label: "" };
+      jobs = jobs.map((j) => (j.id === "h-general" ? { ...j, drive: 1 } : j.id === FAILED ? { ...j, drive: 2, created_at: NOW - 9 * 60 } : j));
+      status.drives = [
+        { drive: { ...inDrive, index: 0 }, activity: { kind: "waiting_for_disc", tray_open: true } },
+        { drive: lg, activity: { kind: "waiting_for_disc", tray_open: true } },
+        ...(scene === "drives4"
+          ? [
+              { drive: pioneer, activity: { kind: "disc_finished" as const, job_id: FAILED } },
+              { drive: hp, activity: { kind: "waiting_for_disc" as const, tray_open: false } },
+            ]
+          : []),
+      ];
+      if (scene === "drivespaused") {
+        status.drives = status.drives.map((slot, at) =>
+          at === 0 ? { ...slot, drive: { ...slot.drive, state: "inserted", disc_label: "THE_GENERAL" } } : slot,
+        );
+        status.paused = true;
+        status.activity = { kind: "paused" };
+        status.drive = null;
+        break;
+      }
+      setTimeout(() => {
+        playDisc("ripping", scene === "drivesnaming", undefined, "live-disc", { ...inDrive, index: 0 });
+        if (scene !== "drivesnaming") playDisc("scanning", false, FILMS.elephants, "live-disc-2", { ...lg, state: "inserted", disc_label: "ELEPHANTS_DREAM" });
+      }, 0);
+      break;
+    }
+    case "failed":
+      // A disc that could not be ripped, still in the drive.
+      jobs = jobs.map((j) => (j.id === FAILED ? { ...j, created_at: NOW - 4 * 60 } : j));
+      status.activity = { kind: "disc_finished", job_id: FAILED };
+      status.drive = inDrive;
+      break;
+    case "reviewin":
+      // A disc ripped but not named, still in the drive.
+      status.activity = { kind: "disc_finished", job_id: "r-sintel" };
+      status.drive = inDrive;
       break;
     case "nomakemkv":
       makemkvFound = false;
@@ -935,6 +1004,10 @@ export function mockBackend(): Backend {
         }
       });
     },
+    doubtMatch(jobId, doubted) {
+      patchJob(jobId, { doubted });
+      return later(undefined);
+    },
     chooseDuringRip(jobId, picked, keepForNextDisc) {
       patchJob(jobId, {
         choice: picked,
@@ -945,7 +1018,17 @@ export function mockBackend(): Backend {
     },
     setPaused(paused) {
       status = { ...status, paused };
-      if (status.activity.kind !== "working") {
+      const slots = status.drives ?? [];
+      if (slots.length > 1) {
+        // Each drive keeps its row; what changes is whether anything holds them all.
+        const busy = slots.find((slot) => slot.activity.kind === "working");
+        status = busy
+          ? { ...status, activity: busy.activity, drive: busy.drive }
+          : paused
+            ? { ...status, activity: { kind: "paused" }, drive: null }
+            : { ...status, activity: slots[0]!.activity, drive: slots[0]!.drive };
+        emit({ type: "status", data: status });
+      } else if (status.activity.kind !== "working") {
         setStatus(
           paused ? { kind: "paused" } : { kind: "waiting_for_disc", tray_open: true },
           paused ? null : DRIVE,
@@ -963,14 +1046,24 @@ export function mockBackend(): Backend {
       }
       return later(undefined);
     },
-    openTray() {
-      // Paused stays paused: the tray opens and nothing else changes.
-      if (status.paused) return later(undefined);
-      setStatus({ kind: "waiting_for_disc", tray_open: true }, DRIVE);
+    openTray(drive) {
+      const slot = status.drives?.find((s) => s.drive.index === drive);
+      const opened = { ...(slot?.drive ?? DRIVE), state: "empty_open" as const, disc_label: "" };
+      if (status.paused) {
+        // Paused stays paused: the tray opens and nothing else changes.
+        if (slot) {
+          status = { ...status, drives: status.drives?.map((s) => (s === slot ? { ...s, drive: opened, activity: { kind: "waiting_for_disc", tray_open: true } } : s)) };
+          emit({ type: "status", data: status });
+        }
+        return later(undefined);
+      }
+      setStatus({ kind: "waiting_for_disc", tray_open: true }, opened);
       return later(undefined);
     },
-    ripAgain() {
+    ripAgain(drive) {
+      const slot = status.drives?.find((s) => s.drive.index === drive);
       if (scene === "demo") nextDemoDisc();
+      else if (slot) playDisc("scanning", false, FILMS.sherlock, `live-disc-${Date.now()}`, slot.drive);
       else playDisc("scanning");
       return later(undefined);
     },

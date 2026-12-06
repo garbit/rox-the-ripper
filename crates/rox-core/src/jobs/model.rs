@@ -193,6 +193,11 @@ pub struct Job {
     /// instead of being filed when it is done.
     #[serde(default)]
     pub keep_for_next_disc: bool,
+    /// A person said, while the disc was ripping, that the film the app
+    /// matched it to is not the right one: the rip waits in review to be
+    /// named instead of being filed under that film.
+    #[serde(default)]
+    pub doubted: bool,
     /// This disc was joined onto the end of another disc of the same film,
     /// so it has no file of its own.
     #[serde(default)]
@@ -263,6 +268,7 @@ impl Job {
             hard_to_read: None,
             chosen_during_rip: false,
             keep_for_next_disc: false,
+            doubted: false,
             joined: false,
             joined_onto: None,
             discs: 0,

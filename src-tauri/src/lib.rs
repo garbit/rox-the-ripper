@@ -627,6 +627,11 @@ fn choose_during_rip(
         .map_err(text)
 }
 
+#[tauri::command]
+fn doubt_match(app: State<'_, App>, job_id: String, doubted: bool) -> CommandResult<()> {
+    app.engine.doubt_match(&job_id, doubted).map_err(text)
+}
+
 /// Download MakeMKV from makemkv.com, check it against the published hash,
 /// and install it. The drive is left alone meanwhile. Returns where
 /// `makemkvcon` was installed.
@@ -1423,6 +1428,7 @@ pub fn run() {
             join_held,
             identify_again,
             choose_during_rip,
+            doubt_match,
             install_makemkv,
             register_makemkv,
             discard_job,
