@@ -143,6 +143,10 @@ pub struct RipSummary {
     pub selection_applied: bool,
     /// MKV files present in the output folder afterwards, sorted by name.
     pub files: Vec<PathBuf>,
+    /// How many times MakeMKV said, while copying, that the disc could not
+    /// be read properly (see [`codes::says_hard_to_read`]). The copy still
+    /// finished; the files may be damaged where it happened.
+    pub read_errors: u32,
 }
 
 /// How long `makemkvcon` may take to exit once it has closed its output.
@@ -504,8 +508,19 @@ impl MakeMkv {
         ];
 
         let mut log = MessageLog::default();
+        // Trouble reading only counts once the copy has begun: opening a
+        // disc sets off harmless read errors of its own.
+        let mut saving = false;
+        let mut read_errors = 0;
         self.run(args, RIP_STALL, cancel, |line, _| {
             starting.take();
+            match &line {
+                RobotLine::TotalTask { code, .. } => saving = *code == codes::SAVING_TO_MKV,
+                RobotLine::Message { code, .. } if saving && codes::says_hard_to_read(*code) => {
+                    read_errors += 1;
+                }
+                _ => {}
+            }
             log.push(&line);
             forward(line, on_event);
         })
@@ -521,6 +536,7 @@ impl MakeMkv {
             failed,
             selection_applied: track_override.is_some(),
             files: mkv_files(out_dir).await?,
+            read_errors,
         })
     }
 
@@ -1067,6 +1083,35 @@ echo 'MSG:5036,0,1,"Copy complete. 1 titles saved.","Copy complete. %1 titles sa
 
         assert_eq!(summary.saved, 1);
         assert_eq!(summary.files, [out.join("title_t00.mkv")]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_errors_count_only_once_the_copy_is_under_way() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let out = dir.path().join("out");
+        let read_error = r#"MSG:2003,0,3,"Error 'Scsi error - MEDIUM ERROR:L-EC UNCORRECTABLE ERROR' occurred while reading '/VIDEO_TS/VTS_01_1.VOB' at offset '1048576'","Error '%1' occurred while reading '%2' at offset '%3'","Scsi error","/VIDEO_TS/VTS_01_1.VOB","1048576""#;
+        // One while the disc is opened, which is normal; two while saving.
+        let body = format!(
+            "cat <<'EOF'\nPRGT:5018,0,\"Scanning CD-ROM devices\"\n{read_error}\nPRGT:5024,0,\"Saving to MKV file\"\n{read_error}\n{read_error}\nMSG:5036,0,1,\"Copy complete. 1 titles saved.\",\"Copy complete. %1 titles saved.\",\"1\"\nEOF\ntouch \"{}/title_t00.mkv\"",
+            out.display()
+        );
+        let makemkv = fake_makemkvcon(dir.path(), &body);
+
+        let summary = makemkv
+            .rip(
+                &Source::Disc(0),
+                TitleSelection::One(0),
+                &out,
+                None,
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(summary.saved, 1);
+        assert_eq!(summary.read_errors, 2);
     }
 
     #[cfg(unix)]

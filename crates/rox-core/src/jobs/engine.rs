@@ -2634,7 +2634,12 @@ impl Engine {
         });
         let staging = settings.staging_dir.join(id);
         let mut watch = Watch::new(self, id);
-        let Ripped { files, failed } = pipeline
+        let Ripped {
+            files,
+            failed,
+            read_errors,
+            hard_to_read,
+        } = pipeline
             .rip(drive, &prepared, &staging, cancel, &mut |event| {
                 watch.event(event);
             })
@@ -2689,6 +2694,33 @@ impl Engine {
                         "{missing} The rest was kept. The disc may be scratched or dirty: clean it and rip it again for the missing part. ({})",
                         failed[0].detail
                     ),
+                    job_id: Some(id.to_owned()),
+                });
+            }
+        }
+        if read_errors > 0 {
+            // MakeMKV says so for every attempt, also when the next one
+            // works, so this is a warning and not a verdict: the rip is
+            // kept and filed as usual.
+            let warning = format!(
+                "The drive had trouble reading the disc {} while copying{}. The file may skip or freeze where that happened: check that it plays through, or clean the disc and rip it again.",
+                if read_errors == 1 {
+                    "once".to_owned()
+                } else {
+                    format!("{read_errors} times")
+                },
+                if prepared.titles.len() > 1 && hard_to_read.len() == 1 {
+                    format!(" title {}", hard_to_read[0])
+                } else {
+                    String::new()
+                },
+            );
+            self.update_job(id, |job| job.hard_to_read = Some(warning.clone()));
+            if let Some(job) = self.job(id) {
+                self.notify(Notice {
+                    kind: NoticeKind::Failed,
+                    title: format!("Check {}: the disc was hard to read", job.display_name()),
+                    body: warning,
                     job_id: Some(id.to_owned()),
                 });
             }
@@ -5532,6 +5564,35 @@ fi
             );
             assert!(missing.contains("Extra 1"), "{missing}");
             assert_eq!(bench.notices(), vec![NoticeKind::Failed, NoticeKind::Done]);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn bonus_features_are_not_kept_without_the_film() {
+            // Whatever is asked for, the fake MakeMKV produces a file as
+            // long as the first bonus feature (2:16): that feature passes
+            // its check, and the film does not.
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    fs::write(tools.join("extras"), "").unwrap();
+                    fs::write(tools.join("film.mkv"), mkv_claiming(136)).unwrap();
+                },
+            );
+
+            let failed = bench.job_in(JobState::Failed).await;
+
+            let error = failed.error.unwrap();
+            assert!(
+                error.contains("The film itself could not be ripped"),
+                "{error}"
+            );
+            assert!(!bench.movies.join(FILED_AS).exists());
+            assert!(failed.titles.iter().all(|t| t.file.is_none()));
+            assert!(!failed.staging_dir.exists(), "nothing is left in staging");
             bench.engine.shutdown();
         }
 

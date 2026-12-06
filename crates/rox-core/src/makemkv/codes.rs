@@ -35,6 +35,26 @@ pub const SHAREWARE_UNAVAILABLE: u32 = 5055;
 /// as an unregistered copy.
 pub const KEY_EXPIRED: u32 = 5073;
 
+/// "Error '%1' occurred while reading '%2' at offset '%3'": the drive could
+/// not read part of the disc. MakeMKV says so for each attempt, also when a
+/// later attempt works, so it marks a disc as hard to read and no more.
+/// It is also said, harmlessly, while a disc is being opened (a drive
+/// refusing scrambled sectors before the disc is unlocked), so it only
+/// counts once the copy is under way. From MakeMKV 2.0.0's message table;
+/// the wording is well known from its logs.
+pub const READ_ERROR: u32 = 2003;
+/// "Hash check failed for file %1 at offset %2, file is corrupt." and "Too
+/// many hash check failures in file %1": a Blu-ray's own checksums say what
+/// was read is wrong. From the message table; not yet seen in a real run.
+/// (Codes 4003 and 4004, "the source file is corrupt or invalid, attempting
+/// to work around", are left out: badly authored discs set them off.)
+pub const HASH_CHECK_FAILED: [u32; 2] = [5076, 5077];
+
+/// True for a message that says the disc could not be read properly.
+pub fn says_hard_to_read(code: u32) -> bool {
+    code == READ_ERROR || HASH_CHECK_FAILED.contains(&code)
+}
+
 /// Overall-task (`PRGT`) code for the phase of a rip that writes the MKV
 /// files. The phases before it only find and open the disc.
 pub const SAVING_TO_MKV: u32 = 5024;

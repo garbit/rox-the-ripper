@@ -179,6 +179,11 @@ pub struct Job {
     /// on without them.
     #[serde(default)]
     pub missing: Option<String>,
+    /// Set when MakeMKV said, while copying, that the disc could not be
+    /// read properly: how often, and what to do, in a sentence. The files
+    /// were kept and may be damaged where it happened.
+    #[serde(default)]
+    pub hard_to_read: Option<String>,
     /// The film was chosen by a person while the disc was still ripping, so
     /// the rip is filed as soon as it is done instead of waiting in review.
     #[serde(default)]
@@ -255,6 +260,7 @@ impl Job {
             target: None,
             note: None,
             missing: None,
+            hard_to_read: None,
             chosen_during_rip: false,
             keep_for_next_disc: false,
             joined: false,

@@ -42,7 +42,8 @@ const DURATION_TOLERANCE: f64 = 0.02;
 /// When a disc's main content is unclear, rip at most this many of its longest titles.
 const MAX_UNCLEAR_TITLES: usize = 3;
 /// Every `makemkvcon mkv` run reads the disc's layout again before copying
-/// anything: about 75 seconds on the test drive.
+/// anything: about 75 seconds on the test drive, and never much less from a
+/// drive. A disc whose own scan took longer counts as that long.
 const SECS_PER_RUN: f64 = 75.0;
 /// Copying speed of a slow drive (the test drive manages about 3 MB/s). The
 /// slower the drive, the more copying unwanted titles costs, so this errs
@@ -92,6 +93,50 @@ pub trait DiscReader: Send + Sync {
     /// disc's files. `None` when the disc is not mounted.
     fn fingerprint(&self, _drive: &Drive) -> impl Future<Output = Option<String>> + Send {
         async { None }
+    }
+
+    /// What this reader's runs cost, where nothing was measured.
+    fn run_costs(&self) -> RunCosts {
+        RunCosts::SLOW_DRIVE
+    }
+}
+
+/// What a `makemkvcon mkv` run costs, for choosing between one run for
+/// every title and one run per wanted title.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RunCosts {
+    /// Seconds a run spends reading the disc's layout before it copies
+    /// anything.
+    pub secs_per_run: f64,
+    /// How fast titles are copied.
+    pub bytes_per_sec: f64,
+}
+
+impl RunCosts {
+    /// A slow drive, as measured on the first test drive. The slower the
+    /// copy, the more copying unwanted titles costs, so this errs towards
+    /// ripping one title at a time.
+    pub const SLOW_DRIVE: Self = Self {
+        secs_per_run: SECS_PER_RUN,
+        bytes_per_sec: SLOW_DRIVE_BYTES_PER_SEC,
+    };
+    /// A decrypted copy of the disc on this computer's own disk: opening it
+    /// takes seconds, and copying from it is many times faster than a drive.
+    pub const LOCAL_COPY: Self = Self {
+        secs_per_run: 5.0,
+        bytes_per_sec: 60_000_000.0,
+    };
+
+    /// These costs for a disc whose scan took `scan_secs`. Every run reads
+    /// the layout the way the scan did, so a disc that was slow to scan
+    /// (ten minutes, where MakeMKV has to work out its keys) is as slow to
+    /// open again for each run.
+    #[must_use]
+    pub fn after_scan(self, scan_secs: f64) -> Self {
+        Self {
+            secs_per_run: self.secs_per_run.max(scan_secs),
+            ..self
+        }
     }
 }
 
@@ -195,6 +240,10 @@ impl DiscReader for FromBackup<'_> {
     async fn fingerprint(&self, drive: &Drive) -> Option<String> {
         // The disc is still in the drive and mounted.
         self.makemkv.fingerprint(drive).await
+    }
+
+    fn run_costs(&self) -> RunCosts {
+        RunCosts::LOCAL_COPY
     }
 
     async fn scan(
@@ -436,6 +485,8 @@ pub struct Prepared {
     pub discdb: Option<DiscDbFinding>,
     /// TheDiscDB's fingerprint of the disc, when it was mounted.
     pub content_hash: Option<String>,
+    /// How long reading the disc's layout took, in seconds.
+    pub scan_secs: f64,
 }
 
 /// Everything that happened to one disc.
@@ -456,6 +507,9 @@ pub struct DiscReport {
     pub discdb: Option<DiscDbFinding>,
     /// Wanted titles that could not be ripped, when others could.
     pub failed_titles: Vec<FailedTitle>,
+    /// How many times MakeMKV said the disc could not be read properly
+    /// while copying the titles that were kept.
+    pub read_errors: u32,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -498,6 +552,11 @@ pub struct Ripped {
     pub files: Vec<Option<PathBuf>>,
     /// The titles that could not be ripped, and why.
     pub failed: Vec<FailedTitle>,
+    /// How many times, over the runs whose files were kept, MakeMKV said
+    /// the disc could not be read properly while it copied.
+    pub read_errors: u32,
+    /// The ripped titles from those runs: their files may be damaged.
+    pub hard_to_read: Vec<u32>,
 }
 
 type Events<'a> = &'a mut (dyn FnMut(PipelineEvent) + Send);
@@ -538,6 +597,8 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
         let Ripped {
             files,
             failed: failed_titles,
+            read_errors,
+            ..
         } = ripped?;
         let outcome = self.file(&prepared, files, on_event).await?;
 
@@ -563,6 +624,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
             eject_error,
             discdb,
             failed_titles,
+            read_errors,
         };
         match &report.outcome {
             Outcome::Filed { .. } => remove_empty_dirs(&job_dir),
@@ -586,11 +648,13 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
         on_event: Events<'_>,
     ) -> Result<Prepared, PipelineError> {
         on_event(PipelineEvent::Stage(Stage::Scanning));
+        let scan_began = std::time::Instant::now();
         let scan = self
             .reader
             .scan(drive.index, cancel, &mut forward(on_event))
             .await
             .map_err(PipelineError::Scan)?;
+        let scan_secs = scan_began.elapsed().as_secs_f64();
         let mut classification = classify(&title_facts(&scan));
         on_event(PipelineEvent::Scanned {
             disc_name: scan.name.clone(),
@@ -716,6 +780,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
             plan,
             discdb,
             content_hash,
+            scan_secs,
         })
     }
 
@@ -933,7 +998,10 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
         let all: Option<u64> = prepared.scan.titles.iter().map(|t| t.size_bytes).sum();
         // One run also copies the unwanted titles, which need room too.
         let room_for_all = !matches!((all, free), (Some(all), Some(free)) if all > free);
-        if room_for_all && rip_in_one_run(&prepared.scan, &prepared.titles) {
+        let mut read_errors = 0;
+        let mut hard_to_read: Vec<u32> = Vec::new();
+        let costs = self.reader.run_costs().after_scan(prepared.scan_secs);
+        if room_for_all && rip_in_one_run(&prepared.scan, &prepared.titles, costs) {
             on_event(PipelineEvent::RipPlan { runs: vec![all] });
             on_event(PipelineEvent::Stage(Stage::RippingAll {
                 wanted: titles.len(),
@@ -950,8 +1018,9 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                     &mut forward(on_event),
                 )
                 .await;
+            let mut troubled = 0;
             match ripped {
-                Ok(_) => {}
+                Ok(summary) => troubled = summary.read_errors,
                 // Some titles failed, or the drive stuck on one: whatever
                 // was saved is still sorted below, and the rest are tried
                 // one by one.
@@ -973,6 +1042,14 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
             for (slot, title) in done.iter_mut().zip(&titles) {
                 *slot = take_from_all(&out_dir, job_dir, title.id, title.output_file.as_deref())
                     .filter(|file| self.verify(title, file).is_ok());
+                // One run copied them all, so which title the trouble was
+                // in is not known: it may be any of them.
+                if slot.is_some() && troubled > 0 {
+                    hard_to_read.push(title.id);
+                }
+            }
+            if !hard_to_read.is_empty() {
+                read_errors += troubled;
             }
             // The unwanted titles, and anything short.
             let _ = std::fs::remove_dir_all(&out_dir);
@@ -1030,6 +1107,10 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                     match checked {
                         Ok(file) => {
                             done[index] = Some(file);
+                            if summary.read_errors > 0 {
+                                read_errors += summary.read_errors;
+                                hard_to_read.push(title.id);
+                            }
                             continue;
                         }
                         Err(error) => error,
@@ -1072,6 +1153,8 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
         Ok(Ripped {
             files: done,
             failed,
+            read_errors,
+            hard_to_read,
         })
     }
 
@@ -1318,7 +1401,7 @@ fn ends_the_disc(error: &makemkv::Error) -> bool {
 /// the price is copying the titles nobody wants, which is only worth it when
 /// they are small (trailers, short extras) and not, say, a TV disc's "play
 /// all" title, which is as big as all its episodes.
-pub fn rip_in_one_run(scan: &DiscScan, wanted: &[u32]) -> bool {
+pub fn rip_in_one_run(scan: &DiscScan, wanted: &[u32], costs: RunCosts) -> bool {
     if wanted.len() < 2 || wanted.iter().any(|id| find_title(scan, *id).is_none()) {
         return false;
     }
@@ -1332,7 +1415,7 @@ pub fn rip_in_one_run(scan: &DiscScan, wanted: &[u32]) -> bool {
         return false;
     };
     let runs_saved = (wanted.len() - 1) as f64;
-    unwanted as f64 / SLOW_DRIVE_BYTES_PER_SEC <= runs_saved * SECS_PER_RUN
+    unwanted as f64 / costs.bytes_per_sec <= runs_saved * costs.secs_per_run
 }
 
 /// Move title `id`'s file out of a one-run rip's folder into the title's own
@@ -1454,6 +1537,8 @@ mod tests {
         all_misses: Option<u32>,
         /// TheDiscDB fingerprint of the disc, if it is mounted.
         fingerprint: Option<String>,
+        /// How many read errors every rip reports while copying.
+        read_errors: u32,
     }
 
     impl FakeReader {
@@ -1465,6 +1550,7 @@ mod tests {
                 ripped_all: Mutex::new(Vec::new()),
                 all_misses: None,
                 fingerprint: None,
+                read_errors: 0,
             }
         }
 
@@ -1538,6 +1624,7 @@ mod tests {
                 failed: 0,
                 selection_applied: true,
                 files: vec![file],
+                read_errors: self.read_errors,
             })
         }
 
@@ -1581,6 +1668,7 @@ mod tests {
                 failed: 0,
                 selection_applied: true,
                 files,
+                read_errors: self.read_errors,
             })
         }
     }
@@ -2100,23 +2188,36 @@ mod tests {
 
     #[test]
     fn one_run_only_when_the_unwanted_titles_are_cheap_to_copy() {
+        let slow = RunCosts::SLOW_DRIVE;
         // Sizes from `disc`: 50 MB a minute, plus 90 MB per position.
         let extra = disc("D", "D", &[22.0, 21.5, 22.4, 3.0]);
         assert!(
-            rip_in_one_run(&extra, &[0, 1, 2]),
+            rip_in_one_run(&extra, &[0, 1, 2], slow),
             "a small extra rides along"
         );
-        assert!(!rip_in_one_run(&extra, &[0]), "one title is one run anyway");
+        assert!(
+            !rip_in_one_run(&extra, &[0], slow),
+            "one title is one run anyway"
+        );
 
         let play_all = disc("D", "D", &[22.0, 21.5, 22.4, 65.9]);
         assert!(
-            !rip_in_one_run(&play_all, &[0, 1, 2]),
+            !rip_in_one_run(&play_all, &[0, 1, 2], slow),
             "copying a play-all title costs more than three scans"
         );
+        // A disc that took ten minutes to open costs that again for every
+        // run, which is more than copying even the play-all title.
+        assert!(
+            rip_in_one_run(&play_all, &[0, 1, 2], slow.after_scan(641.0)),
+            "unless each scan takes ten minutes"
+        );
+        assert_eq!(slow.after_scan(20.0), slow, "a drive is never quicker");
+        // From a copy on this computer a run costs next to nothing.
+        assert!(!rip_in_one_run(&play_all, &[0, 1, 2], RunCosts::LOCAL_COPY));
 
         let mut no_size = extra.clone();
         no_size.titles[3].size_bytes = None;
-        assert!(!rip_in_one_run(&no_size, &[0, 1, 2]), "unknown cost");
+        assert!(!rip_in_one_run(&no_size, &[0, 1, 2], slow), "unknown cost");
     }
 
     #[tokio::test]
@@ -2376,6 +2477,19 @@ mod tests {
         assert_eq!(report.outcome, Outcome::Filed { paths: expected });
         assert_eq!(report.failed_titles.len(), 1);
         assert_eq!(report.failed_titles[0].title, 1);
+    }
+
+    #[tokio::test]
+    async fn a_disc_that_was_hard_to_read_is_filed_and_says_so() {
+        let w = world();
+        let run = run_with(&w, bridget(), &meta(), |reader, _, _| {
+            reader.read_errors = 7;
+        })
+        .await;
+        let report = run.result.unwrap();
+
+        assert!(matches!(report.outcome, Outcome::Filed { .. }));
+        assert_eq!(report.read_errors, 7);
     }
 
     #[tokio::test]

@@ -116,6 +116,8 @@ export interface Job {
   note: string | null;
   /** Some wanted titles could not be ripped while others could: which, in a sentence. */
   missing?: string | null;
+  /** The disc could not be read properly while copying: how often and what to do, in a sentence. */
+  hard_to_read?: string | null;
   /** Someone named the film while the disc was ripping; it files itself when done. */
   chosen_during_rip?: boolean;
   /** With a film chosen during the rip: another disc follows, so it waits in staging for it. */

@@ -843,6 +843,12 @@ fn print_report(report: &DiscReport) {
             failed.title, failed.detail
         );
     }
+    if report.read_errors > 0 {
+        println!(
+            "The drive had trouble reading the disc {} time(s) while copying. Check that the result plays through.",
+            report.read_errors
+        );
+    }
     if let Some(error) = &report.eject_error {
         println!("The tray did not open: {error}");
     }
