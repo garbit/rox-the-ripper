@@ -5,4 +5,4 @@ pub mod disc;
 pub mod folder;
 
 pub use disc::title_facts;
-pub use folder::{FolderItem, FolderScan, MediaFile, scan_folder};
+pub use folder::{FolderItem, FolderScan, MediaFile, scan_folder, scan_folder_with};

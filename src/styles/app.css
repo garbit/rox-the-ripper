@@ -1201,6 +1201,82 @@
   font-size: 12px;
 }
 
+/* The bar that moves files, and what the last answer did, stay in view while
+   the list scrolls. The page's own top padding is covered so rows do not
+   show through above it. */
+.plan__top {
+  position: sticky;
+  top: -6px;
+  z-index: 2;
+  display: grid;
+  gap: 8px;
+  margin: -6px 0 -4px;
+  padding: 6px 0 4px;
+  background: var(--bg);
+}
+
+.plan__apply--idle {
+  border-color: var(--line);
+  background: var(--panel);
+}
+
+.plan__apply--offer {
+  border-color: var(--line-strong);
+  background: var(--panel);
+}
+
+.plan__filed {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.plan__filed h2 .icon {
+  color: var(--ok);
+  vertical-align: -2px;
+}
+
+/* A row that has just been answered, so the eye can find where it went. */
+@keyframes planrow-flash {
+  from {
+    background: var(--accent-soft);
+  }
+  to {
+    background: transparent;
+  }
+}
+
+.planrow--flash {
+  animation: planrow-flash 2.4s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .planrow--flash {
+    animation: none;
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+}
+
+.reading .bar {
+  width: 100%;
+  margin: 6px 0 2px;
+}
+
+.reading__step {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.reading__name {
+  min-height: 1.5em;
+  margin-top: -6px;
+}
+
+.reading .btn {
+  margin-top: 6px;
+}
+
 .outcome {
   display: grid;
   gap: 12px;

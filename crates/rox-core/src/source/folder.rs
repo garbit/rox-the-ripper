@@ -62,6 +62,16 @@ pub struct FolderScan {
 }
 
 pub fn scan_folder(root: &Path) -> io::Result<FolderScan> {
+    scan_folder_with(root, &mut |_, _, _| true).map(|scan| scan.expect("never asked to stop"))
+}
+
+/// [`scan_folder`], saying before each video file is opened how many have
+/// been read, of how many, and which is next. `each` returns whether to
+/// carry on: `Ok(None)` when it said to stop.
+pub fn scan_folder_with(
+    root: &Path,
+    each: &mut dyn FnMut(usize, usize, &Path) -> bool,
+) -> io::Result<Option<FolderScan>> {
     if !root.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -90,10 +100,16 @@ pub fn scan_folder(root: &Path) -> io::Result<FolderScan> {
         }
     }
 
+    let total = by_folder.values().map(Vec::len).sum();
+    let mut done = 0;
     let mut items = Vec::new();
     for (folder, files) in by_folder {
         let mut disc_files = Vec::new();
         for path in files {
+            if !each(done, total, &path) {
+                return Ok(None);
+            }
+            done += 1;
             if is_organised(&path) {
                 items.push(FolderItem::Organised { path });
                 continue;
@@ -112,10 +128,10 @@ pub fn scan_folder(root: &Path) -> io::Result<FolderScan> {
             });
         }
     }
-    Ok(FolderScan {
+    Ok(Some(FolderScan {
         root: root.to_owned(),
         items,
-    })
+    }))
 }
 
 fn read_file(path: &Path) -> Result<MediaFile, String> {
@@ -257,6 +273,40 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::copy(fixture(fixture_name), &path).unwrap();
         path
+    }
+
+    #[test]
+    fn a_scan_says_how_far_it_has_got_and_stops_when_told() {
+        let dir = TempDir::new().unwrap();
+        place(dir.path(), "a.mkv", "garbage.mkv");
+        place(dir.path(), "DISC/title_t00.mkv", "garbage.mkv");
+        place(dir.path(), "z.mkv", "garbage.mkv");
+
+        let mut seen = Vec::new();
+        let scan = scan_folder_with(dir.path(), &mut |done, total, path| {
+            seen.push((done, total, path.to_owned()));
+            true
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(scan, scan_folder(dir.path()).unwrap());
+        assert_eq!(
+            seen.iter()
+                .map(|(done, total, _)| (*done, *total))
+                .collect::<Vec<_>>(),
+            [(0, 3), (1, 3), (2, 3)]
+        );
+        assert!(seen.iter().all(|(_, _, path)| path.is_file()));
+
+        // Told to stop before the second file: nothing comes back.
+        let mut asked = 0;
+        let stopped = scan_folder_with(dir.path(), &mut |done, _, _| {
+            asked += 1;
+            done < 1
+        })
+        .unwrap();
+        assert_eq!(stopped, None);
+        assert_eq!(asked, 2);
     }
 
     #[test]

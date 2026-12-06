@@ -119,6 +119,19 @@ pub async fn plan_folder(
     meta: &(impl Metadata + TvMetadata),
     libraries: Libraries<'_>,
 ) -> Result<OrganisePlan, MetadataError> {
+    let plan = plan_folder_with(scan, meta, libraries, &|_, _, _| true).await?;
+    Ok(plan.expect("never asked to stop"))
+}
+
+/// [`plan_folder`], saying before each file or disc folder is looked up how
+/// many are done, of how many, and which is next. `each` returns whether to
+/// carry on: `Ok(None)` when it said to stop.
+pub async fn plan_folder_with(
+    scan: &FolderScan,
+    meta: &(impl Metadata + TvMetadata),
+    libraries: Libraries<'_>,
+    each: &(dyn Fn(usize, usize, &Path) -> bool + Sync),
+) -> Result<Option<OrganisePlan>, MetadataError> {
     let planner = Planner {
         meta,
         libraries,
@@ -126,7 +139,16 @@ pub async fn plan_folder(
     };
     let mut proposals = Vec::new();
     // Folders arrive in name order, so disc 1 of a season is planned before disc 2.
-    for item in &scan.items {
+    for (done, item) in scan.items.iter().enumerate() {
+        let next = match item {
+            FolderItem::Organised { path }
+            | FolderItem::Unreadable { path, .. }
+            | FolderItem::Disc { path, .. } => path,
+            FolderItem::Loose { file } => &file.path,
+        };
+        if !each(done, scan.items.len(), next) {
+            return Ok(None);
+        }
         match item {
             FolderItem::Organised { path } => proposals.push(Proposal {
                 source: path.clone(),
@@ -146,10 +168,10 @@ pub async fn plan_folder(
         }
     }
     proposals.sort_by(|a, b| a.source.cmp(&b.source));
-    Ok(OrganisePlan {
+    Ok(Some(OrganisePlan {
         root: scan.root.clone(),
         proposals,
-    })
+    }))
 }
 
 impl<M: Metadata + TvMetadata> Planner<'_, M> {
@@ -236,14 +258,14 @@ impl<M: Metadata + TvMetadata> Planner<'_, M> {
                         proposal.status = ProposalStatus::NeedsChoice;
                     }
                     proposal.note = Some(format!(
-                        "this folder holds {} feature-length titles; choose which to keep",
+                        "this folder holds {} feature-length titles, usually two cuts of the film: say yes to the one to file; the others stay where they are",
                         alternates.len() + 1
                     ));
                     for id in alternates {
                         proposals.push(Proposal::plain(
                             &file(*id).path,
                             ProposalStatus::NeedsChoice,
-                            "another feature-length title from the same disc",
+                            "another feature-length title from the same disc; it stays where it is unless you say what it is",
                         ));
                     }
                 }

@@ -15,7 +15,9 @@ import type {
   InstallStep,
   MovieChoice,
   MovieSummary,
+  LastOrganise,
   OrganisePlan,
+  OrganiseStep,
   PlexChoice,
   Proposal,
   PlexSignIn,
@@ -123,10 +125,20 @@ export interface Backend {
   /** Where a film would be filed, as a full path. */
   movieTarget(choice: MovieChoice): Promise<string>;
 
-  /** Read-only look at how a folder of earlier rips would be filed. */
-  organisePreview(dir: string): Promise<OrganisePlan>;
-  /** Move every ready file of the preview last shown into the library. */
-  organiseApply(): Promise<ApplyReport>;
+  /**
+   * Read-only look at how a folder of earlier rips would be filed. Resolves
+   * to `null` when `organiseCancel` stopped it.
+   */
+  organisePreview(dir: string, onStep: (step: OrganiseStep) => void): Promise<OrganisePlan | null>;
+  /** Stop the folder being read for a preview. */
+  organiseCancel(): Promise<void>;
+  /**
+   * Move every ready file of the preview last shown into the library. The
+   * rows not moved stay as the preview.
+   */
+  organiseApply(onStep: (step: OrganiseStep) => void): Promise<ApplyReport>;
+  /** What `organiseUndo` would undo; `null` when there is nothing. */
+  organiseLast(): Promise<LastOrganise | null>;
   /** Give one file of the preview a person's own answer; resolves to its row as it now stands. */
   organiseCorrect(source: string, correction: Correction): Promise<Proposal>;
   /** Put the last organise's files back. `null` when there is nothing to undo. */
@@ -225,8 +237,18 @@ async function tauriBackend(): Promise<Backend> {
     refileFilm: (folder, choice) => invoke("refile_film", { folder, choice }),
     refileShow: (folders, seriesId) => invoke("refile_show", { folders, seriesId }),
     movieTarget: (choice) => invoke("movie_target", { choice }),
-    organisePreview: (dir) => invoke("organise_preview", { dir }),
-    organiseApply: () => invoke("organise_apply"),
+    organisePreview(dir, onStep) {
+      const channel = new Channel<OrganiseStep>();
+      channel.onmessage = onStep;
+      return invoke<OrganisePlan | null>("organise_preview", { dir, channel });
+    },
+    organiseCancel: () => invoke("organise_cancel"),
+    organiseApply(onStep) {
+      const channel = new Channel<OrganiseStep>();
+      channel.onmessage = onStep;
+      return invoke<ApplyReport>("organise_apply", { channel });
+    },
+    organiseLast: () => invoke("organise_last"),
     organiseCorrect: (source, correction) => invoke("organise_correct", { source, correction }),
     organiseUndo: () => invoke("organise_undo"),
     libraryCatalogue: () => invoke("library_catalogue"),

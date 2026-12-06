@@ -5,9 +5,9 @@
 //! call on the engine.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rox_core::identify::forgiving::forgiving_search;
 use rox_core::identify::{Metadata, MetadataError, MovieSummary, SeriesSummary, TvMetadata};
@@ -20,17 +20,17 @@ use rox_core::library::catalogue::{
     self, Catalogue, DetailsCache, fetch_details, missing_details, scan_catalogue,
 };
 use rox_core::library::refile::{self, RefileReport};
-use rox_core::library::{MovieName, SeriesName};
+use rox_core::library::{Journal, MovieName, SeriesName};
 use rox_core::makemkv::install::{self, InstallStep};
 use rox_core::media::probe;
 use rox_core::organise::{
-    ApplyReport, Correction, Libraries, OrganisePlan, Proposal, apply_plan, correct, plan_folder,
-    undo_last,
+    Applied, ApplyReport, Correction, Libraries, OrganisePlan, Proposal, ProposalStatus,
+    apply_plan, correct, plan_folder_with, undo_last,
 };
 use rox_core::outbound::{self, Jellyfin, Plex, PlexAccount, send_webhook};
 use rox_core::platform::EjectError;
 use rox_core::settings::Settings;
-use rox_core::source::scan_folder;
+use rox_core::source::scan_folder_with;
 use serde::Serialize;
 use tauri::async_runtime::JoinHandle;
 use tauri::ipc::Channel;
@@ -87,6 +87,8 @@ struct App {
     /// The folder preview last shown, kept so "file these" acts on exactly
     /// what was on screen.
     plan: Mutex<Option<OrganisePlan>>,
+    /// Set to stop a folder being read for a preview.
+    organise_stop: Arc<AtomicBool>,
     /// The engine's loops, joined at exit.
     running: Mutex<Option<JoinHandle<()>>>,
     /// The "a disc is being ripped" question is on screen.
@@ -876,15 +878,65 @@ fn with_facts(proposals: &[Proposal]) -> Vec<ProposalView> {
         .collect()
 }
 
+/// How far reading a folder, or filing from it, has got.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "snake_case", tag = "stage")]
+enum OrganiseStep {
+    /// Opening each video file to see what it is.
+    Reading {
+        done: usize,
+        total: usize,
+        name: PathBuf,
+    },
+    /// Asking TMDB about each file or disc folder.
+    LookingUp {
+        done: usize,
+        total: usize,
+        name: PathBuf,
+    },
+    /// Moving file `done + 1` of `total` into the library.
+    Moving {
+        done: usize,
+        total: usize,
+        name: PathBuf,
+        bytes_done: u64,
+        bytes_total: u64,
+    },
+}
+
+/// Read a folder of earlier rips and work out where each file would go.
+/// `None` when it was stopped with `organise_cancel` before it finished.
 #[tauri::command]
-async fn organise_preview(app: State<'_, App>, dir: PathBuf) -> CommandResult<PlanView> {
+async fn organise_preview(
+    app: State<'_, App>,
+    dir: PathBuf,
+    channel: Channel<OrganiseStep>,
+) -> CommandResult<Option<PlanView>> {
     let settings = app.engine.settings();
     let tmdb = SystemHost.metadata(&settings).map_err(text)?;
-    let scan = tauri::async_runtime::spawn_blocking(move || scan_folder(&dir))
+    let stop = app.organise_stop.clone();
+    stop.store(false, Ordering::SeqCst);
+
+    let scan = {
+        let (stop, channel) = (stop.clone(), channel.clone());
+        tauri::async_runtime::spawn_blocking(move || {
+            scan_folder_with(&dir, &mut |done, total, path| {
+                let _ = channel.send(OrganiseStep::Reading {
+                    done,
+                    total,
+                    name: path.to_owned(),
+                });
+                !stop.load(Ordering::SeqCst)
+            })
+        })
         .await
         .map_err(text)?
-        .map_err(text)?;
-    let plan = plan_folder(
+        .map_err(text)?
+    };
+    let Some(scan) = scan else {
+        return Ok(None);
+    };
+    let plan = plan_folder_with(
         &scan,
         &tmdb,
         Libraries {
@@ -892,9 +944,20 @@ async fn organise_preview(app: State<'_, App>, dir: PathBuf) -> CommandResult<Pl
             shows: &settings.shows_dir,
             server: settings.media_server,
         },
+        &|done, total, path| {
+            let _ = channel.send(OrganiseStep::LookingUp {
+                done,
+                total,
+                name: path.to_owned(),
+            });
+            !stop.load(Ordering::SeqCst)
+        },
     )
     .await
     .map_err(text)?;
+    let Some(plan) = plan else {
+        return Ok(None);
+    };
 
     let proposals = plan.proposals.clone();
     let proposals = tauri::async_runtime::spawn_blocking(move || with_facts(&proposals))
@@ -907,7 +970,13 @@ async fn organise_preview(app: State<'_, App>, dir: PathBuf) -> CommandResult<Pl
         proposals,
     };
     *app.plan.lock().map_err(text)? = Some(plan);
-    Ok(view)
+    Ok(Some(view))
+}
+
+/// Stop the folder being read for a preview. Nothing has been changed by it.
+#[tauri::command]
+fn organise_cancel(app: State<'_, App>) {
+    app.organise_stop.store(true, Ordering::SeqCst);
 }
 
 /// Give one file of the preview a person's own answer: a film or episode
@@ -1050,10 +1119,25 @@ fn journal_dir(paths: &AppPaths) -> PathBuf {
         .join("journals")
 }
 
-/// Move every ready file of the preview last shown into the library.
+/// What filing a preview's ready files did, and the files still to deal with.
+#[derive(Serialize)]
+struct ApplyView {
+    #[serde(flatten)]
+    report: ApplyReport,
+    /// The preview's other rows, as they now stand: nothing in the folder
+    /// needs reading again to carry on with them.
+    remaining: Vec<ProposalView>,
+}
+
+/// Move every ready file of the preview last shown into the library. The
+/// rows that were not moved stay as the preview, so they can be answered
+/// and filed in their turn.
 #[tauri::command]
-async fn organise_apply(app: State<'_, App>) -> CommandResult<ApplyReport> {
-    // Taken, not copied: a plan is applied once, then the folder must be read again.
+async fn organise_apply(
+    app: State<'_, App>,
+    channel: Channel<OrganiseStep>,
+) -> CommandResult<ApplyView> {
+    // Taken while it is carried out, so it cannot be applied twice at once.
     let plan = app
         .plan
         .lock()
@@ -1062,8 +1146,16 @@ async fn organise_apply(app: State<'_, App>) -> CommandResult<ApplyReport> {
         .ok_or("Read the folder again first: the preview is out of date.")?;
     let settings = app.engine.settings();
     let journals = journal_dir(app.engine.paths());
-    let report = tauri::async_runtime::spawn_blocking(move || {
-        apply_plan(
+    let (plan, report) = tauri::async_runtime::spawn_blocking(move || {
+        let total = plan
+            .proposals
+            .iter()
+            .filter(|p| p.status == ProposalStatus::Ready && p.target.is_some())
+            .count();
+        let mut current: Option<PathBuf> = None;
+        let mut done = 0;
+        let mut told = Instant::now();
+        let report = apply_plan(
             &plan,
             Libraries {
                 movies: &settings.movies_dir,
@@ -1071,12 +1163,62 @@ async fn organise_apply(app: State<'_, App>) -> CommandResult<ApplyReport> {
                 server: settings.media_server,
             },
             &journals,
-            &mut |_, _, _| {},
-        )
+            &mut |source, bytes_done, bytes_total| {
+                let next_file = current.as_deref() != Some(source);
+                if next_file {
+                    if current.is_some() {
+                        done += 1;
+                    }
+                    current = Some(source.to_owned());
+                } else if told.elapsed() < Duration::from_millis(200) {
+                    return;
+                }
+                told = Instant::now();
+                let _ = channel.send(OrganiseStep::Moving {
+                    done,
+                    total,
+                    name: source.to_owned(),
+                    bytes_done,
+                    bytes_total,
+                });
+            },
+        );
+        (plan, report)
     })
     .await
-    .map_err(text)?
     .map_err(text)?;
+    let report = report.map_err(text)?;
+
+    // What was not moved is still the preview. A file that could not be
+    // moved says why; one with an identical copy already filed is no longer
+    // waiting to go.
+    let mut left = plan;
+    left.proposals.retain_mut(|proposal| {
+        let Some(file) = report.files.iter().find(|f| f.source == proposal.source) else {
+            return true;
+        };
+        match &file.result {
+            Applied::Moved => false,
+            Applied::AlreadyInLibrary => {
+                proposal.status = ProposalStatus::Conflict;
+                proposal.note = Some(
+                    "an identical copy is already in the library, so this one was left here"
+                        .to_owned(),
+                );
+                true
+            }
+            Applied::Failed { reason } => {
+                proposal.note = Some(format!("could not be moved: {reason}"));
+                true
+            }
+        }
+    });
+    let proposals = left.proposals.clone();
+    let remaining = tauri::async_runtime::spawn_blocking(move || with_facts(&proposals))
+        .await
+        .map_err(text)?;
+    *app.plan.lock().map_err(text)? = Some(left);
+
     // A journal is only written when something moved.
     if report.journal.is_some() {
         let settings = app.engine.settings();
@@ -1090,7 +1232,32 @@ async fn organise_apply(app: State<'_, App>) -> CommandResult<ApplyReport> {
             });
         }
     }
-    Ok(report)
+    Ok(ApplyView { report, remaining })
+}
+
+/// The most recent organise that can still be undone.
+#[derive(Serialize)]
+struct LastOrganise {
+    /// How many files it moved.
+    files: usize,
+    created_unix: u64,
+    /// The folder they came from.
+    root: PathBuf,
+}
+
+/// What "undo" would undo, if anything.
+#[tauri::command]
+async fn organise_last(app: State<'_, App>) -> CommandResult<Option<LastOrganise>> {
+    let journals = journal_dir(app.engine.paths());
+    let latest = tauri::async_runtime::spawn_blocking(move || Journal::latest(&journals))
+        .await
+        .map_err(text)?
+        .map_err(text)?;
+    Ok(latest.map(|journal| LastOrganise {
+        files: journal.entries.len(),
+        created_unix: journal.created_unix,
+        root: journal.scanned_root,
+    }))
 }
 
 /// What undoing the last organise did.
@@ -1193,6 +1360,7 @@ pub fn run() {
             engine: engine.clone(),
             host,
             plan: Mutex::new(None),
+            organise_stop: Arc::default(),
             running: Mutex::new(None),
             asking_to_quit: AtomicBool::new(false),
             legal_path,
@@ -1268,6 +1436,8 @@ pub fn run() {
             movie_target,
             organise_preview,
             organise_apply,
+            organise_cancel,
+            organise_last,
             organise_correct,
             organise_undo,
             library_catalogue,

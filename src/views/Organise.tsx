@@ -1,15 +1,28 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { FilmPicker } from "../components/FilmPicker";
 import { Icon } from "../components/Icon";
-import { Banner, Chip, ConfirmButton, Page, PathText, Poster, useAction, type Tone } from "../components/ui";
-import { baseName, plural, relativeTo, runtime, size } from "../lib/format";
+import {
+  Banner,
+  Chip,
+  ConfirmButton,
+  Page,
+  PathText,
+  Poster,
+  ProgressBar,
+  RevealButton,
+  useAction,
+  type Tone,
+} from "../components/ui";
+import { baseName, dayLabel, plural, relativeTo, runtime, size, timeOfDay } from "../lib/format";
 import { libraryMoved } from "../lib/libraryVersion";
 import { useApp } from "../lib/store";
 import type {
   ApplyReport,
   Correction,
+  LastOrganise,
   MovieChoice,
   OrganisePlan,
+  OrganiseStep,
   Proposal,
   ProposalStatus,
   SeriesSummary,
@@ -26,7 +39,12 @@ interface Group {
 }
 
 const GROUPS: Group[] = [
-  { status: "ready", title: "Ready to file", about: "Matched on name and running time.", tone: "ok" },
+  {
+    status: "ready",
+    title: "Ready to file",
+    about: "Matched on name and running time, or approved by you.",
+    tone: "ok",
+  },
   {
     status: "needs_choice",
     title: "Needs a choice",
@@ -36,10 +54,15 @@ const GROUPS: Group[] = [
   {
     status: "conflict",
     title: "Already in the library",
-    about: "A file is already where this one would go. Nothing is ever replaced.",
+    about: "A file is already where this one would go. Nothing is ever replaced, so these stay here.",
     tone: "warn",
   },
-  { status: "unmatched", title: "Not identified", about: "Nothing usable to go on.", tone: "muted" },
+  {
+    status: "unmatched",
+    title: "Not identified",
+    about: "Nothing usable to go on. Look at the file, then say what it is.",
+    tone: "muted",
+  },
   {
     status: "unreadable",
     title: "Unreadable",
@@ -65,60 +88,92 @@ const GROUPS: Group[] = [
 type Stage =
   | { at: "start" }
   | { at: "reading"; dir: string }
-  | { at: "preview"; plan: OrganisePlan }
+  /** `filed` is what the last move from this folder did; `answered` counts rows given an answer by hand. */
+  | { at: "preview"; plan: OrganisePlan; filed: ApplyReport | null; answered: number }
   | { at: "moving"; count: number }
-  | { at: "moved"; report: ApplyReport; root: string }
   | { at: "undone"; report: UndoReport | null };
 
 // Kept between visits to this screen: a big folder takes a while to read.
 let remembered: Stage = { at: "start" };
 
 export function Organise() {
-  const { backend, state } = useApp();
+  const { backend, state, go } = useApp();
   const action = useAction();
-  const [stage, setStageState] = useState<Stage>(remembered);
-  const setStage = (next: Stage) => {
-    // Only a finished stage is worth coming back to.
-    remembered = next.at === "reading" || next.at === "moving" ? { at: "start" } : next;
-    setStageState(next);
+  const [stage, setStage] = useState<Stage>(remembered);
+  // Only a finished stage is worth coming back to.
+  useEffect(() => {
+    remembered = stage.at === "reading" || stage.at === "moving" ? { at: "start" } : stage;
+  }, [stage]);
+  const [step, setStep] = useState<OrganiseStep | null>(null);
+  const [stopping, setStopping] = useState(false);
+
+  // What "undo" would undo, so the button can say so, and hide when there is nothing.
+  const [last, setLast] = useState<LastOrganise | null>(null);
+  const refreshLast = useCallback(() => {
+    backend.organiseLast().then(setLast, () => undefined);
+  }, [backend]);
+  useEffect(refreshLast, [refreshLast]);
+
+  const read = async (dir: string) => {
+    const before = stage;
+    setStep(null);
+    setStopping(false);
+    setStage({ at: "reading", dir });
+    let plan: OrganisePlan | null = null;
+    const ok = await action.run(async () => {
+      plan = await backend.organisePreview(dir, setStep);
+    });
+    // Stopped, or failed: back to whatever was on screen before.
+    setStage(ok && plan ? { at: "preview", plan, filed: null, answered: 0 } : before);
   };
 
   const choose = async () => {
     const dir = await backend.pickFolder("Choose a folder of earlier rips");
-    if (!dir) return;
-    const before = stage;
-    setStage({ at: "reading", dir });
-    const ok = await action.run(async () => {
-      setStage({ at: "preview", plan: await backend.organisePreview(dir) });
-    });
-    if (!ok) setStage(before);
+    if (dir) await read(dir);
+  };
+
+  const stop = () => {
+    setStopping(true);
+    void backend.organiseCancel();
   };
 
   const apply = async (plan: OrganisePlan, count: number) => {
+    setStep(null);
     setStage({ at: "moving", count });
     const ok = await action.run(async () => {
-      setStage({ at: "moved", report: await backend.organiseApply(), root: plan.root });
+      const report = await backend.organiseApply(setStep);
+      setStage({ at: "preview", plan: { ...plan, proposals: report.remaining }, filed: report, answered: 0 });
     });
     libraryMoved();
-    // The preview is spent either way: some files may have moved before the failure.
+    refreshLast();
+    // The preview is spent if it failed: some files may have moved first.
     if (!ok) setStage({ at: "start" });
   };
 
   // One file given a person's own answer: its row is swapped in, and may move
-  // to another group.
-  const changed = (row: Proposal) => {
-    if (stage.at !== "preview") return;
-    const proposals = stage.plan.proposals.map((p) => (p.source === row.source ? row : p));
-    setStage({ at: "preview", plan: { ...stage.plan, proposals } });
-  };
+  // to another group. Several can arrive in a row, so each builds on the last.
+  const changed = (row: Proposal) =>
+    setStage((now) =>
+      now.at !== "preview"
+        ? now
+        : {
+            ...now,
+            answered: now.answered + 1,
+            plan: { ...now.plan, proposals: now.plan.proposals.map((p) => (p.source === row.source ? row : p)) },
+          },
+    );
 
   const undo = () =>
     void action
       .run(async () => setStage({ at: "undone", report: await backend.organiseUndo() }))
-      .finally(libraryMoved);
+      .finally(() => {
+        libraryMoved();
+        refreshLast();
+      });
 
   const hasKey = Boolean(state.settings.tmdb_credential);
   const busy = stage.at === "reading" || stage.at === "moving" || action.busy;
+  const unsaved = stage.at === "preview" ? stage.answered : 0;
 
   return (
     <Page
@@ -126,20 +181,30 @@ export function Organise() {
       actions={
         !busy && (
           <>
-            {stage.at !== "moved" && (
+            {last && (
               <ConfirmButton
-                label="Undo last organise"
-                confirmLabel="Put its files back"
+                label={`Undo: ${plural(last.files, "file")}, ${dayLabel(last.created_unix).toLowerCase()} ${timeOfDay(last.created_unix)}`}
+                confirmLabel={`Put ${last.files === 1 ? "it" : `all ${last.files}`} back`}
                 cancelLabel="Leave them"
                 danger={false}
                 onConfirm={undo}
               />
             )}
-            {stage.at !== "start" && (
-              <button type="button" className="btn" onClick={() => void choose()}>
-                Choose another folder…
-              </button>
-            )}
+            {stage.at !== "start" &&
+              (unsaved > 0 ? (
+                <ConfirmButton
+                  label="Choose another folder…"
+                  confirmLabel={`Drop my ${plural(unsaved, "answer")}`}
+                  cancelLabel="Stay"
+                  outlined
+                  danger={false}
+                  onConfirm={() => void choose()}
+                />
+              ) : (
+                <button type="button" className="btn" onClick={() => void choose()}>
+                  Choose another folder…
+                </button>
+              ))}
           </>
         )
       }
@@ -157,7 +222,18 @@ export function Organise() {
             episodes they are, and shows where each would go in your library.
           </p>
           <p className="muted">You see the whole plan first. Nothing moves until you say so, and it can be undone.</p>
-          {!hasKey && <Banner tone="warn">A TMDB key is needed to look things up. Add one in Setup first.</Banner>}
+          {!hasKey && (
+            <Banner
+              tone="warn"
+              action={
+                <button type="button" className="btn btn--sm" onClick={() => go("setup")}>
+                  Open Setup
+                </button>
+              }
+            >
+              A TMDB key is needed to look things up.
+            </Banner>
+          )}
           <button type="button" className="btn btn--primary" disabled={!hasKey} onClick={() => void choose()}>
             Choose a folder…
           </button>
@@ -166,31 +242,65 @@ export function Organise() {
 
       {stage.at === "reading" && (
         <div className="reading">
-          <div className="spinner" aria-hidden="true" />
           <h2>Reading the folder</h2>
           <p className="muted">
             <PathText path={stage.dir} />
           </p>
-          <p className="muted">
-            Everything is looked up on TMDB, so a big folder can take a few minutes. Nothing is being changed.
+          <ProgressBar fraction={step && step.total > 0 ? stepFraction(step) : null} />
+          <p className="reading__step">
+            {step == null || step.total === 0
+              ? "Finding the video files…"
+              : step.stage === "reading"
+                ? `Opening file ${step.done + 1} of ${step.total}`
+                : `Looking up ${step.done + 1} of ${step.total} on TMDB`}
           </p>
+          {step && (
+            <p className="muted reading__name">
+              <PathText path={relativeTo(step.name, stage.dir)} />
+            </p>
+          )}
+          <p className="muted">
+            Each file is opened, then looked up on TMDB, so a big folder can take a few minutes. Nothing is
+            being changed.
+          </p>
+          <button type="button" className="btn" disabled={stopping} onClick={stop}>
+            {stopping ? "Stopping…" : "Stop"}
+          </button>
         </div>
       )}
 
-      {stage.at === "preview" && <Preview plan={stage.plan} onApply={apply} onChanged={changed} />}
+      {stage.at === "preview" && (
+        <Preview
+          plan={stage.plan}
+          filed={stage.filed}
+          onApply={apply}
+          onChanged={changed}
+          onUndo={undo}
+          onReadAgain={() => void read(stage.plan.root)}
+          canUndo={last != null}
+        />
+      )}
 
       {stage.at === "moving" && (
         <div className="reading">
-          <div className="spinner" aria-hidden="true" />
           <h2>Moving {plural(stage.count, "file")} into your library</h2>
+          <ProgressBar fraction={step?.stage === "moving" && step.total > 0 ? stepFraction(step) : null} />
+          {step?.stage === "moving" && (
+            <>
+              <p className="reading__step">
+                File {Math.min(step.done + 1, step.total)} of {step.total}
+              </p>
+              <p className="muted reading__name">
+                <PathText path={baseName(step.name)} />
+              </p>
+            </>
+          )}
           <p className="muted">
             A file going to another disk is copied and checked before the original is removed, so this can
-            take a while.
+            take a while. It can be undone afterwards.
           </p>
         </div>
       )}
-
-      {stage.at === "moved" && <Moved report={stage.report} root={stage.root} onUndo={undo} busy={action.busy} />}
 
       {stage.at === "undone" && (
         <div className="outcome">
@@ -220,6 +330,11 @@ export function Organise() {
                   </ul>
                 </>
               )}
+              <div className="outcome__actions">
+                <button type="button" className="btn" onClick={() => void choose()}>
+                  Choose a folder…
+                </button>
+              </div>
             </>
           )}
         </div>
@@ -228,30 +343,156 @@ export function Organise() {
   );
 }
 
+/** How far along a step is, counting the part-done file when its size is known. */
+function stepFraction(step: OrganiseStep): number {
+  const part = step.stage === "moving" && step.bytes_total > 0 ? step.bytes_done / step.bytes_total : 0;
+  return Math.min(1, (step.done + part) / step.total);
+}
+
+/** The folder a file sits in. */
+function folderOf(path: string): string {
+  return path.replace(/[\\/][^\\/]*$/, "");
+}
+
+/** Files in the same folder as one just named an episode, to number on from it. */
+interface Run {
+  folder: string;
+  seriesId: number;
+  seriesName: string;
+  season: number;
+  /** The episode number the first of `sources` would get. */
+  from: number;
+  sources: string[];
+}
+
+/** What a row is called once it has an answer. */
+function rowName(row: Proposal): string | null {
+  const series = row.tv?.series;
+  if (series) {
+    const code = episodeCode(row);
+    return `${series.name}${code ? ` ${code}` : ""}`;
+  }
+  const film = row.candidates[0]?.movie;
+  return film ? `${film.title}${film.year ? ` (${film.year})` : ""}` : null;
+}
+
+function episodeCode(row: Proposal): string | null {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const tv = row.tv;
+  if (tv?.season == null || tv.episode == null) return null;
+  return `S${pad(tv.season)}E${pad(tv.episode)}${tv.last_episode ? `–E${pad(tv.last_episode)}` : ""}`;
+}
+
 function Preview({
   plan,
+  filed,
   onApply,
   onChanged,
+  onUndo,
+  onReadAgain,
+  canUndo,
 }: {
   plan: OrganisePlan;
+  filed: ApplyReport | null;
   onApply: (plan: OrganisePlan, count: number) => void;
   onChanged: (row: Proposal) => void;
+  onUndo: () => void;
+  onReadAgain: () => void;
+  canUndo: boolean;
 }) {
+  const { backend } = useApp();
+  const numbering = useAction();
   const [asking, setAsking] = useState(false);
-  /** The file whose answer is being changed; one at a time. */
-  const [editing, setEditing] = useState<string | null>(null);
+  /** The file whose answer is being changed, and which part of it; one at a time. */
+  const [editing, setEditing] = useState<{ source: string; part: Part } | null>(null);
   /** Groups shown only as a count, opened to see their files. */
   const [opened, setOpened] = useState<Set<ProposalStatus>>(new Set());
+  /** What the last answer did, said where it can be seen: the row itself has moved. */
+  const [notice, setNotice] = useState<string | null>(null);
+  const [flash, setFlash] = useState<string | null>(null);
+  const [run, setRun] = useState<Run | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => void (timer.current && clearTimeout(timer.current)), []);
+
   const ready = plan.proposals.filter((p) => p.status === "ready").length;
+  const undecided = plan.proposals.filter((p) => p.status === "needs_choice" || p.status === "unmatched").length;
   const films = plan.proposals.filter((p) => !p.tv && p.candidates.length > 0 && p.status !== "skipped").length;
   const episodes = plan.proposals.filter((p) => p.tv?.series).length;
   const totalBytes = plan.proposals.reduce((sum, p) => sum + (p.size_bytes ?? 0), 0);
+
+  const say = (text: string | null, source: string) => {
+    setNotice(text);
+    setFlash(source);
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      setNotice(null);
+      setFlash(null);
+    }, 6000);
+  };
+
+  const answered = (next: Proposal, correction: Correction) => {
+    setEditing(null);
+    onChanged(next);
+    const name = rowName(next) ?? baseName(next.source);
+    say(
+      next.status === "ready"
+        ? `${name} is now under “Ready to file”.`
+        : next.status === "skipped"
+          ? `${baseName(next.source)} will be left where it is.`
+          : next.status === "conflict"
+            ? `${name} is already in the library, so it stays here.`
+            : null,
+      next.source,
+    );
+    // An episode named by hand: offer to number the rest of its folder on from it.
+    setRun(null);
+    const tv = next.tv;
+    if (correction.kind !== "episode" || next.status !== "ready" || !tv?.series || tv.season == null || tv.episode == null) return;
+    const folder = folderOf(next.source);
+    const after = plan.proposals
+      .filter(
+        (p) =>
+          folderOf(p.source) === folder &&
+          p.source > next.source &&
+          (p.status === "unmatched" || p.status === "needs_choice"),
+      )
+      .map((p) => p.source);
+    if (after.length > 0) {
+      setRun({
+        folder,
+        seriesId: tv.series.id,
+        seriesName: tv.series.name,
+        season: tv.season,
+        from: (tv.last_episode ?? tv.episode) + 1,
+        sources: after,
+      });
+    }
+  };
+
+  const numberOn = (wanted: Run) =>
+    void numbering.run(async () => {
+      let episode = wanted.from;
+      for (const source of wanted.sources) {
+        const row = await backend.organiseCorrect(source, {
+          kind: "episode",
+          series_id: wanted.seriesId,
+          season: wanted.season,
+          episode,
+        });
+        onChanged(row);
+        episode += 1;
+      }
+      setRun(null);
+      say(`${plural(wanted.sources.length, "more episode")} of ${wanted.seriesName} are now under “Ready to file”.`, "");
+    });
+
+  const pad = (n: number) => String(n).padStart(2, "0");
 
   return (
     <div className="plan">
       <div className="plan__summary">
         <h2>
-          {plural(plan.proposals.length, "video file")} in <PathText path={plan.root} />
+          {plural(plan.proposals.length, "video file")} {filed ? "still " : ""}in <PathText path={plan.root} />
         </h2>
         <p className="muted">
           {[
@@ -262,15 +503,26 @@ function Preview({
             .filter(Boolean)
             .join(" · ")}
           {films + episodes > 0 && ". "}
-          {ready === 0
-            ? "None can be filed without a decision, so there is nothing to move yet."
-            : "This is the plan. Nothing has been moved."}
+          {filed ? "Nothing else has been moved." : "This is the plan. Nothing has been moved."}
         </p>
       </div>
 
-      {ready > 0 && (
-        <div className="plan__apply">
-          {asking ? (
+      {filed && <Filed report={filed} onUndo={onUndo} onReadAgain={onReadAgain} canUndo={canUndo} />}
+
+      {/* Stays in view while the list scrolls: answers given far down the page land here. */}
+      <div className="plan__top">
+        <div className={`plan__apply${ready === 0 ? " plan__apply--idle" : ""}`}>
+          {ready === 0 ? (
+            <span className="plan__apply-text">
+              <strong>Nothing is ready to file{filed ? " now" : " yet"}</strong>
+              <span>
+                {notice ??
+                  (undecided > 0
+                    ? `${plural(undecided, "file")} below ${undecided === 1 ? "needs" : "need"} an answer from you first.`
+                    : "Nothing here can be filed.")}
+              </span>
+            </span>
+          ) : asking ? (
             <>
               <span className="plan__apply-text">
                 <strong>Move {plural(ready, "file")} out of this folder and into your library?</strong>
@@ -287,16 +539,45 @@ function Preview({
           ) : (
             <>
               <span className="plan__apply-text">
-                <strong>{plural(ready, "file")} can be filed as shown</strong>
-                <span>The rest stay where they are.</span>
+                <strong>{plural(ready, "file")} ready to file</strong>
+                <span role="status">
+                  {notice ??
+                    (undecided > 0
+                      ? `${plural(undecided, "other")} ${undecided === 1 ? "needs" : "need"} an answer from you, and ${undecided === 1 ? "stays" : "stay"} here until then.`
+                      : "The rest stay where they are.")}
+                </span>
               </span>
               <button type="button" className="btn btn--primary" onClick={() => setAsking(true)}>
-                File {ready === 1 ? "it" : `these ${ready}`}…
+                Move {ready === 1 ? "it" : `these ${ready}`} into the library…
               </button>
             </>
           )}
         </div>
-      )}
+
+        {run && (
+          <div className="plan__apply plan__apply--offer">
+            <span className="plan__apply-text">
+              <strong>
+                Number the {run.sources.length === 1 ? "next file" : `next ${run.sources.length} files`} in{" "}
+                {baseName(run.folder)} on from it?
+              </strong>
+              <span>
+                {run.sources.length === 1
+                  ? `It would be ${run.seriesName} S${pad(run.season)}E${pad(run.from)}.`
+                  : `In file order, they would be ${run.seriesName} S${pad(run.season)}E${pad(run.from)} to E${pad(run.from + run.sources.length - 1)}.`}{" "}
+                Each can still be changed afterwards.
+                {numbering.error && <span className="review__error"> {sentence(numbering.error)}</span>}
+              </span>
+            </span>
+            <button type="button" className="btn" disabled={numbering.busy} onClick={() => numberOn(run)}>
+              {numbering.busy ? "Numbering…" : "Number them"}
+            </button>
+            <button type="button" className="btn btn--quiet" disabled={numbering.busy} onClick={() => setRun(null)}>
+              No
+            </button>
+          </div>
+        )}
+      </div>
 
       {GROUPS.map((group) => {
         const rows = plan.proposals.filter((p) => p.status === group.status);
@@ -333,12 +614,10 @@ function Preview({
                     key={row.source}
                     row={row}
                     plan={plan}
-                    editing={editing === row.source}
-                    onEdit={(open) => setEditing(open ? row.source : null)}
-                    onChanged={(next) => {
-                      setEditing(null);
-                      onChanged(next);
-                    }}
+                    flash={flash === row.source}
+                    editing={editing?.source === row.source ? editing.part : null}
+                    onEdit={(part) => setEditing(part ? { source: row.source, part } : null)}
+                    onAnswered={answered}
                   />
                 ))}
               </ul>
@@ -353,19 +632,24 @@ function Preview({
 /** Files whose answer a person can change. Organised files are left alone and unreadable ones never move. */
 const CHANGEABLE = new Set<ProposalStatus>(["ready", "needs_choice", "conflict", "unmatched", "skipped"]);
 
+/** Which part of a row's answer is being changed: what the file is, or its file name. */
+type Part = "what" | "name";
+
 /** What a file was matched to, with what the file itself says, and a way to put it right. */
 function PlanRow({
   row,
   plan,
+  flash,
   editing,
   onEdit,
-  onChanged,
+  onAnswered,
 }: {
   row: Proposal;
   plan: OrganisePlan;
-  editing: boolean;
-  onEdit: (open: boolean) => void;
-  onChanged: (row: Proposal) => void;
+  flash: boolean;
+  editing: Part | null;
+  onEdit: (part: Part | null) => void;
+  onAnswered: (row: Proposal, correction: Correction) => void;
 }) {
   const { backend } = useApp();
   const action = useAction();
@@ -376,12 +660,7 @@ function PlanRow({
   let name: string | null = null;
   let kind: string | null = null;
   if (series) {
-    const ep = row.tv?.episode;
-    const last = row.tv?.last_episode;
-    const code =
-      row.tv?.season != null && ep != null
-        ? `S${String(row.tv.season).padStart(2, "0")}E${String(ep).padStart(2, "0")}${last ? `–E${String(last).padStart(2, "0")}` : ""}`
-        : null;
+    const code = episodeCode(row);
     name = `${series.name}${series.year ? ` (${series.year})` : ""}`;
     kind = code ? `Episode ${code}` : "Episode";
   } else if (film) {
@@ -390,6 +669,8 @@ function PlanRow({
   }
 
   const guess = guessFor(row);
+  const send = (correction: Correction) =>
+    void action.run(async () => onAnswered(await backend.organiseCorrect(row.source, correction), correction));
 
   const facts = [
     row.duration_secs != null ? runtime(row.duration_secs) : null,
@@ -403,7 +684,7 @@ function PlanRow({
   ].filter(Boolean);
 
   return (
-    <li className={`planrow${name ? " planrow--matched" : ""}`}>
+    <li className={`planrow${name ? " planrow--matched" : ""}${flash ? " planrow--flash" : ""}`}>
       {name && <Poster path={posterPath} title={name} size="sm" />}
       <div className="planrow__main">
         <div className="planrow__what">
@@ -416,37 +697,62 @@ function PlanRow({
           {facts.length > 0 && <div className="planrow__facts">{facts.join(" · ")}</div>}
         </div>
         <div className="planrow__where">
-        <div className="planrow__from">
-          <PathText path={relativeTo(row.source, plan.root)} />
-        </div>
-        {row.target && (
-          <div className="planrow__to">
-            <Icon name="arrow" size={14} />
-            <PathText path={inLibrary(row.target, plan)} />
+          <div className="planrow__from">
+            <PathText path={relativeTo(row.source, plan.root)} />
           </div>
-        )}
-        {row.note && <div className="planrow__note">{sentence(row.note)}</div>}
+          {row.target && (
+            <div className="planrow__to">
+              <Icon name="arrow" size={14} />
+              <PathText path={inLibrary(row.target, plan)} />
+            </div>
+          )}
+          {row.note && <div className="planrow__note">{sentence(row.note)}</div>}
+          {row.status === "conflict" && (
+            <div className="planrow__note">
+              Compare the two. If this is a different film or episode, change it. To keep this copy instead,
+              remove the one in the library yourself, then read the folder again.
+            </div>
+          )}
         </div>
       </div>
-      {CHANGEABLE.has(row.status) && !editing && (
+      {!editing && (
         <div className="planrow__actions">
-          {guess && (
-            <button
-              type="button"
-              className="btn btn--sm"
-              disabled={action.busy}
-              onClick={() => void action.run(async () => onChanged(await backend.organiseCorrect(row.source, guess)))}
-            >
-              {action.busy ? "Filing…" : "Yes, file it as shown"}
-            </button>
+          {CHANGEABLE.has(row.status) && (
+            <>
+              {guess && (
+                <button type="button" className="btn btn--sm" disabled={action.busy} onClick={() => send(guess)}>
+                  {action.busy ? "Checking…" : "Yes, that's right"}
+                </button>
+              )}
+              <button type="button" className="btn btn--sm btn--quiet" disabled={action.busy} onClick={() => onEdit("what")}>
+                {name ? "Change…" : "Say what it is…"}
+              </button>
+              {row.target && (
+                <button type="button" className="btn btn--sm btn--quiet" disabled={action.busy} onClick={() => onEdit("name")}>
+                  Rename…
+                </button>
+              )}
+              {row.status !== "skipped" && (
+                <button
+                  type="button"
+                  className="btn btn--sm btn--quiet"
+                  disabled={action.busy}
+                  onClick={() => send({ kind: "leave" })}
+                  title="Don't move this file. It stays where it is."
+                >
+                  Leave it here
+                </button>
+              )}
+            </>
           )}
-          <button type="button" className="btn btn--sm btn--quiet" onClick={() => onEdit(true)}>
-            {name ? "Change or rename…" : "Say what it is…"}
-          </button>
+          <RevealButton path={row.source} label="Show file" />
+          {row.status === "conflict" && row.target && (
+            <RevealButton path={row.target} label="Show the one in the library" />
+          )}
           {action.error && <span className="review__error">{sentence(action.error)}</span>}
         </div>
       )}
-      {editing && <RowEditor row={row} onChanged={onChanged} onCancel={() => onEdit(false)} />}
+      {editing && <RowEditor row={row} part={editing} onAnswered={onAnswered} onCancel={() => onEdit(null)} />}
     </li>
   );
 }
@@ -477,93 +783,108 @@ function guessFor(row: Proposal): Correction | null {
   return null;
 }
 
-type Mode = "film" | "episode" | "name";
+type Mode = "film" | "episode";
 
 /** The file name of a path without its extension. */
 function stem(path: string): string {
-  return baseName(path).replace(/\.[^.]+$/, "");
+  return baseName(path).replace(/[.][^.]+$/, "");
 }
+
+/** Names that say nothing about what a file is: nothing worth searching for. */
+const SAYS_NOTHING = /^(dvd[ _-]?video|video[ _-]?ts|bdmv|disc[ _-]?\d*|untitled|title[ _-]?t?\d*|\d+)$/i;
 
 /** What to search TMDB for first: the film it was matched to, else what the file says about itself. */
 function firstQuery(row: Proposal): string {
   const film = row.candidates[0]?.movie.title;
   if (film) return film;
-  if (row.embedded_title) return row.embedded_title;
+  if (row.embedded_title && !SAYS_NOTHING.test(row.embedded_title.trim())) return row.embedded_title;
   // A MakeMKV file is named after its title number; its folder is named after the disc.
   const parts = row.source.split(/[\\/]/);
   const file = stem(row.source);
-  const name = /^title_t\d+$/i.test(file) ? (parts[parts.length - 2] ?? file) : file;
-  return name.replace(/[._]+/g, " ").trim();
+  const name = (/^title_t\d+$/i.test(file) ? (parts[parts.length - 2] ?? file) : file).replace(/[._]+/g, " ").trim();
+  return SAYS_NOTHING.test(name) ? "" : name;
 }
 
-/** Give one file a film or episode from TMDB, a file name of its own, or leave it be. */
+/** Give one file a film or episode from TMDB, or a file name of its own. */
 function RowEditor({
   row,
-  onChanged,
+  part,
+  onAnswered,
   onCancel,
 }: {
   row: Proposal;
-  onChanged: (row: Proposal) => void;
+  part: Part;
+  onAnswered: (row: Proposal, correction: Correction) => void;
   onCancel: () => void;
 }) {
   const { backend } = useApp();
   const action = useAction();
   const [mode, setMode] = useState<Mode>(row.tv ? "episode" : "film");
+  const [film, setFilm] = useState<MovieChoice | null>(null);
 
   const send = (correction: Correction) =>
-    void action.run(async () => onChanged(await backend.organiseCorrect(row.source, correction)));
+    void action.run(async () => onAnswered(await backend.organiseCorrect(row.source, correction), correction));
 
   const tabs: [Mode, string][] = [
     ["film", "A film"],
     ["episode", "A TV episode"],
-    ["name", "File name"],
   ];
+  const query = firstQuery(row);
 
   return (
     <div className="planrow__editor">
-      <div className="planrow__tabs" role="tablist" aria-label="What to change">
-        {tabs.map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            role="tab"
-            aria-selected={mode === value}
-            className={`planrow__tab${mode === value ? " planrow__tab--on" : ""}`}
-            onClick={() => setMode(value)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      {part === "name" ? (
+        <NameForm row={row} busy={action.busy} onSend={send} />
+      ) : (
+        <>
+          <div className="planrow__tabs" role="tablist" aria-label="What this file is">
+            {tabs.map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={mode === value}
+                className={`planrow__tab${mode === value ? " planrow__tab--on" : ""}`}
+                onClick={() => setMode(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
 
-      {mode === "film" && (
-        <FilmPicker
-          candidates={row.tv ? [] : row.candidates}
-          initialQuery={firstQuery(row)}
-          picked={null}
-          onPick={(choice: MovieChoice | null) => choice && send({ kind: "film", choice })}
-          limit={6}
-          disabled={action.busy}
-        />
+          {mode === "film" && (
+            <>
+              <FilmPicker
+                candidates={row.tv ? [] : row.candidates}
+                initialQuery={query}
+                picked={film}
+                onPick={setFilm}
+                limit={6}
+                disabled={action.busy}
+                autoFocus
+                emptyHint={query ? undefined : "Type the film's title and search."}
+              />
+              <div>
+                <button
+                  type="button"
+                  className="btn btn--sm btn--primary"
+                  disabled={film == null || action.busy}
+                  onClick={() => film && send({ kind: "film", choice: film })}
+                >
+                  Use this film
+                </button>
+              </div>
+            </>
+          )}
+          {mode === "episode" && <EpisodeForm row={row} busy={action.busy} onSend={send} />}
+        </>
       )}
-      {mode === "episode" && <EpisodeForm row={row} busy={action.busy} onSend={send} />}
-      {mode === "name" && <NameForm row={row} busy={action.busy} onSend={send} />}
 
       {action.error && <p className="review__error">{sentence(action.error)}</p>}
       <div className="planrow__editor-actions">
         <button type="button" className="btn btn--sm btn--quiet" onClick={onCancel}>
           Cancel
         </button>
-        {row.status !== "skipped" && (
-          <button
-            type="button"
-            className="btn btn--sm btn--quiet"
-            disabled={action.busy}
-            onClick={() => send({ kind: "leave" })}
-          >
-            Leave this file where it is
-          </button>
-        )}
         {action.busy && <span className="muted">Working it out…</span>}
       </div>
     </div>
@@ -623,6 +944,7 @@ function EpisodeForm({
           placeholder="Search TMDB for the series"
           aria-label="Search TMDB for the series"
           spellCheck={false}
+          autoFocus={known == null}
         />
         <button type="submit" className="btn btn--sm" disabled={searching.busy || !query.trim()}>
           {searching.busy ? "Searching…" : "Search"}
@@ -664,7 +986,7 @@ function EpisodeForm({
           <input className="input" inputMode="numeric" value={last} onChange={(e) => setLast(e.target.value)} />
         </label>
         <button type="submit" className="btn btn--sm btn--primary" disabled={!ready || busy}>
-          File as this episode
+          Use this episode
         </button>
       </form>
       {!series && <p className="muted">Search for the series and pick it, then give the episode number.</p>}
@@ -683,9 +1005,7 @@ function NameForm({
 }) {
   const [name, setName] = useState(row.target ? stem(row.target) : "");
   const extension = row.source.match(/\.[^./\\]+$/)?.[0] ?? "";
-  if (!row.target) {
-    return <p className="muted">Choose the film or episode first: that decides the folder it goes in.</p>;
-  }
+  if (!row.target) return null;
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (name.trim()) onSend({ kind: "rename", name });
@@ -718,74 +1038,83 @@ function NameForm({
   );
 }
 
-function Moved({
+/** What the last move from this folder did, above the files still to deal with. */
+function Filed({
   report,
-  root,
   onUndo,
-  busy,
+  onReadAgain,
+  canUndo,
 }: {
   report: ApplyReport;
-  root: string;
   onUndo: () => void;
-  busy: boolean;
+  onReadAgain: () => void;
+  canUndo: boolean;
 }) {
+  const [listed, setListed] = useState(false);
   const moved = report.files.filter((f) => f.result.result === "moved");
   const already = report.files.filter((f) => f.result.result === "already_in_library");
   const failed = report.files.filter((f) => f.result.result === "failed");
+  const left = report.remaining.filter((p) => p.status !== "organised").length;
 
   return (
-    <div className="outcome">
+    <div className="outcome plan__filed">
       <h2>
+        <Icon name="check" size={16} />{" "}
         {moved.length === 0 ? "Nothing was moved" : `${plural(moved.length, "file")} filed into your library`}
       </h2>
       <p className="muted">
-        From <PathText path={root} />
         {already.length > 0 &&
-          `. ${plural(already.length, "file")} already had an identical copy in the library and stayed where ${already.length === 1 ? "it was" : "they were"}`}
-        .
+          `${plural(already.length, "file")} already had an identical copy in the library and stayed where ${already.length === 1 ? "it was" : "they were"}. `}
+        {left === 0
+          ? "Nothing is left in this folder to deal with."
+          : `${plural(left, "file")} ${left === 1 ? "is" : "are"} still in the folder, listed below: answer ${left === 1 ? "it" : "them"} and move ${left === 1 ? "it" : "them"} in the same way.`}
       </p>
 
       {failed.length > 0 && (
-        <>
-          <Banner tone="err">
-            {plural(failed.length, "file")} could not be moved and {failed.length === 1 ? "is" : "are"} still in the
-            folder.
-          </Banner>
-          <ul className="list plan__rows">
-            {failed.map((file) => (
-              <li className="planrow" key={file.source}>
-                <div className="planrow__from">
-                  <PathText path={relativeTo(file.source, root)} />
-                </div>
-                <div className="planrow__note">
-                  {file.result.result === "failed" ? sentence(file.result.reason) : null}
-                </div>
-              </li>
-            ))}
-          </ul>
-        </>
+        <Banner tone="err">
+          {plural(failed.length, "file")} could not be moved and {failed.length === 1 ? "is" : "are"} still in the
+          folder, under “Ready to file”, with the reason beside {failed.length === 1 ? "it" : "each"}.
+        </Banner>
       )}
 
-      {moved.length > 0 && (
-        <>
-          <ul className="list plan__rows">
-            {moved.map((file) => (
-              <li className="planrow" key={file.source}>
-                <div className="planrow__to">
-                  <Icon name="check" size={14} />
-                  <PathText path={file.target} />
-                </div>
-              </li>
-            ))}
-          </ul>
-          <div className="outcome__actions">
-            <button type="button" className="btn" disabled={busy} onClick={onUndo}>
-              Undo: put {moved.length === 1 ? "it" : "them"} back
-            </button>
-            <span className="muted">Read the folder again to deal with what's left in it.</span>
-          </div>
-        </>
+      {listed && moved.length > 0 && (
+        <ul className="list plan__rows">
+          {moved.map((file) => (
+            <li className="planrow" key={file.source}>
+              <div className="planrow__to">
+                <Icon name="check" size={14} />
+                <PathText path={file.target} />
+              </div>
+            </li>
+          ))}
+        </ul>
       )}
+
+      <div className="outcome__actions">
+        {moved.length > 0 && canUndo && (
+          <ConfirmButton
+            label={`Undo: put ${moved.length === 1 ? "it" : "them"} back`}
+            confirmLabel={`Put ${moved.length === 1 ? "it" : `all ${moved.length}`} back`}
+            cancelLabel="Leave them"
+            outlined
+            danger={false}
+            onConfirm={onUndo}
+          />
+        )}
+        {moved.length > 0 && (
+          <button type="button" className="btn btn--quiet" onClick={() => setListed((now) => !now)}>
+            {listed ? "Hide where they went" : "Show where they went"}
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn btn--quiet"
+          onClick={onReadAgain}
+          title="Look at the folder afresh: for when files in it were changed outside RoxTheRipper"
+        >
+          Read the folder again
+        </button>
+      </div>
     </div>
   );
 }

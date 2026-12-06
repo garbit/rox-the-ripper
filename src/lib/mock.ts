@@ -36,6 +36,7 @@ import type {
   MovieCandidate,
   MovieChoice,
   MovieSummary,
+  LastOrganise,
   OrganisePlan,
   Preflight,
   Progress,
@@ -306,7 +307,10 @@ export function mockBackend(): Backend {
 
   let lastPlan: OrganisePlan | null = null;
   let libraryDetails: Record<string, Details> = {};
-  let undoable = 0;
+  let lastOrganise: LastOrganise | null = null;
+  let previewStopped = false;
+  // The website's demo should not dwell on a progress bar.
+  const quickOrganise = scene === "demo";
   // In the `offline` scene, whether Reconnect has been pressed.
   let librariesBack = false;
 
@@ -810,14 +814,20 @@ export function mockBackend(): Backend {
         row("Sherlock Jr (1924).mkv", "ready", FILMS.sherlock),
         row("SAFETY_LAST/title_t00.mkv", "ready", FILMS.safety),
         row("SINTEL_SE/title_t00.mkv", "needs_choice", FILMS.sintel, "not certain enough to file without a check"),
-        row("PHANTOM_OPERA/title_t00.mkv", "needs_choice", FILMS.phantom, "this folder holds 2 feature-length titles; choose which to keep"),
-        row("PHANTOM_OPERA/title_t01.mkv", "needs_choice", null, "another feature-length title from the same disc"),
+        row("PHANTOM_OPERA/title_t00.mkv", "needs_choice", FILMS.phantom, "this folder holds 2 feature-length titles, usually two cuts of the film: say yes to the one to file; the others stay where they are"),
+        row("PHANTOM_OPERA/title_t01.mkv", "needs_choice", null, "another feature-length title from the same disc; it stays where it is unless you say what it is"),
         row("Cosmos Laundromat.mkv", "conflict", FILMS.cosmos, "a file is already at the destination"),
         ranger(1),
         ranger(2),
         ...(tidyLibrary
           ? []
-          : [row("DVD_VIDEO/title_t00.mkv", "unmatched", null, "the name says nothing about the content")]),
+          : [
+              // A TV disc with nothing to go on: name one episode and the rest can be numbered on from it.
+              ...[0, 1, 2].map((n) =>
+                row(`DISC_3/title_t0${n}.mkv`, "unmatched", null, "the name says nothing about the content"),
+              ),
+              row("DVD_VIDEO/title_t00.mkv", "unmatched", null, "the name says nothing about the content"),
+            ]),
         row("holiday-2009.mkv", "unmatched", null, "34 minutes long: too short to be a film, so it may be an episode or an extra"),
         row("GOLD_RUSH/title_t01.mkv", "skipped", null, "bonus material; left in place"),
         row("GOLD_RUSH/title_t02.mkv", "skipped", null, "bonus material; left in place"),
@@ -1149,30 +1159,81 @@ export function mockBackend(): Backend {
       const name = `${picked.title}${picked.year ? ` (${picked.year})` : ""} [tmdbid-${picked.tmdb_id}]`;
       return later(`${settings.movies_dir}/${name}/${name}.mkv`, 30);
     },
-    organisePreview(dir) {
-      lastPlan = organise(dir);
-      return later(lastPlan, 1400);
+    organisePreview(dir, onStep) {
+      const plan = organise(dir);
+      const names = plan.proposals.map((p) => p.source);
+      previewStopped = false;
+      // Opening each file, then asking TMDB about each, a few at a time.
+      return new Promise((resolve) => {
+        let tick = 0;
+        const total = names.length;
+        const timer = setInterval(() => {
+          if (previewStopped) {
+            clearInterval(timer);
+            resolve(null);
+            return;
+          }
+          const half = Math.floor(tick / 2);
+          if (tick >= total * 2) {
+            clearInterval(timer);
+            lastPlan = plan;
+            resolve(plan);
+            return;
+          }
+          onStep({
+            stage: tick < total ? "reading" : "looking_up",
+            done: tick < total ? tick : tick - total,
+            total,
+            name: names[tick < total ? tick : tick - total] ?? names[half] ?? dir,
+          });
+          tick += 1;
+        }, quickOrganise ? 20 : 90);
+      });
     },
-    organiseApply() {
-      if (!lastPlan) return Promise.reject("Read the folder again first: the preview is out of date.");
-      const ready = lastPlan.proposals.filter((p) => p.status === "ready");
+    organiseCancel() {
+      previewStopped = true;
+      return later(undefined, 0);
+    },
+    organiseApply(onStep) {
+      const plan = lastPlan;
+      if (!plan) return Promise.reject("Read the folder again first: the preview is out of date.");
+      const ready = plan.proposals.filter((p) => p.status === "ready");
       lastPlan = null;
-      undoable = ready.length - 1;
-      return later(
-        {
-          journal: `${HOME}/Library/Application Support/rox-the-ripper/journals/1.json`,
-          files: ready.map((p, i) => ({
-            source: p.source,
-            target: p.target ?? "",
-            result:
-              i === ready.length - 1
-                ? { result: "failed" as const, reason: "the library folder is not available" }
-                : { result: "moved" as const },
-          })),
-        },
-        1200,
-      );
+      // The last one fails, to show what that looks like, unless it is the only one.
+      const fails = ready.length > 1 ? ready[ready.length - 1] : undefined;
+      const moved = ready.filter((p) => p !== fails);
+      const remaining = plan.proposals
+        .filter((p) => !moved.includes(p))
+        .map((p) => (p === fails ? { ...p, note: "could not be moved: the library folder is not available" } : p));
+      return new Promise((resolve) => {
+        let done = 0;
+        const timer = setInterval(() => {
+          const file = ready[done];
+          if (!file) {
+            clearInterval(timer);
+            lastPlan = { ...plan, proposals: remaining };
+            if (moved.length > 0) lastOrganise = { files: moved.length, created_unix: Math.round(Date.now() / 1000), root: plan.root };
+            resolve({
+              journal: `${HOME}/Library/Application Support/rox-the-ripper/journals/1.json`,
+              files: ready.map((p) => ({
+                source: p.source,
+                target: p.target ?? "",
+                result:
+                  p === fails
+                    ? { result: "failed" as const, reason: "the library folder is not available" }
+                    : { result: "moved" as const },
+              })),
+              remaining,
+            });
+            return;
+          }
+          const size = file.size_bytes ?? 1;
+          onStep({ stage: "moving", done, total: ready.length, name: file.source, bytes_done: size / 2, bytes_total: size });
+          done += 1;
+        }, 350);
+      });
     },
+    organiseLast: () => later(lastOrganise, 50),
     organiseCorrect(source, correction) {
       const plan = lastPlan;
       const at = plan?.proposals.findIndex((p) => p.source === source) ?? -1;
@@ -1231,9 +1292,9 @@ export function mockBackend(): Backend {
       return later(row, correction.kind === "episode" ? 500 : 250);
     },
     organiseUndo() {
-      if (undoable === 0) return later(null, 300);
-      const restored = undoable;
-      undoable = 0;
+      if (!lastOrganise) return later(null, 300);
+      const restored = lastOrganise.files;
+      lastOrganise = null;
       return later({ restored, left: [] }, 800);
     },
     libraryCatalogue() {

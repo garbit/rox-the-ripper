@@ -410,6 +410,22 @@ export interface ApplyReport {
   /** The undo record, if anything was moved. */
   journal: string | null;
   files: AppliedFile[];
+  /** The preview's other rows, as they now stand: still there to be answered and filed. */
+  remaining: Proposal[];
+}
+
+/** How far reading a folder, or filing from it, has got. `done` counts finished items. */
+export type OrganiseStep =
+  | { stage: "reading" | "looking_up"; done: number; total: number; name: string }
+  | { stage: "moving"; done: number; total: number; name: string; bytes_done: number; bytes_total: number };
+
+/** The most recent organise that can still be undone. */
+export interface LastOrganise {
+  /** How many files it moved. */
+  files: number;
+  created_unix: number;
+  /** The folder they came from. */
+  root: string;
 }
 
 export interface UndoReport {
