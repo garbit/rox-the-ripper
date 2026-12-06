@@ -85,6 +85,16 @@ pub trait Host: Send + Sync + 'static {
         platform::disc_mark(device)
     }
 
+    /// TheDiscDB's fingerprint of the disc mounted from `device`, which
+    /// tells one disc from another with the same label. Read from the list
+    /// of the disc's files, so it is quick. `None` when it is not mounted.
+    fn disc_fingerprint(
+        &self,
+        device: Option<&str>,
+    ) -> impl Future<Output = Option<String>> + Send {
+        pipeline::disc_fingerprint(device)
+    }
+
     /// The system's own view of the optical drives and loaded discs, which
     /// changes when either does, read without sending the drives anything;
     /// `None` when there is no such view. While it stays the same and no
@@ -247,7 +257,7 @@ struct Shared {
     busy: BTreeMap<u32, (String, CancellationToken)>,
     /// Per drive, the label of a disc still in it after being dealt with,
     /// so it is not ripped again.
-    handled: BTreeMap<u32, String>,
+    handled: BTreeMap<u32, Handled>,
     /// Every drive as last seen, with its device and what it is doing.
     drives: BTreeMap<u32, DriveSlot>,
     /// Drives listed at least once this session.
@@ -301,6 +311,18 @@ struct DriveSlot {
     device: Option<String>,
     info: DriveInfo,
     activity: Activity,
+}
+
+/// The disc a drive was last finished with, so it is not ripped again while
+/// it sits there.
+#[derive(Debug, Clone)]
+struct Handled {
+    label: String,
+    /// The host's mark for that time in the drive, if the disc was still
+    /// there when it was finished with (see [`Host::disc_mark`]).
+    mark: Option<String>,
+    /// The disc's fingerprint, when it could be read.
+    hash: Option<String>,
 }
 
 /// Why a disc's trip through the pipeline ended early.
@@ -1883,8 +1905,7 @@ impl Engine {
             };
             let activity = match drive.state {
                 DriveState::Inserted => {
-                    let handled = self.lock().handled.get(&drive.index).cloned();
-                    if handled.as_deref() != Some(drive.disc_name.as_str()) {
+                    if !self.already_handled(&**host, drive).await {
                         let (id, cancel) = self.start_disc(settings, drive, info);
                         let (engine, host) = (self.clone(), Arc::clone(host));
                         let (makemkv, settings, drive) =
@@ -1951,6 +1972,40 @@ impl Engine {
             }
             self.set_drive(drive.device.clone(), info, activity);
         }
+    }
+
+    /// True when the disc in `drive` is the one this drive was last finished
+    /// with. A disc is known by its label; but labels repeat (`DVD_VIDEO`,
+    /// or the discs of one set), so when the host's mark shows the disc
+    /// went in afresh, its fingerprint settles whether it is another disc.
+    /// Where that cannot be told the label decides, as a drive waking from
+    /// sleep can show the same disc as newly arrived.
+    async fn already_handled<H: Host>(&self, host: &H, drive: &Drive) -> bool {
+        let Some(handled) = self.lock().handled.get(&drive.index).cloned() else {
+            return false;
+        };
+        if handled.label != drive.disc_name {
+            return false;
+        }
+        let mark = drive.device.as_deref().and_then(|d| host.disc_mark(d));
+        if mark.is_none() || mark == handled.mark {
+            return true;
+        }
+        let same = match (
+            &handled.hash,
+            host.disc_fingerprint(drive.device.as_deref()).await,
+        ) {
+            (Some(was), Some(now)) => *was == now,
+            _ => true,
+        };
+        if same {
+            // The same disc, back after the drive dropped out: not looked
+            // into again until it next changes.
+            if let Some(handled) = self.lock().handled.get_mut(&drive.index) {
+                handled.mark = mark;
+            }
+        }
+        same
     }
 
     /// Make the job for the disc in `drive` and mark the drive as busy with
@@ -2154,6 +2209,14 @@ impl Engine {
                 job_id: Some(id.clone()),
             }
         };
+        // Taken now and not before the rip: it is the disc as it sits from
+        // here on that later looks are compared with.
+        let mark = drive.device.as_deref().and_then(|d| host.disc_mark(d));
+        let hash = match self.job(&id).and_then(|job| job.disc_hash) {
+            Some(hash) => Some(hash),
+            None if mark.is_some() => host.disc_fingerprint(drive.device.as_deref()).await,
+            None => None,
+        };
         {
             let mut shared = self.lock();
             shared.busy.remove(&drive.index);
@@ -2161,7 +2224,14 @@ impl Engine {
             // Remembered even when the tray was opened: an eject can report
             // success without the tray moving (a drive half-asleep), and the
             // disc would then be ripped again. Seeing the drive empty clears it.
-            shared.handled.insert(drive.index, drive.disc_name.clone());
+            shared.handled.insert(
+                drive.index,
+                Handled {
+                    label: drive.disc_name.clone(),
+                    mark,
+                    hash,
+                },
+            );
         }
         self.set_drive(drive.device.clone(), info, activity);
         if let Some(notice) = notice {
@@ -2183,7 +2253,10 @@ impl Engine {
         id: &str,
         cancel: &CancellationToken,
     ) -> Result<Decision, Stop> {
-        if settings.unlock_once && self.worth_backing_up(drive, settings).await {
+        if settings.unlock_once
+            && !self.ripped_before(host, drive).await
+            && self.worth_backing_up(drive, settings).await
+        {
             let out = settings.staging_dir.join(id).join(BACKUP_FOLDER);
             // Not needed once the titles are ripped from it, however that ends.
             let _tidy = RemoveOnDrop(out.clone());
@@ -2207,6 +2280,32 @@ impl Engine {
         }
         self.rip_from(host, makemkv, settings, drive, id, cancel)
             .await
+    }
+
+    /// True when this very disc (by its fingerprint) has been ripped and
+    /// filed before, and what was filed is still there. It will most likely
+    /// be found already in the library once it is read, so copying it whole
+    /// first would be wasted; if it is ripped after all, it is ripped
+    /// directly.
+    async fn ripped_before<H: Host>(&self, host: &H, drive: &Drive) -> bool {
+        let Some(hash) = host.disc_fingerprint(drive.device.as_deref()).await else {
+            return false;
+        };
+        let filed: Vec<PathBuf> = self
+            .lock()
+            .jobs
+            .iter()
+            .filter(|job| job.state == JobState::Done && job.disc_hash.as_deref() == Some(&hash))
+            .flat_map(|job| {
+                job.titles
+                    .iter()
+                    .filter_map(|title| title.target.clone())
+                    .chain(job.target.clone())
+            })
+            .collect();
+        tokio::task::spawn_blocking(move || filed.iter().any(|path| path.exists()))
+            .await
+            .unwrap_or(false)
     }
 
     /// True when copying the disc whole first is possible and sensible: a
@@ -2658,9 +2757,15 @@ impl Engine {
         let ejected = self.settings().auto_eject && self.eject(host, job.device.as_deref()).await;
         // Even when ejected, as after any disc (see `process_disc`). Jobs from
         // before drives were told apart were all from the first.
-        self.lock()
-            .handled
-            .insert(job.drive.unwrap_or(0), job.label.clone());
+        let mark = job.device.as_deref().and_then(|d| host.disc_mark(d));
+        self.lock().handled.insert(
+            job.drive.unwrap_or(0),
+            Handled {
+                label: job.label.clone(),
+                mark,
+                hash: job.disc_hash.clone(),
+            },
+        );
         self.set_status(|status| {
             status.activity = if ejected {
                 Activity::WaitingForDisc { tray_open: true }
@@ -4212,6 +4317,11 @@ fi
                 self.leftover.load(Ordering::SeqCst)
             }
 
+            /// Whatever the test wrote in `disc-hash`; none without it.
+            async fn disc_fingerprint(&self, _device: Option<&str>) -> Option<String> {
+                fs::read_to_string(self.tools.join("disc-hash")).ok()
+            }
+
             /// Whatever the test wrote in `disc-mark`; none without it.
             fn disc_mark(&self, _device: &str) -> Option<String> {
                 fs::read_to_string(self.tools.join("disc-mark")).ok()
@@ -4304,6 +4414,7 @@ fi
                     setup_done: true,
                     // Asked for by a test leaving this file among the tools.
                     unlock_once: tools.join("unlock-once").exists(),
+                    extras: tools.join("extras").exists(),
                     ..Settings::default()
                 }
                 .save(&paths.settings)
@@ -5085,6 +5196,117 @@ fi
             tokio::time::timeout(Duration::from_secs(20), wait)
                 .await
                 .expect("a disc put back in is ripped");
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn another_disc_with_the_same_label_is_told_apart_by_its_fingerprint() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    fs::write(tools.join("disc-mark"), "first").unwrap();
+                    fs::write(tools.join("disc-hash"), "AAAA").unwrap();
+                },
+            );
+            bench.stuck_tray.store(true, Ordering::SeqCst);
+            let tools = bench.tools();
+            bench.job_in(JobState::Done).await;
+
+            // The drive drops out and comes back with the same disc: it
+            // looks newly arrived, but its fingerprint says it is not.
+            fs::write(tools.join("disc-mark"), "second").unwrap();
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            assert_eq!(bench.engine.snapshot().jobs.len(), 1, "ripped once");
+
+            // Another disc, with the same label, is ripped.
+            fs::write(tools.join("disc-hash"), "BBBB").unwrap();
+            fs::write(tools.join("disc-mark"), "third").unwrap();
+            let wait = async {
+                while bench.engine.snapshot().jobs.len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), wait)
+                .await
+                .expect("a different disc with the same label is ripped");
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_disc_ripped_before_is_not_copied_whole_to_find_that_out() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |movies, staging| {
+                    let filed = movies.join(FILED_AS);
+                    fs::create_dir_all(filed.parent().unwrap()).unwrap();
+                    fs::write(&filed, b"an earlier rip").unwrap();
+                    let mut job = Job::new(
+                        "1-dvd-video".into(),
+                        "DVD_VIDEO".into(),
+                        staging.join("1-dvd-video"),
+                        1,
+                    );
+                    job.state = JobState::Done;
+                    job.disc_hash = Some("AAAA".into());
+                    job.target = Some(filed);
+                    vec![job]
+                },
+                |tools| {
+                    fs::write(tools.join("unlock-once"), "").unwrap();
+                    fs::write(tools.join("disc-hash"), "AAAA").unwrap();
+                },
+            );
+            let wait = async {
+                while bench.engine.snapshot().jobs.len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), wait)
+                .await
+                .expect("the disc is looked at");
+
+            let job = bench.job_in(JobState::Done).await;
+
+            assert!(job.note.unwrap().contains("Already in the library"));
+            // Read once to see what it is; neither copied whole nor ripped.
+            let calls = fs::read_to_string(bench.tools().join("calls")).unwrap();
+            let calls: Vec<&str> = calls.lines().collect();
+            assert_eq!(calls, ["info disc"]);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_film_is_filed_without_the_bonus_features_that_would_not_rip() {
+            // The fake MakeMKV only ever produces the film, so each bonus
+            // feature asked for comes out wrong and fails its check.
+            let mut bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| fs::write(tools.join("extras"), "").unwrap(),
+            );
+
+            let job = bench.job_in(JobState::Done).await;
+
+            assert!(bench.movies.join(FILED_AS).is_file());
+            assert!(job.titles.len() > 1, "bonus features were wanted");
+            let missing = job.missing.expect("the job says what is missing");
+            assert!(
+                missing.contains(&format!(
+                    "{} of {} titles",
+                    job.titles.len() - 1,
+                    job.titles.len()
+                )),
+                "{missing}"
+            );
+            assert!(missing.contains("Extra 1"), "{missing}");
+            assert_eq!(bench.notices(), vec![NoticeKind::Failed, NoticeKind::Done]);
             bench.engine.shutdown();
         }
 

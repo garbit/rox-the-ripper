@@ -145,6 +145,13 @@ pub struct RipSummary {
     pub files: Vec<PathBuf>,
 }
 
+/// How long `makemkvcon` may take to exit once it has closed its output.
+const EXIT_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(30)
+};
+
 /// How long registering a key may take before `makemkvcon` is given up on.
 const REGISTER_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -711,7 +718,11 @@ impl MakeMkv {
             }
         }
         // The exit status is not trusted: MakeMKV's result is in its messages.
-        let _ = child.wait().await;
+        // It has said all it will; one that then does not exit is not
+        // waited for, and is stopped so it lets go of the drive.
+        if timeout(EXIT_WAIT, child.wait()).await.is_err() {
+            let _ = child.kill().await;
+        }
         Ok(())
     }
 }
@@ -1056,6 +1067,31 @@ echo 'MSG:5036,0,1,"Copy complete. 1 titles saved.","Copy complete. %1 titles sa
 
         assert_eq!(summary.saved, 1);
         assert_eq!(summary.files, [out.join("title_t00.mkv")]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_makemkv_that_will_not_exit_is_not_waited_for() {
+        let dir = tempfile::TempDir::new().unwrap();
+        // Says it is done, closes its output, and hangs about.
+        let makemkv = fake_makemkvcon(
+            dir.path(),
+            "echo 'MSG:5036,0,1,\"Copy complete.\",\"\",\"1\"'\nexec >&-\nexec sleep 30",
+        );
+        let mut lines = 0;
+        let cancel = CancellationToken::new();
+        let run = makemkv.run(
+            vec!["mkv".into()],
+            Duration::from_secs(20),
+            &cancel,
+            |_, _| lines += 1,
+        );
+
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("returned without waiting for it to exit")
+            .unwrap();
+        assert_eq!(lines, 1);
     }
 
     #[cfg(unix)]
