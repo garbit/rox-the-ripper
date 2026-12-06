@@ -70,6 +70,8 @@
           "Names and files rips for Plex or Jellyfin, with the TMDB id in the folder name",
           "Keeps only the audio and subtitle languages you choose",
           "Discs it is unsure about wait in a review list instead of stopping the queue",
+          "Name a film or a disc of TV episodes by hand when it cannot",
+          "Joins a film that came on several discs into one file",
           "Renames and files existing rips with Organise a folder",
           "Asks Plex or Jellyfin to scan as soon as a disc is filed",
           "Several drives at once, webhook notifications and a command-line tool"
@@ -93,15 +95,17 @@
           { "@type": "Question", "name": "Does it work with Blu-ray discs?",
             "acceptedAnswer": { "@type": "Answer", "text": "RoxTheRipper is built and tested with DVDs. MakeMKV can read Blu-ray discs, but RoxTheRipper has not been tested with them yet." } },
           { "@type": "Question", "name": "What happens when it cannot identify a disc?",
-            "acceptedAnswer": { "@type": "Answer", "text": "The disc is still ripped and waits in the Needs review list, so the stack of discs keeps moving. When you have a moment you pick the right film or episodes and it is filed." } },
+            "acceptedAnswer": { "@type": "Answer", "text": "The disc is still ripped and waits in the Needs review list, so the stack of discs keeps moving. When you have a moment you pick the right film, or give the series, season and episode numbers, and it is filed." } },
           { "@type": "Question", "name": "Does it rip TV series?",
-            "acceptedAnswer": { "@type": "Answer", "text": "Yes. TV discs are filed as episodes when the series, season and episode numbers are certain, and kept for review otherwise. This path has so far only been tested against simulated discs." } },
+            "acceptedAnswer": { "@type": "Answer", "text": "Yes. TV discs are filed as episodes when the series, season and episode numbers are certain, and kept for review otherwise, where you can choose the series and number the episodes yourself. This path has so far only been tested against simulated discs." } },
+          { "@type": "Question", "name": "What about a film that comes on two discs?",
+            "acceptedAnswer": { "@type": "Answer", "text": "RoxTheRipper can keep the first disc's rip until the next disc arrives and join the two into one file, without re-encoding. Joining uses MKVToolNix, which is free and installed separately." } },
           { "@type": "Question", "name": "What information leaves my computer?",
             "acceptedAnswer": { "@type": "Answer", "text": "Search terms such as a disc's name and running times go to TMDB using your own key. Only if you turn them on, a disc fingerprint goes to TheDiscDB, a scan request to your Jellyfin or Plex server and a short message to your webhook. Signing in with Plex happens on plex.tv. RoxTheRipper collects nothing about you." } },
           { "@type": "Question", "name": "Is it legal to rip my DVDs?",
             "acceptedAnswer": { "@type": "Answer", "text": "It depends on where you live. Copying discs, even ones you own, is unlawful in some countries; the United Kingdom, for example, has no private-copying exception. Checking that your use is lawful is your responsibility." } },
           { "@type": "Question", "name": "How much disk space do I need?",
-            "acceptedAnswer": { "@type": "Answer", "text": "Allow 5 to 8 GB per DVD in the staging folder, which should be on a disk inside the computer. Finished films are then moved to your library folder, which can be an external drive or network share." } },
+            "acceptedAnswer": { "@type": "Answer", "text": "Allow 5 to 8 GB per DVD in the staging folder, which should be on a disk inside the computer. RoxTheRipper checks there is room before it copies a disc. Finished films are then moved to your library folder, which can be an external drive or network share." } },
           { "@type": "Question", "name": "Does it work with Plex?",
             "acceptedAnswer": { "@type": "Answer", "text": "Yes. Choose Plex as the media server in Setup or Settings and files are named the way Plex reads them, for example The General (1926) {tmdb-961}. Sign in with Plex and your server scans for new discs after each one is filed. Plex support is new and has so far only been tested against a simulated Plex server. Emby has not been tested." } }
         ]
@@ -183,7 +187,7 @@
           installed, no drive is used and no file is touched. To rip your own discs, download the app.</p>
           <ul class="ticks">
             <li>Click <strong>Put in a disc</strong> and watch one go from Read to File in about half a minute</li>
-            <li>Open <strong>Needs review</strong> and pick the right film for a disc it wasn't sure about</li>
+            <li>Open <strong>Needs review</strong> and pick the right film, or number a disc of TV episodes, for discs it wasn't sure about</li>
             <li>Browse the <strong>Library</strong>, then tidy a folder of old rips with <strong>Organise a folder</strong></li>
             <li>Look round <strong>Settings</strong>, including the choice of Plex or Jellyfin</li>
           </ul>
@@ -291,21 +295,23 @@
           <h3>Unsure discs wait for you, not the other way round</h3>
           <p>
             When RoxTheRipper can't name a disc with confidence, it rips it anyway and puts it
-            under <strong>Needs review</strong>. Later, pick the right title and film from a short list of candidates
-            and it's filed. The next disc is never held up.
+            under <strong>Needs review</strong>. Later, pick the right film from a short list of candidates, or say which
+            series, season and episodes a TV disc holds, and it's filed. The next disc is never held up.
           </p>
           <ul class="ticks">
             <li>Flags discs with more than one cut, unclear labels or unknown TV episodes</li>
-            <li>Shows its best guess and why it wasn't sure</li>
-            <li>A rip whose files you delete yourself drops off the list</li>
+            <li>Shows its best guess and why it wasn't sure, ready for you to correct</li>
+            <li>Number a disc's episodes yourself, or in order with one click</li>
+            <li>Find any title's file to play it before you decide</li>
+            <li>Asks before it deletes or joins anything</li>
           </ul>
         </div>
         <figure class="window">
           <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
           <picture>
             <source srcset="img/review-dark.webp" media="(prefers-color-scheme: dark)">
-            <img src="img/review-light.webp" width="1600" height="1031" loading="lazy"
-                 alt="The Needs review screen asking which film a disc labelled SINTEL_SE is, with Sintel, Big Buck Bunny and Elephants Dream as candidates">
+            <img src="img/review-light.webp" width="1600" height="1224" loading="lazy"
+                 alt="The Needs review screen for a TV disc: The Lone Ranger (1949) is chosen as the series, season 2, and each of the disc's six titles has a box for its episode number">
           </picture>
         </figure>
       </article>
@@ -341,7 +347,9 @@
           </p>
           <ul class="ticks">
             <li>Films and TV episodes, with a preview of every new path</li>
-            <li>Files it can't place stay where they are</li>
+            <li>Put any row right yourself: choose the film or episode, rename it, or leave it where it is</li>
+            <li>File the ones that are ready now and carry on with the rest</li>
+            <li>Shows what it's reading as it goes, and can be stopped</li>
             <li>One click to undo the last organise</li>
           </ul>
         </div>
@@ -350,7 +358,7 @@
           <picture>
             <source srcset="img/organise-dark.webp" media="(prefers-color-scheme: dark)">
             <img src="img/organise-light.webp" width="1600" height="1031" loading="lazy"
-                 alt="Organise a folder previewing 16 files: The Gold Rush, Sherlock Jr., Safety Last! and two episodes of The Lone Ranger, each with the path it will be filed under">
+                 alt="Organise a folder previewing 19 files, 5 of them ready to file: The Gold Rush, Sherlock Jr., Safety Last! and an episode of The Lone Ranger, each with the path it will be filed under and buttons to change, rename or leave it">
           </picture>
         </figure>
       </article>
@@ -360,19 +368,45 @@
           <h3>Several drives at once</h3>
           <p>
             Plug in more than one drive and RoxTheRipper rips a disc in each at the same time.
-            Every drive gets its own progress, Stop and Open tray, and each tray opens when its disc is done.
+            The drives sit side by side, each named by its maker and model, with its own progress, Stop and Open tray.
+            Each tray opens when its disc is done.
           </p>
         </div>
-        <figure class="window window--crop">
+        <figure class="window">
+          <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
           <picture>
             <source srcset="img/drives-dark.webp" media="(prefers-color-scheme: dark)">
-            <img src="img/drives-light.webp" width="1600" height="662" loading="lazy"
-                 alt="The Drives list: one drive ripping The General (1926), one finished with Sherlock Jr. (1924) and one ready for a disc">
+            <img src="img/drives-light.webp" width="1600" height="1031" loading="lazy"
+                 alt="The Rip screen with three drives side by side: an ASUS drive copying The General (1926), an LG drive whose disc is done, and a Pioneer drive ready for a disc">
           </picture>
         </figure>
       </article>
 
       <article class="feature">
+        <div class="feature__text">
+          <h3>Films on two discs, joined into one</h3>
+          <p>
+            Some long films come split over two or more discs. RoxTheRipper keeps the first disc's rip until the next one
+            arrives, joins them end to end and files a single film. Picture and sound are copied as they are, not re-encoded.
+          </p>
+          <ul class="ticks">
+            <li>Suggests waiting when a rip runs well short of the film it's named as</li>
+            <li>The joined file's length is checked before it's filed</li>
+            <li>History shows which discs went into each film</li>
+          </ul>
+          <p class="small">Joining uses <a href="https://mkvtoolnix.download">MKVToolNix</a>, which is free and installed separately.</p>
+        </div>
+        <figure class="window">
+          <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
+          <picture>
+            <source srcset="img/join-dark.webp" media="(prefers-color-scheme: dark)">
+            <img src="img/join-light.webp" width="1600" height="1224" loading="lazy"
+                 alt="Needs review asking whether a 39-minute rip is the next disc of The General (1926), which is waiting with 40 minutes so far, with a Join and file button">
+          </picture>
+        </figure>
+      </article>
+
+      <article class="feature feature--flip">
         <div class="feature__text">
           <h3>Jellyfin or Plex, your choice</h3>
           <p>
@@ -408,8 +442,24 @@
           <p>Optionally ask <a href="https://thediscdb.com">TheDiscDB</a> what each title is, to name discs with useless labels, number episodes and file alternate cuts as versions.</p>
         </div>
         <div class="card">
-          <h3>Library refresh</h3>
-          <p>Connect your Jellyfin or Plex server and new discs appear in it within a minute or so of being filed.</p>
+          <h3>One bad title doesn't cost the disc</h3>
+          <p>If one title can't be read, the rest are still ripped and filed, and the disc's entry says which are missing.</p>
+        </div>
+        <div class="card">
+          <h3>Room checked first</h3>
+          <p>Before copying, the disc's size is compared with the space in the staging folder, so a rip never dies halfway for lack of room.</p>
+        </div>
+        <div class="card">
+          <h3>Slow discs unlocked once</h3>
+          <p>Some DVDs take ten minutes to unlock, and normally that happens twice. An optional setting copies the whole disc first, so it happens once.</p>
+        </div>
+        <div class="card">
+          <h3>Libraries on a NAS</h3>
+          <p>Films are filed straight onto a network share. On a Mac, if the share drops out, rips wait and RoxTheRipper reconnects it.</p>
+        </div>
+        <div class="card">
+          <h3>Typos forgiven</h3>
+          <p>Searching for a film by hand finds it despite typos, missing accents and punctuation: "amelie", "spiderman".</p>
         </div>
         <div class="card">
           <h3>Webhook notifications</h3>
@@ -648,12 +698,19 @@ rox-cli file ep.mkv --series 31179 --season 2 --episode 3</code></pre>
         <details>
           <summary>What happens when it can't work out what a disc is?</summary>
           <p>The disc is still ripped and waits under <strong>Needs review</strong>, so the stack keeps moving. When you have a moment
-          you pick the right film or episodes and it's filed. If TheDiscDB is off, the Review screen can turn it on and look up that rip.</p>
+          you pick the right film, or give the series, season and episode numbers, and it's filed. If TheDiscDB is off, the Review screen can turn it on and look up that rip.</p>
         </details>
         <details>
           <summary>Does it rip TV series?</summary>
-          <p>Yes. TV discs are filed as episodes when the series, season and episode numbers are certain, and kept for review otherwise.
+          <p>Yes. TV discs are filed as episodes when the series, season and episode numbers are certain, and kept for review otherwise,
+          where you can choose the series and number the episodes yourself.
           This is so far tested only with simulated discs: see <a href="#tested">what's been tested</a>.</p>
+        </details>
+        <details>
+          <summary>What about a film that comes on two discs?</summary>
+          <p>RoxTheRipper can keep the first disc's rip until the next disc arrives and join the two into one file, without
+          re-encoding. A rip that runs well short of its film is offered this choice. Joining uses
+          <a href="https://mkvtoolnix.download">MKVToolNix</a>, which is free and installed separately.</p>
         </details>
         <details>
           <summary>Does it work with Plex?</summary>
@@ -672,13 +729,15 @@ rox-cli file ep.mkv --series 31179 --season 2 --episode 3</code></pre>
         </details>
         <details>
           <summary>How much disk space do I need?</summary>
-          <p>Allow 5 to 8 GB per DVD in the staging folder, which should be on a disk inside the computer. Finished rips are then
+          <p>Allow 5 to 8 GB per DVD in the staging folder, which should be on a disk inside the computer. RoxTheRipper checks
+          there's room before it copies a disc. Finished rips are then
           moved to your library, which can be an external drive or a network share.</p>
         </details>
         <details>
           <summary>MakeMKV says its trial has run out. What now?</summary>
-          <p>MakeMKV stops reading discs when its evaluation period ends. Install the current version of MakeMKV, or register it in
-          MakeMKV itself (Help → Register), then click <strong>Check again</strong> in Setup.</p>
+          <p>MakeMKV's free beta key runs out every month or two, and RoxTheRipper tells you when it has. A disc MakeMKV refuses
+          stays in the drive. Paste the new key into Setup (<strong>Enter a MakeMKV key</strong>), or install the current version
+          of MakeMKV, then click <strong>Check again</strong> and the disc is ripped.</p>
         </details>
         <details>
           <summary>What if the app closes, or my Mac sleeps, during a rip?</summary>

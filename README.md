@@ -157,13 +157,28 @@ otherwise. Trailers for other films and "play all" titles are left out.
 ### Discs it is not sure about
 
 A disc RoxTheRipper cannot name with confidence is still ripped and waits
-under **Needs review**, where you pick the right film or episodes and it is
-filed. A rip whose files you delete yourself drops out of the list.
+under **Needs review**, where you pick the right film and it is filed. For a
+TV disc you choose the series and season and give each title its episode
+number (or number them in order with one click). A rip whose files you delete
+yourself drops out of the list.
+
+### Films on several discs
+
+A long film split over two or more discs can be joined into one file. Name
+the first disc's rip in Needs review and choose to keep it for the next disc;
+when that disc is ripped it is joined onto the end and the whole film is
+filed once. The picture and sound are copied as they are, not re-encoded, and
+the joined file's length is checked before it is filed. Joining needs
+[MKVToolNix](https://mkvtoolnix.download), installed separately
+(`brew install mkvtoolnix` on a Mac).
 
 ### Files you ripped earlier
 
-**Organise** files a folder of existing rips. It shows a preview first and
-changes nothing until you approve it, and the move can be undone.
+**Organise a folder** files a folder of existing rips. It shows a preview
+first and changes nothing until you approve it, and the move can be undone.
+Any row of the preview can be put right by hand: choose the film or episode,
+rename the file, or leave it where it is. Files that are ready can be moved
+while the rest wait for an answer.
 
 ### TheDiscDB
 
