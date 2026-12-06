@@ -295,7 +295,6 @@ function DriveRow({
   const ctx = context(drive.index, action.busy, run);
   const scene = held ? heldDrive(drive, held, ctx) : sceneFor(activity, ctx);
   const job = !held && activity.kind === "working" ? state.jobs.find((j) => j.id === activity.job_id) : undefined;
-  const step = job ? stepOf(job) : null;
   const naming = job != null && canNameNow(job);
   const figures = scene.stats?.map(([name, value]) => figure(name, value)).join(" · ");
   return (
@@ -314,7 +313,6 @@ function DriveRow({
           </span>
           <span className="stage__eyebrow">
             {scene.eyebrow ?? ""}
-            {step != null && ` · step ${step} of 5`}
           </span>
           {(scene.wantsYou || naming) && <Chip tone="warn">Needs you</Chip>}
         </div>
@@ -326,6 +324,11 @@ function DriveRow({
         {action.error && <p className="stage__error">{action.error}</p>}
       </div>
       <div className="driverow__actions">{scene.actions}</div>
+      {/* The same five steps as the big panel has, along the foot of the row. */}
+      <RipSteps
+        job={job}
+        done={!held && activity.kind === "disc_finished" ? stepsDone(state.jobs.find((j) => j.id === activity.job_id)) : 0}
+      />
       {naming && job && <NameWhileRipping job={job} />}
     </li>
   );
@@ -343,11 +346,6 @@ function figure(name: string, value: string): string {
   if (name === "Time so far") return `${value} so far`;
   if (name === "Speed" && value === "…") return "";
   return value;
-}
-
-/** Which of the five steps a disc is at, from 1. */
-function stepOf(job: Job): number {
-  return job.state === "scanning" ? 1 : job.state === "identifying" ? 2 : job.state === "ripping" ? 3 : 4;
 }
 
 /** A drive's row while something holds every drive: what is in it, and its tray. */

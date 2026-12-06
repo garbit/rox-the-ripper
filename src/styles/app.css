@@ -3235,3 +3235,15 @@ a.demo-download__btn {
 .now--filing + .now {
   margin-top: 6px;
 }
+
+/* Rip, several drives: each row keeps the five steps along its foot, a
+   little smaller than the big panel's. */
+.driverow .ripsteps {
+  margin: 12px 0 0;
+  padding-top: 12px;
+}
+
+.driverow .ripstep {
+  gap: 4px;
+  font-size: 11.5px;
+}
