@@ -72,6 +72,7 @@
           "Discs it is unsure about wait in a review list instead of stopping the queue",
           "Name a film or a disc of TV episodes by hand when it cannot",
           "Joins a film that came on several discs into one file",
+          "Files finished rips in the background, up to three at once, while the next disc is ripped",
           "Renames and files existing rips with Organise a folder",
           "Asks Plex or Jellyfin to scan as soon as a disc is filed",
           "Several drives at once, webhook notifications and a command-line tool"
@@ -157,7 +158,7 @@
       <a class="window window--hero window--link" href="demo/" aria-label="Open the demo, which plays example discs in your browser">
         <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
         <video class="window__video" width="1440" height="900" autoplay muted loop playsinline preload="metadata"
-               aria-label="A 20-second recording, partly sped up: a disc goes in and is read, RoxTheRipper looks it up on TMDB and matches it to The General (1926), showing its poster, copies it and files it, and the film then appears in the Library">
+               aria-label="A 20-second recording, partly sped up: a disc goes in and is read, RoxTheRipper looks it up on TMDB and matches it to The General (1926), showing its poster, copies it, then files it in the background while the tray is ready for the next disc, and the film appears in the Library">
           <source src="img/demo-dark.mp4" type="video/mp4" media="(prefers-color-scheme: dark)">
           <source src="img/demo-light.mp4" type="video/mp4">
         </video>
@@ -390,6 +391,30 @@
 
       <article class="feature">
         <div class="feature__text">
+          <h3>Filing never holds up the next disc</h3>
+          <p>
+            As soon as a disc is copied the tray opens for the next one, while the finished rip is moved into your
+            library in the background. A slow copy to a network share doesn't keep the drive waiting.
+          </p>
+          <ul class="ticks">
+            <li>Up to three rips are filed at once, each with its own progress and Stop</li>
+            <li>The sidebar shows filing from every screen, so you always know something is still on its way</li>
+            <li>Quitting part-way asks first, and a rip that wasn't filed is kept and filed next time</li>
+            <li>The Rip screen says how the last disc went: filed, needs a look, or failed and why</li>
+          </ul>
+        </div>
+        <figure class="window">
+          <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
+          <picture>
+            <source srcset="img/filing-dark.webp" media="(prefers-color-scheme: dark)">
+            <img src="img/filing-light.webp" width="1600" height="1032" loading="lazy"
+                 alt="The Rip screen ready for the next disc while three films are filed in the library below it, each with a progress bar and a Stop button; the sidebar reads Filing 28%, 4 rips">
+          </picture>
+        </figure>
+      </article>
+
+      <article class="feature feature--flip">
+        <div class="feature__text">
           <h3>Films on two discs, joined into one</h3>
           <p>
             Some long films come split over two or more discs. RoxTheRipper keeps the first disc's rip until the next one
@@ -412,7 +437,7 @@
         </figure>
       </article>
 
-      <article class="feature feature--flip">
+      <article class="feature">
         <div class="feature__text">
           <h3>Jellyfin or Plex, your choice</h3>
           <p>
@@ -616,7 +641,7 @@
           <figure class="window window--crop">
             <picture>
               <source srcset="img/identifying-dark.webp" media="(prefers-color-scheme: dark)">
-              <img src="img/identifying-light.webp" width="1600" height="967" loading="lazy"
+              <img src="img/identifying-light.webp" width="1600" height="984" loading="lazy"
                    alt="The first disc going in: The General is being looked up on TMDB, at step 2 of 5">
             </picture>
           </figure>
