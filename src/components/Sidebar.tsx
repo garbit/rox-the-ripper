@@ -92,6 +92,24 @@ function severalLine(status: Status, jobs: Job[]): ReturnType<typeof nowLine> | 
   };
 }
 
+/**
+ * Rips on their way into the library, for a strip of their own above the
+ * drive's: it shows on every screen, so nobody quits half-way through a
+ * move without knowing one was under way.
+ */
+function filingLine(jobs: Job[], progress: Record<string, Progress>): { text: string; fraction: number | null } | null {
+  const moving = jobs.filter((job) => job.state === "moving");
+  if (moving.length === 0) return null;
+  const done = moving.map((job) => (progress[job.id]?.stage === "move" ? (progress[job.id]?.fraction ?? 0) : 0));
+  const fraction = done.reduce((sum, f) => sum + f, 0) / moving.length;
+  const one = moving.length === 1 ? moving[0] : undefined;
+  return {
+    // The figure first: a long title is cut short, and the figure must not be.
+    text: `Filing ${percent(fraction)} · ${one ? jobName(one) : `${moving.length} rips`}`,
+    fraction,
+  };
+}
+
 export function Sidebar() {
   const { state, view, go } = useApp();
   const waiting = reviewQueue(state.jobs).length;
@@ -100,6 +118,8 @@ export function Sidebar() {
   const { activity } = state.status;
   const job = activity.kind === "working" ? state.jobs.find((j) => j.id === activity.job_id) : undefined;
   const now = severalLine(state.status, state.jobs) ?? nowLine(state.status, job, job ? state.progress[job.id] : undefined);
+
+  const filing = filingLine(state.jobs, state.progress);
 
   const link = (item: Item) => (
     <li key={item.view}>
@@ -134,6 +154,15 @@ export function Sidebar() {
         <ul>{MAIN.map(link)}</ul>
         <ul className="nav__foot">{FOOT.map(link)}</ul>
       </nav>
+      {filing && (
+        <button type="button" className="now now--busy now--filing" onClick={() => go("rip")} title="Go to Rip">
+          <span className="now__light" aria-hidden="true" />
+          <span className="now__text">{filing.text}</span>
+          <span className="now__bar" aria-hidden="true">
+            <span style={{ width: `${(filing.fraction ?? 0) * 100}%` }} />
+          </span>
+        </button>
+      )}
       <button
         type="button"
         className={`now now--${now.tone}`}

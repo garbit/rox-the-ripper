@@ -181,11 +181,13 @@ fn decline_legal(handle: AppHandle, app: State<'_, App>) {
 /// Menu id of the app's own Quit item, which asks first during a rip.
 const QUIT: &str = "quit";
 
-/// Quit, unless a disc is being read: then ask first, as quitting stops the
-/// rip and the disc has to be ripped again from the start.
+/// Quit, unless a disc is being read or a rip is on its way into the
+/// library: then ask first. Quitting stops a rip, which has to start again
+/// from the disc; it stops a move too, which starts again from the rip.
 fn quit_when_sure(app: &AppHandle) {
     let state = app.state::<App>();
-    if !state.engine.is_busy() {
+    let ripping = state.engine.is_busy();
+    if !ripping && !state.engine.is_filing() {
         app.exit(0);
         return;
     }
@@ -197,16 +199,28 @@ fn quit_when_sure(app: &AppHandle) {
         let _ = window.set_focus();
     }
     let handle = app.clone();
-    app.dialog()
-        .message(
+    let (title, message, stay) = if ripping {
+        (
+            "A disc is being ripped",
             "Quitting stops the rip and deletes what has been copied so far. \
              The disc is ripped again from the start next time.",
+            "Keep ripping",
         )
-        .title("A disc is being ripped")
+    } else {
+        (
+            "A rip is being filed",
+            "It is part-way into the library. Quitting stops that; the rip is kept, \
+             and is filed from the start when RoxTheRipper is next opened.",
+            "Keep filing",
+        )
+    };
+    app.dialog()
+        .message(message)
+        .title(title)
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
             "Stop and quit".to_owned(),
-            "Keep ripping".to_owned(),
+            stay.to_owned(),
         ))
         .show(move |stop| {
             handle
@@ -1456,9 +1470,9 @@ pub fn run() {
         if let RunEvent::ExitRequested {
             code: None, api, ..
         } = &event
-            && app.state::<App>().engine.is_busy()
+            && (app.state::<App>().engine.is_busy() || app.state::<App>().engine.is_filing())
         {
-            // Asked to quit by some other route mid-rip: ask first.
+            // Asked to quit by some other route mid-rip or mid-move: ask first.
             api.prevent_exit();
             quit_when_sure(app);
         }

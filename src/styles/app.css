@@ -3226,3 +3226,12 @@ a.demo-download__btn {
   align-items: center;
   gap: 12px;
 }
+
+/* Sidebar: rips being filed, above the drive's own strip. */
+.now--filing {
+  margin-top: 10px;
+}
+
+.now--filing + .now {
+  margin-top: 6px;
+}
