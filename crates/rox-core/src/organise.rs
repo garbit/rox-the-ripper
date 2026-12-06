@@ -8,17 +8,18 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::classify::{DiscKind, DropReason, TitleFacts, classify};
 use crate::identify::{
     EpisodeFileEvidence, EpisodeTitle, LabelInfo, Metadata, MetadataError, MovieCandidate,
-    MovieEvidence, SeriesSummary, TvDoubt, TvEvidence, TvIdentification, TvMetadata,
+    MovieEvidence, MovieSummary, SeriesSummary, TvDoubt, TvEvidence, TvIdentification, TvMetadata,
     identify_episode_file, identify_movie, identify_tv, parse_label,
 };
+use crate::jobs::MovieChoice;
 use crate::library::{
     Journal, JournalEntry, MediaServer, MoveError, MoveOutcome, MovieName, SeriesName, UndoOutcome,
-    already_filed, find_episode_code, last_filed_episode, move_into_library,
+    already_filed, find_episode_code, last_filed_episode, move_into_library, sanitize_component,
 };
 use crate::source::{FolderItem, FolderScan, MediaFile};
 
@@ -434,6 +435,218 @@ impl<M: Metadata + TvMetadata> Planner<'_, M> {
             note,
         })
     }
+}
+
+/// A person's own answer for one file of a plan, in place of what the
+/// planner worked out.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Correction {
+    /// File it as this film.
+    Film { choice: MovieChoice },
+    /// File it as this episode of a series, or as a run of episodes ending
+    /// at `last_episode`.
+    Episode {
+        series_id: u64,
+        season: u32,
+        episode: u32,
+        #[serde(default)]
+        last_episode: Option<u32>,
+    },
+    /// Keep the destination folder but give the file this name. The
+    /// file's own extension is kept.
+    Rename { name: String },
+    /// Leave the file where it is.
+    Leave,
+}
+
+/// Why a correction could not be made.
+#[derive(Debug, thiserror::Error)]
+pub enum CorrectionError {
+    #[error("that file is not in this preview; read the folder again")]
+    NotInPlan,
+    #[error("this file cannot be read, so it is never moved")]
+    Unreadable,
+    #[error("choose what the file is before renaming it")]
+    NothingToRename,
+    #[error("type a name for the file")]
+    EmptyName,
+    #[error("season {0} has no episode {1} on TMDB")]
+    NoSuchEpisode(u32, u32),
+    #[error(transparent)]
+    Metadata(#[from] MetadataError),
+}
+
+/// Apply a person's `correction` to the proposal for `source`, and return
+/// the proposal as it now stands. A file given an answer is ready to file,
+/// unless something is already at its destination or another file of this
+/// plan is going there.
+pub async fn correct(
+    plan: &mut OrganisePlan,
+    source: &Path,
+    correction: Correction,
+    meta: &impl TvMetadata,
+    libraries: Libraries<'_>,
+) -> Result<Proposal, CorrectionError> {
+    let index = plan
+        .proposals
+        .iter()
+        .position(|p| p.source == source)
+        .ok_or(CorrectionError::NotInPlan)?;
+    let current = &plan.proposals[index];
+    if current.status == ProposalStatus::Unreadable {
+        return Err(CorrectionError::Unreadable);
+    }
+    let extension = extension_of(source);
+    let mut next = current.clone();
+    next.note = None;
+
+    match correction {
+        Correction::Leave => {
+            next.status = ProposalStatus::Skipped;
+            next.target = None;
+            next.note = Some("you chose to leave this where it is".to_owned());
+            plan.proposals[index] = next.clone();
+            return Ok(next);
+        }
+        Correction::Film { choice } => {
+            next.target = Some(
+                MovieName {
+                    title: &choice.title,
+                    year: choice.year,
+                    tmdb_id: choice.tmdb_id,
+                    server: libraries.server,
+                }
+                .file_path(libraries.movies, None, extension),
+            );
+            // Keep what the planner knew about this film (its running time)
+            // when it was among the suggestions.
+            let known = next
+                .candidates
+                .iter()
+                .position(|c| c.movie.id == choice.tmdb_id);
+            let chosen = match known {
+                Some(at) => next.candidates.remove(at),
+                None => MovieCandidate {
+                    movie: MovieSummary {
+                        id: choice.tmdb_id,
+                        title: choice.title.clone(),
+                        original_title: None,
+                        original_language: None,
+                        year: choice.year,
+                        popularity: 0.0,
+                        vote_count: 0,
+                        poster_path: choice.poster_path.clone(),
+                        overview: None,
+                    },
+                    runtime_mins: None,
+                    score: 1.0,
+                    title_score: 1.0,
+                    runtime_delta_mins: None,
+                },
+            };
+            next.candidates.insert(0, chosen);
+            next.tv = None;
+        }
+        Correction::Episode {
+            series_id,
+            season,
+            episode,
+            last_episode,
+        } => {
+            let series = meta.series(series_id).await?.summary();
+            let listed = meta.season(series_id, season).await?;
+            let Some(first) = listed.episodes.iter().find(|e| e.number == episode) else {
+                return Err(CorrectionError::NoSuchEpisode(season, episode));
+            };
+            let last_episode = last_episode.filter(|last| *last > episode);
+            if let Some(last) = last_episode
+                && !listed.episodes.iter().any(|e| e.number == last)
+            {
+                return Err(CorrectionError::NoSuchEpisode(season, last));
+            }
+            // A run of episodes is named by its first only when it has one name.
+            let name = if last_episode.is_none() {
+                first.name.as_deref()
+            } else {
+                None
+            };
+            next.target = Some(
+                SeriesName {
+                    title: &series.name,
+                    year: series.year,
+                    tmdb_id: series.id,
+                    server: libraries.server,
+                }
+                .episode_path(
+                    libraries.shows,
+                    season,
+                    episode,
+                    last_episode,
+                    name,
+                    extension,
+                ),
+            );
+            next.tv = Some(TvMatch {
+                series: Some(series),
+                season: Some(season),
+                episode: Some(episode),
+                last_episode,
+                doubts: Vec::new(),
+            });
+            next.candidates.clear();
+        }
+        Correction::Rename { name } => {
+            let Some(target) = &next.target else {
+                return Err(CorrectionError::NothingToRename);
+            };
+            let typed = name.trim();
+            let typed = typed
+                .strip_suffix(&format!(".{extension}"))
+                .unwrap_or(typed)
+                .trim();
+            if typed.trim_matches(['.', ' ']).is_empty() {
+                return Err(CorrectionError::EmptyName);
+            }
+            let clean = sanitize_component(typed);
+            let file = if extension.is_empty() {
+                clean
+            } else {
+                format!("{clean}.{extension}")
+            };
+            next.target = Some(target.with_file_name(file));
+        }
+    }
+
+    let target = next
+        .target
+        .clone()
+        .expect("every answer above sets a target");
+    let taken_here = plan.proposals.iter().enumerate().any(|(at, other)| {
+        at != index
+            && other.status == ProposalStatus::Ready
+            && other.target.as_ref() == Some(&target)
+    });
+    let in_library = if next.tv.is_some() {
+        already_filed(&target).is_some()
+    } else {
+        target.exists()
+    };
+    (next.status, next.note) = if in_library {
+        (
+            ProposalStatus::Conflict,
+            Some("a file is already at the destination".to_owned()),
+        )
+    } else if taken_here {
+        (
+            ProposalStatus::Conflict,
+            Some("another file in this folder is already going there".to_owned()),
+        )
+    } else {
+        (ProposalStatus::Ready, None)
+    };
+    plan.proposals[index] = next.clone();
+    Ok(next)
 }
 
 /// What happened to one proposal when the plan was applied.
@@ -1341,5 +1554,180 @@ mod tests {
         let report = apply_plan(&plan, a.libraries(), &a.journals, &mut |_, _, _| {}).unwrap();
         assert!(matches!(report.files[0].result, Applied::Failed { .. }));
         assert!(film.exists());
+    }
+
+    fn guessed(files: &[&str]) -> OrganisePlan {
+        OrganisePlan {
+            root: ROOT.into(),
+            proposals: files
+                .iter()
+                .map(|f| {
+                    Proposal::plain(
+                        &PathBuf::from(ROOT).join(f),
+                        ProposalStatus::NeedsChoice,
+                        "not certain enough to file without a check",
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn thing() -> Correction {
+        Correction::Film {
+            choice: MovieChoice {
+                tmdb_id: 9100,
+                title: "The Thing".into(),
+                year: Some(1982),
+                poster_path: None,
+            },
+        }
+    }
+
+    const THING: &str =
+        "/library/Movies/The Thing (1982) [tmdbid-9100]/The Thing (1982) [tmdbid-9100].mkv";
+
+    #[tokio::test]
+    async fn a_film_chosen_by_hand_is_ready_to_file() {
+        let mut plan = guessed(&["DISC/title_t00.mkv"]);
+        let source = PathBuf::from(ROOT).join("DISC/title_t00.mkv");
+        let row = correct(&mut plan, &source, thing(), &shows(), libraries())
+            .await
+            .unwrap();
+        assert_eq!(row.status, ProposalStatus::Ready);
+        assert_eq!(row.target, Some(PathBuf::from(THING)));
+        assert_eq!(row.candidates[0].movie.id, 9100);
+        assert_eq!(row.note, None);
+        assert_eq!(plan.proposals[0], row);
+    }
+
+    #[tokio::test]
+    async fn a_rename_keeps_the_folder_and_the_extension() {
+        let mut plan = guessed(&["DISC/title_t00.mkv"]);
+        let source = PathBuf::from(ROOT).join("DISC/title_t00.mkv");
+        correct(&mut plan, &source, thing(), &shows(), libraries())
+            .await
+            .unwrap();
+        let rename = |name: &str| Correction::Rename { name: name.into() };
+        let row = correct(
+            &mut plan,
+            &source,
+            rename(" The Thing - Director's Cut.mkv "),
+            &shows(),
+            libraries(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            row.target,
+            Some(PathBuf::from(
+                "/library/Movies/The Thing (1982) [tmdbid-9100]/The Thing - Director's Cut.mkv"
+            ))
+        );
+        assert_eq!(row.status, ProposalStatus::Ready);
+        for empty in ["", "  ", ".mkv"] {
+            let refused = correct(&mut plan, &source, rename(empty), &shows(), libraries()).await;
+            assert!(
+                matches!(refused, Err(CorrectionError::EmptyName)),
+                "{empty:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_with_no_destination_cannot_be_renamed() {
+        let mut plan = guessed(&["DISC/title_t00.mkv"]);
+        let source = PathBuf::from(ROOT).join("DISC/title_t00.mkv");
+        let refused = correct(
+            &mut plan,
+            &source,
+            Correction::Rename {
+                name: "Film".into(),
+            },
+            &shows(),
+            libraries(),
+        )
+        .await;
+        assert!(matches!(refused, Err(CorrectionError::NothingToRename)));
+    }
+
+    #[tokio::test]
+    async fn an_episode_chosen_by_hand_is_filed_under_its_series() {
+        let mut plan = guessed(&["holiday.mkv"]);
+        let source = PathBuf::from(ROOT).join("holiday.mkv");
+        let episode = |episode, last_episode| Correction::Episode {
+            series_id: 100,
+            season: 2,
+            episode,
+            last_episode,
+        };
+        let row = correct(&mut plan, &source, episode(3, None), &shows(), libraries())
+            .await
+            .unwrap();
+        assert_eq!(row.status, ProposalStatus::Ready);
+        assert_eq!(
+            row.target,
+            Some(PathBuf::from(
+                "/library/Shows/Friends (1994) [tmdbid-100]/Season 02/Friends (1994) S02E03.mkv"
+            ))
+        );
+        let tv = row.tv.unwrap();
+        assert_eq!((tv.season, tv.episode), (Some(2), Some(3)));
+        assert_eq!(tv.series.unwrap().name, "Friends");
+
+        let missing = correct(&mut plan, &source, episode(30, None), &shows(), libraries()).await;
+        assert!(matches!(
+            missing,
+            Err(CorrectionError::NoSuchEpisode(2, 30))
+        ));
+        let double = correct(
+            &mut plan,
+            &source,
+            episode(3, Some(4)),
+            &shows(),
+            libraries(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            double
+                .target
+                .unwrap()
+                .ends_with("Friends (1994) S02E03-E04.mkv")
+        );
+    }
+
+    #[tokio::test]
+    async fn two_files_chosen_as_one_film_do_not_both_go() {
+        let mut plan = guessed(&["A/title_t00.mkv", "B/title_t00.mkv"]);
+        for folder in ["A", "B"] {
+            let source = PathBuf::from(ROOT).join(folder).join("title_t00.mkv");
+            correct(&mut plan, &source, thing(), &shows(), libraries())
+                .await
+                .unwrap();
+        }
+        assert_eq!(plan.proposals[0].status, ProposalStatus::Ready);
+        assert_eq!(plan.proposals[1].status, ProposalStatus::Conflict);
+        assert_eq!(plan.count(ProposalStatus::Ready), 1);
+    }
+
+    #[tokio::test]
+    async fn a_file_can_be_left_where_it_is_and_unreadable_ones_are_never_moved() {
+        let mut plan = guessed(&["A/title_t00.mkv"]);
+        let source = PathBuf::from(ROOT).join("A/title_t00.mkv");
+        correct(&mut plan, &source, thing(), &shows(), libraries())
+            .await
+            .unwrap();
+        let row = correct(&mut plan, &source, Correction::Leave, &shows(), libraries())
+            .await
+            .unwrap();
+        assert_eq!(row.status, ProposalStatus::Skipped);
+        assert_eq!(row.target, None);
+
+        plan.proposals[0].status = ProposalStatus::Unreadable;
+        let refused = correct(&mut plan, &source, thing(), &shows(), libraries()).await;
+        assert!(matches!(refused, Err(CorrectionError::Unreadable)));
+        let elsewhere = PathBuf::from(ROOT).join("nowhere.mkv");
+        let refused = correct(&mut plan, &elsewhere, thing(), &shows(), libraries()).await;
+        assert!(matches!(refused, Err(CorrectionError::NotInPlan)));
     }
 }

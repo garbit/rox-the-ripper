@@ -85,7 +85,7 @@ export function History() {
           </div>
           <ul className="list list--jobs">
             {group.jobs.map((job) => (
-              <JobRow key={job.id} job={job} showDay={false} />
+              <JobRow key={job.id} job={job} showDay={false} showTiming />
             ))}
           </ul>
         </section>

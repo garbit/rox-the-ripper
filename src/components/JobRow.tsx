@@ -1,5 +1,5 @@
 import { reviewHeadline } from "../lib/copy";
-import { dayLabel, jobName, percent, relativeTo, tidyPath, timeOfDay } from "../lib/format";
+import { dayLabel, jobName, percent, relativeTo, ripTime, tidyPath, timeOfDay } from "../lib/format";
 import { useApp } from "../lib/store";
 import type { Job, Progress } from "../lib/types";
 import type { IconName } from "./Icon";
@@ -88,7 +88,16 @@ function when(job: Job): string {
   return day === "Today" ? timeOfDay(job.created_at) : day;
 }
 
-export function JobRow({ job, showDay = true }: { job: Job; showDay?: boolean }) {
+export function JobRow({
+  job,
+  showDay = true,
+  showTiming = false,
+}: {
+  job: Job;
+  showDay?: boolean;
+  /** Add how long the rip took, where that was recorded. */
+  showTiming?: boolean;
+}) {
   const { state, backend, go } = useApp();
   const action = useAction();
   // A disc joined onto an earlier one shows the film that disc was filed as.
@@ -96,6 +105,7 @@ export function JobRow({ job, showDay = true }: { job: Job; showDay?: boolean })
   const filedAs = job.target ?? (onto?.state === "done" ? onto.target : null);
   const status = jobStatus(job, state.progress[job.id]);
   const text = action.error ?? detail(job, state.settings.movies_dir);
+  const timing = showTiming ? ripTime(job) : null;
   // As the app decides: a film named and still on disk, or a rip whose every
   // remaining file already knows where it goes (episodes).
   const ripped = job.titles.filter((t) => t.file != null);
@@ -128,6 +138,7 @@ export function JobRow({ job, showDay = true }: { job: Job; showDay?: boolean })
             {text}
           </div>
         )}
+        {timing && <div className="jobrow__timing">{timing}</div>}
       </div>
       <div className="jobrow__side">
         {job.state === "done" && filedAs && <RevealButton path={filedAs} label="Show" />}

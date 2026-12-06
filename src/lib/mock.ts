@@ -157,7 +157,10 @@ function done(id: string, ago: number, f: Film, extra: Partial<Job> = {}): Job {
     disc_name: f.title,
     choice: choice(f),
     target: filedAt(f),
-    finished_at: NOW - ago + 1500,
+    // Read and identified in about 4 minutes, copied in about 22.
+    rip_started_at: NOW - ago + 250,
+    ripped_at: NOW - ago + 1580,
+    finished_at: NOW - ago + 1640,
     ...extra,
   });
 }
@@ -1144,6 +1147,63 @@ export function mockBackend(): Backend {
         },
         1200,
       );
+    },
+    organiseCorrect(source, correction) {
+      const plan = lastPlan;
+      const at = plan?.proposals.findIndex((p) => p.source === source) ?? -1;
+      if (!plan || at < 0) return Promise.reject("Read the folder again first: the preview is out of date.");
+      const row = { ...plan.proposals[at]! };
+      const ext = source.match(/\.[^./]+$/)?.[0] ?? "";
+      if (correction.kind === "leave") {
+        Object.assign(row, { status: "skipped", target: null, note: "you chose to leave this where it is" });
+      } else if (correction.kind === "film") {
+        const { choice } = correction;
+        const name = `${choice.title}${choice.year ? ` (${choice.year})` : ""} [tmdbid-${choice.tmdb_id}]`;
+        const known = row.candidates.find((c) => c.movie.id === choice.tmdb_id);
+        const movie = {
+          id: choice.tmdb_id, title: choice.title, original_title: null, original_language: null,
+          year: choice.year, popularity: 0, vote_count: 0, poster_path: choice.poster_path, overview: null,
+        };
+        Object.assign(row, {
+          target: `${settings.movies_dir}/${name}/${name}${ext}`,
+          candidates: [known ?? { movie, runtime_mins: null, score: 1, title_score: 1, runtime_delta_mins: null }],
+          tv: null,
+        });
+      } else if (correction.kind === "episode") {
+        const series = [
+          { id: 7246, name: "Blackadder", year: 1983, poster_path: null },
+          { id: 31179, name: "The Lone Ranger", year: 1949, poster_path: posters.loneranger },
+          { id: 1972, name: "Black Books", year: 2000, poster_path: null },
+        ].find((s) => s.id === correction.series_id);
+        if (!series) return Promise.reject("TMDB has no such series");
+        if (correction.episode > 12) {
+          return Promise.reject(`season ${correction.season} has no episode ${correction.episode} on TMDB`);
+        }
+        const pad = (n: number) => String(n).padStart(2, "0");
+        const last = correction.last_episode && correction.last_episode > correction.episode ? correction.last_episode : null;
+        const folder = `${series.name} (${series.year}) [tmdbid-${series.id}]`;
+        Object.assign(row, {
+          target: `${settings.shows_dir}/${folder}/Season ${pad(correction.season)}/${series.name} (${series.year}) S${pad(correction.season)}E${pad(correction.episode)}${last ? `-E${pad(last)}` : ""}${ext}`,
+          candidates: [],
+          tv: { series, season: correction.season, episode: correction.episode, last_episode: last, doubts: [] },
+        });
+      } else {
+        const name = correction.name.trim().replace(new RegExp(`${ext.replace(".", "\\.")}$`), "").trim();
+        if (!row.target) return Promise.reject("choose what the file is before renaming it");
+        if (!name.replace(/[. ]/g, "")) return Promise.reject("type a name for the file");
+        row.target = row.target.replace(/[^/]+$/, `${name.replace(/[/\\:]/g, "-")}${ext}`);
+      }
+      if (correction.kind !== "leave") {
+        const taken = plan.proposals.some((p, i) => i !== at && p.status === "ready" && p.target === row.target);
+        Object.assign(
+          row,
+          taken
+            ? { status: "conflict", note: "another file in this folder is already going there" }
+            : { status: "ready", note: null },
+        );
+      }
+      plan.proposals[at] = row;
+      return later(row, correction.kind === "episode" ? 500 : 250);
     },
     organiseUndo() {
       if (undoable === 0) return later(null, 300);

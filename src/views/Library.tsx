@@ -3,6 +3,7 @@ import { Icon } from "../components/Icon";
 import { FilmPicker } from "../components/FilmPicker";
 import { Banner, Chip, Empty, Page, PathText, Poster, RevealButton, useAction } from "../components/ui";
 import { dayLabel, plural, runtime, size } from "../lib/format";
+import { normalise, search } from "../lib/fuzzy";
 import { libraryVersion } from "../lib/libraryVersion";
 import { useApp } from "../lib/store";
 import type {
@@ -157,19 +158,29 @@ export function Library() {
   }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const all = useMemo(() => (view ? itemsOf(view) : []), [view]);
-  const needle = query.trim().toLowerCase();
+  const needle = normalise(query);
+  // How well each item fits the search, allowing for typos; items missing
+  // from the map do not match.
+  const scores = useMemo(() => {
+    const found = search(needle, all, (item) => [
+      item.title,
+      item.kind === "film" ? item.film.title : item.show.title,
+    ]);
+    return new Map([...found].map(([item, score]) => [item.key, score]));
+  }, [all, needle]);
   const shown = useMemo(() => {
     const list = all.filter(
-      (item) =>
-        (tab === "all" || (tab === "films") === (item.kind === "film")) &&
-        (!needle ||
-          item.title.toLowerCase().includes(needle) ||
-          (item.kind === "film" ? item.film.title : item.show.title).toLowerCase().includes(needle)),
+      (item) => (tab === "all" || (tab === "films") === (item.kind === "film")) && scores.has(item.key),
     );
-    if (sort === "added") return list.sort((a, b) => b.added - a.added);
-    if (sort === "year") return list.sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
-    return list.sort((a, b) => titleKey(a.title).localeCompare(titleKey(b.title)));
-  }, [all, tab, needle, sort]);
+    const order =
+      sort === "added"
+        ? (a: Item, b: Item) => b.added - a.added
+        : sort === "year"
+          ? (a: Item, b: Item) => (b.year ?? 0) - (a.year ?? 0)
+          : (a: Item, b: Item) => titleKey(a.title).localeCompare(titleKey(b.title));
+    // While searching, titles as typed come before ones found despite a typo.
+    return list.sort((a, b) => (scores.get(a.key) ?? 0) - (scores.get(b.key) ?? 0) || order(a, b));
+  }, [all, tab, scores, sort]);
 
   const current = all.find((item) => item.key === selected);
 
@@ -216,13 +227,7 @@ export function Library() {
   }
 
   // Counts follow the search, so each tab says how many it would show.
-  const matching = needle
-    ? all.filter(
-        (item) =>
-          item.title.toLowerCase().includes(needle) ||
-          (item.kind === "film" ? item.film.title : item.show.title).toLowerCase().includes(needle),
-      )
-    : all;
+  const matching = all.filter((item) => scores.has(item.key));
   const films = matching.filter((i) => i.kind === "film").length;
   const shows = matching.length - films;
 
@@ -315,7 +320,12 @@ export function Library() {
                     className={tab === t ? "segmented--on" : undefined}
                     onClick={() => setTab(t)}
                   >
-                    {label} <span className="muted">{count}</span>
+                    {label}{" "}
+                    {/* As wide as the whole library's count, so the tabs and the
+                        search box beside them hold still while the counts change. */}
+                    <span className="muted libbar__count" style={{ minWidth: `${String(all.length).length}ch` }}>
+                      {count}
+                    </span>
                   </button>
                 ))}
               </div>

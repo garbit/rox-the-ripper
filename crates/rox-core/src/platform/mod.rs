@@ -79,7 +79,7 @@ fn search_path(names: &[&str]) -> Vec<PathBuf> {
 /// shows up as.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkShare {
-    /// For example `smb://andy@nas/media`. Never holds a password.
+    /// For example `smb://me@nas/media`. Never holds a password.
     pub url: String,
     pub mount_point: PathBuf,
 }
@@ -111,7 +111,7 @@ pub fn connected_shares() -> Vec<NetworkShare> {
 }
 
 /// Read one line of macOS's `mount`, such as
-/// `//andy@nas/media on /Volumes/media (smbfs, nodev, nosuid, mounted by andy)`.
+/// `//me@nas/media on /Volumes/media (smbfs, nodev, nosuid, mounted by me)`.
 /// Only SMB and AFP shares, which can be connected again by address alone.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn share_in_mount_line(line: &str) -> Option<NetworkShare> {
@@ -147,7 +147,7 @@ pub enum ShareOutcome {
     Refused,
 }
 
-/// The server and port in a share's address: `smb://andy@nas/media` is
+/// The server and port in a share's address: `smb://me@nas/media` is
 /// `("nas", 445)`.
 fn share_server(url: &str) -> Option<(String, u16)> {
     let (scheme, rest) = url.split_once("://")?;
@@ -389,6 +389,59 @@ pub fn disc_mark(_device: &str) -> Option<String> {
     None
 }
 
+/// What the operating system knows of the optical drives connected and the
+/// discs it has finished loading, as a string that changes when either does.
+/// Read from the system's own records without sending the drives anything.
+/// `None` where this cannot be told.
+///
+/// Asking MakeMKV instead opens each drive and reads from it. Some drives
+/// (an LG BU40N, for one) give up loading a disc that is asked about while
+/// it spins up, and eject it.
+#[cfg(target_os = "macos")]
+pub async fn optical_view() -> Option<String> {
+    let drives = ioreg_ids("IOSCSIPeripheralDeviceType05").await?;
+    let discs = [
+        ioreg_ids("IOCDMedia").await?,
+        ioreg_ids("IODVDMedia").await?,
+        ioreg_ids("IOBDMedia").await?,
+    ];
+    Some(format!("drives {drives}; discs {}", discs.join(" ")))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub async fn optical_view() -> Option<String> {
+    None
+}
+
+/// The registry ids of the I/O registry entries of `class`, space-separated.
+#[cfg(target_os = "macos")]
+async fn ioreg_ids(class: &str) -> Option<String> {
+    let output = Command::new("ioreg")
+        .args(["-r", "-d1", "-w0", "-c", class])
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(registry_ids(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// The `id 0x…` of each entry in `ioreg` output, leaving out the counts on
+/// the same line that change from one look to the next.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn registry_ids(listing: &str) -> String {
+    let ids: Vec<&str> = listing
+        .lines()
+        .filter(|line| line.trim_start().starts_with("+-o"))
+        .filter_map(|line| {
+            let rest = &line[line.find(", id ")? + 5..];
+            Some(rest.split(',').next().unwrap_or(rest))
+        })
+        .collect();
+    ids.join(" ")
+}
+
 /// Where the disc in the drive `device` (as reported by MakeMKV) is mounted,
 /// so its files can be read. `None` when it is not mounted, as when Linux
 /// has not been set up to mount discs by itself.
@@ -535,10 +588,10 @@ mod tests {
     #[test]
     fn a_network_share_is_read_from_the_mount_list() {
         let share = super::share_in_mount_line(
-            "//andy@nas/media on /Volumes/media (smbfs, nodev, nosuid, mounted by andy)",
+            "//me@nas-server/media on /Volumes/media (smbfs, nodev, nosuid, mounted by me)",
         )
         .unwrap();
-        assert_eq!(share.url, "smb://andy@nas/media");
+        assert_eq!(share.url, "smb://me@nas-server/media");
         assert_eq!(share.mount_point, std::path::Path::new("/Volumes/media"));
 
         // A name with a space: the address keeps its escape, the folder does not.
@@ -562,8 +615,8 @@ mod tests {
     fn a_shares_server_is_read_from_its_address() {
         let server = |url| super::share_server(url);
         assert_eq!(
-            server("smb://andy@nas/media"),
-            Some(("nas".into(), 445))
+            server("smb://me@nas-server/media"),
+            Some(("nas-server".into(), 445))
         );
         assert_eq!(
             server("afp://nas.local/My%20Films"),
@@ -674,6 +727,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn registry_ids_ignore_the_counts_that_change() {
+        let at = |busy: u32, retain: u32| {
+            format!(
+                "+-o HL-DT-ST BD-RE BU40N Media  <class IODVDMedia, id 0x100267f50, \
+                 registered, matched, active, busy {busy} (79 ms), retain {retain}>\n  \
+                 {{\n    \"Ejectable\" = Yes\n  }}\n"
+            )
+        };
+        assert_eq!(registry_ids(&at(0, 11)), "0x100267f50");
+        assert_eq!(registry_ids(&at(1, 14)), registry_ids(&at(0, 11)));
+        assert_eq!(registry_ids(""), "");
+    }
 
     #[test]
     fn explicit_path_must_exist() {

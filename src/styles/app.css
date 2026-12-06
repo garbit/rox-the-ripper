@@ -235,6 +235,10 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* Room for the scroll bar is kept whether or not it shows, so a list that
+     grows or shrinks (a library search) does not widen the page and shift
+     everything sideways. No effect where scroll bars float over the page. */
+  scrollbar-gutter: stable;
   padding: 6px 28px 32px;
 }
 
@@ -645,6 +649,16 @@
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.jobrow__timing {
+  overflow: hidden;
+  margin-top: 1px;
+  color: var(--text-3);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .jobrow__detail--err {
@@ -1828,6 +1842,12 @@
   width: auto;
 }
 
+.libbar__count {
+  display: inline-block;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+
 .libsummary {
   margin: 0 0 12px;
   font-size: 12.5px;
@@ -1958,6 +1978,7 @@
   position: relative;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 0 20px 24px;
   border-left: 1px solid var(--line);
   background: var(--sidebar);
@@ -2419,51 +2440,70 @@
   color: var(--err);
 }
 
-/* Rip: every drive at a glance, when there is more than one. */
-.drives {
+/* Rip: with more than one drive, a panel for each, side by side. Each is
+   the big panel made compact: a smaller disc, no poster, its drive's name
+   along the top. Panels in a row share a height, so they line up. */
+.stages {
   display: grid;
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+  gap: 16px;
+  align-items: stretch;
 }
 
-.drives h3 {
-  font-size: 13px;
-  font-weight: 650;
+.stages .stage {
+  --stage-gap: 20px;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  row-gap: 16px;
+  min-height: 340px;
+  padding: 18px 22px 20px;
 }
 
-.drives ul {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.drives__row {
+.stage__drive {
   display: flex;
+  grid-column: 1 / -1;
   align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-}
-
-.drives__text {
-  display: grid;
-  flex: 1;
-  gap: 4px;
-  min-width: 0;
-}
-
-.drives__name {
-  font-weight: 600;
-}
-
-.drives__what {
+  gap: 6px;
   overflow: hidden;
   color: var(--text-2);
   font-size: 12px;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.stages .stage .disc {
+  width: 88px !important;
+  height: 88px !important;
+}
+
+/* Two figures to a row beside the disc. */
+.stages .stats {
+  grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+}
+
+.stages .stage__headline {
+  font-size: 20px;
+}
+
+.stages .stage .poster--lg {
+  display: none;
+}
+
+.stages .stage .bar {
+  max-width: none;
+}
+
+/* Too narrow for the disc beside the figures: the figures and bar say it. */
+@container (max-width: 350px) {
+  .stages .stage .disc {
+    display: none;
+  }
+
+  .stages .stage__text {
+    grid-column: 1 / -1;
+    padding-left: 0;
+  }
 }
 
 /* Library: putting a wrongly named film or show right. */
@@ -2573,4 +2613,110 @@ a.demo-download__btn {
   width: 100%;
   justify-content: center;
   text-decoration: none;
+}
+
+/* Organise: giving a file its own answer. */
+.planrow__actions,
+.planrow__editor {
+  grid-column: 1 / -1;
+}
+
+.planrow__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.planrow__editor {
+  display: grid;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 97%, var(--text));
+}
+
+.planrow__tabs {
+  display: inline-flex;
+  justify-self: start;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.planrow__tab {
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.planrow__tab--on {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.planrow__episode,
+.planrow__name-form {
+  display: grid;
+  gap: 10px;
+}
+
+.planrow__numbers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.planrow__numbers label,
+.planrow__name-form label {
+  display: grid;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.planrow__numbers .input {
+  width: 96px;
+}
+
+.planrow__name-input {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.planrow__name-input .input {
+  flex: 1;
+  max-width: 560px;
+}
+
+.planrow__editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.section__head .link {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.planrow--matched .planrow__actions {
+  grid-column: 2;
+  margin-top: 4px;
+}
+
+.planrow__numbers label {
+  white-space: nowrap;
 }

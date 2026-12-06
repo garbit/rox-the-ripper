@@ -1,10 +1,20 @@
-import { useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import { FilmPicker } from "../components/FilmPicker";
 import { Icon } from "../components/Icon";
 import { Banner, Chip, ConfirmButton, Page, PathText, Poster, useAction, type Tone } from "../components/ui";
-import { plural, relativeTo, runtime, size } from "../lib/format";
+import { baseName, plural, relativeTo, runtime, size } from "../lib/format";
 import { libraryMoved } from "../lib/libraryVersion";
 import { useApp } from "../lib/store";
-import type { ApplyReport, OrganisePlan, Proposal, ProposalStatus, UndoReport } from "../lib/types";
+import type {
+  ApplyReport,
+  Correction,
+  MovieChoice,
+  OrganisePlan,
+  Proposal,
+  ProposalStatus,
+  SeriesSummary,
+  UndoReport,
+} from "../lib/types";
 
 interface Group {
   status: ProposalStatus;
@@ -94,6 +104,14 @@ export function Organise() {
     if (!ok) setStage({ at: "start" });
   };
 
+  // One file given a person's own answer: its row is swapped in, and may move
+  // to another group.
+  const changed = (row: Proposal) => {
+    if (stage.at !== "preview") return;
+    const proposals = stage.plan.proposals.map((p) => (p.source === row.source ? row : p));
+    setStage({ at: "preview", plan: { ...stage.plan, proposals } });
+  };
+
   const undo = () =>
     void action
       .run(async () => setStage({ at: "undone", report: await backend.organiseUndo() }))
@@ -159,7 +177,7 @@ export function Organise() {
         </div>
       )}
 
-      {stage.at === "preview" && <Preview plan={stage.plan} onApply={apply} />}
+      {stage.at === "preview" && <Preview plan={stage.plan} onApply={apply} onChanged={changed} />}
 
       {stage.at === "moving" && (
         <div className="reading">
@@ -213,11 +231,17 @@ export function Organise() {
 function Preview({
   plan,
   onApply,
+  onChanged,
 }: {
   plan: OrganisePlan;
   onApply: (plan: OrganisePlan, count: number) => void;
+  onChanged: (row: Proposal) => void;
 }) {
   const [asking, setAsking] = useState(false);
+  /** The file whose answer is being changed; one at a time. */
+  const [editing, setEditing] = useState<string | null>(null);
+  /** Groups shown only as a count, opened to see their files. */
+  const [opened, setOpened] = useState<Set<ProposalStatus>>(new Set());
   const ready = plan.proposals.filter((p) => p.status === "ready").length;
   const films = plan.proposals.filter((p) => !p.tv && p.candidates.length > 0 && p.status !== "skipped").length;
   const episodes = plan.proposals.filter((p) => p.tv?.series).length;
@@ -277,6 +301,7 @@ function Preview({
       {GROUPS.map((group) => {
         const rows = plan.proposals.filter((p) => p.status === group.status);
         if (rows.length === 0) return null;
+        const shown = !group.collapsed || opened.has(group.status);
         return (
           <section className="section" key={group.status}>
             <div className="section__head">
@@ -284,11 +309,37 @@ function Preview({
                 {group.title} <Chip tone={group.tone}>{rows.length}</Chip>
               </h2>
               <span className="muted">{group.about}</span>
+              {group.collapsed && (
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() =>
+                    setOpened((now) => {
+                      const next = new Set(now);
+                      if (shown) next.delete(group.status);
+                      else next.add(group.status);
+                      return next;
+                    })
+                  }
+                >
+                  {shown ? "Hide" : rows.length === 1 ? "Show it" : "Show them"}
+                </button>
+              )}
             </div>
-            {!group.collapsed && (
+            {shown && (
               <ul className="list plan__rows">
                 {rows.map((row) => (
-                  <PlanRow key={row.source} row={row} plan={plan} />
+                  <PlanRow
+                    key={row.source}
+                    row={row}
+                    plan={plan}
+                    editing={editing === row.source}
+                    onEdit={(open) => setEditing(open ? row.source : null)}
+                    onChanged={(next) => {
+                      setEditing(null);
+                      onChanged(next);
+                    }}
+                  />
                 ))}
               </ul>
             )}
@@ -299,8 +350,25 @@ function Preview({
   );
 }
 
-/** What a file was matched to, with what the file itself says. */
-function PlanRow({ row, plan }: { row: Proposal; plan: OrganisePlan }) {
+/** Files whose answer a person can change. Organised files are left alone and unreadable ones never move. */
+const CHANGEABLE = new Set<ProposalStatus>(["ready", "needs_choice", "conflict", "unmatched", "skipped"]);
+
+/** What a file was matched to, with what the file itself says, and a way to put it right. */
+function PlanRow({
+  row,
+  plan,
+  editing,
+  onEdit,
+  onChanged,
+}: {
+  row: Proposal;
+  plan: OrganisePlan;
+  editing: boolean;
+  onEdit: (open: boolean) => void;
+  onChanged: (row: Proposal) => void;
+}) {
+  const { backend } = useApp();
+  const action = useAction();
   const film = row.candidates[0];
   const series = row.tv?.series ?? null;
   const posterPath = series?.poster_path ?? film?.movie.poster_path ?? null;
@@ -320,6 +388,8 @@ function PlanRow({ row, plan }: { row: Proposal; plan: OrganisePlan }) {
     name = `${film.movie.title}${film.movie.year ? ` (${film.movie.year})` : ""}`;
     kind = "Film";
   }
+
+  const guess = guessFor(row);
 
   const facts = [
     row.duration_secs != null ? runtime(row.duration_secs) : null,
@@ -358,7 +428,293 @@ function PlanRow({ row, plan }: { row: Proposal; plan: OrganisePlan }) {
         {row.note && <div className="planrow__note">{sentence(row.note)}</div>}
         </div>
       </div>
+      {CHANGEABLE.has(row.status) && !editing && (
+        <div className="planrow__actions">
+          {guess && (
+            <button
+              type="button"
+              className="btn btn--sm"
+              disabled={action.busy}
+              onClick={() => void action.run(async () => onChanged(await backend.organiseCorrect(row.source, guess)))}
+            >
+              {action.busy ? "Filing…" : "Yes, file it as shown"}
+            </button>
+          )}
+          <button type="button" className="btn btn--sm btn--quiet" onClick={() => onEdit(true)}>
+            {name ? "Change or rename…" : "Say what it is…"}
+          </button>
+          {action.error && <span className="review__error">{sentence(action.error)}</span>}
+        </div>
+      )}
+      {editing && <RowEditor row={row} onChanged={onChanged} onCancel={() => onEdit(false)} />}
     </li>
+  );
+}
+
+/**
+ * The planner's guess for a file that needs a check, as an answer a person
+ * can agree to in one click. Null when there is no whole guess to agree to.
+ */
+function guessFor(row: Proposal): Correction | null {
+  if (row.status !== "needs_choice" || !row.target) return null;
+  const series = row.tv?.series;
+  if (series && row.tv?.season != null && row.tv.episode != null) {
+    return {
+      kind: "episode",
+      series_id: series.id,
+      season: row.tv.season,
+      episode: row.tv.episode,
+      last_episode: row.tv.last_episode,
+    };
+  }
+  const film = row.candidates[0]?.movie;
+  if (!row.tv && film) {
+    return {
+      kind: "film",
+      choice: { tmdb_id: film.id, title: film.title, year: film.year, poster_path: film.poster_path },
+    };
+  }
+  return null;
+}
+
+type Mode = "film" | "episode" | "name";
+
+/** The file name of a path without its extension. */
+function stem(path: string): string {
+  return baseName(path).replace(/\.[^.]+$/, "");
+}
+
+/** What to search TMDB for first: the film it was matched to, else what the file says about itself. */
+function firstQuery(row: Proposal): string {
+  const film = row.candidates[0]?.movie.title;
+  if (film) return film;
+  if (row.embedded_title) return row.embedded_title;
+  // A MakeMKV file is named after its title number; its folder is named after the disc.
+  const parts = row.source.split(/[\\/]/);
+  const file = stem(row.source);
+  const name = /^title_t\d+$/i.test(file) ? (parts[parts.length - 2] ?? file) : file;
+  return name.replace(/[._]+/g, " ").trim();
+}
+
+/** Give one file a film or episode from TMDB, a file name of its own, or leave it be. */
+function RowEditor({
+  row,
+  onChanged,
+  onCancel,
+}: {
+  row: Proposal;
+  onChanged: (row: Proposal) => void;
+  onCancel: () => void;
+}) {
+  const { backend } = useApp();
+  const action = useAction();
+  const [mode, setMode] = useState<Mode>(row.tv ? "episode" : "film");
+
+  const send = (correction: Correction) =>
+    void action.run(async () => onChanged(await backend.organiseCorrect(row.source, correction)));
+
+  const tabs: [Mode, string][] = [
+    ["film", "A film"],
+    ["episode", "A TV episode"],
+    ["name", "File name"],
+  ];
+
+  return (
+    <div className="planrow__editor">
+      <div className="planrow__tabs" role="tablist" aria-label="What to change">
+        {tabs.map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            role="tab"
+            aria-selected={mode === value}
+            className={`planrow__tab${mode === value ? " planrow__tab--on" : ""}`}
+            onClick={() => setMode(value)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {mode === "film" && (
+        <FilmPicker
+          candidates={row.tv ? [] : row.candidates}
+          initialQuery={firstQuery(row)}
+          picked={null}
+          onPick={(choice: MovieChoice | null) => choice && send({ kind: "film", choice })}
+          limit={6}
+          disabled={action.busy}
+        />
+      )}
+      {mode === "episode" && <EpisodeForm row={row} busy={action.busy} onSend={send} />}
+      {mode === "name" && <NameForm row={row} busy={action.busy} onSend={send} />}
+
+      {action.error && <p className="review__error">{sentence(action.error)}</p>}
+      <div className="planrow__editor-actions">
+        <button type="button" className="btn btn--sm btn--quiet" onClick={onCancel}>
+          Cancel
+        </button>
+        {row.status !== "skipped" && (
+          <button
+            type="button"
+            className="btn btn--sm btn--quiet"
+            disabled={action.busy}
+            onClick={() => send({ kind: "leave" })}
+          >
+            Leave this file where it is
+          </button>
+        )}
+        {action.busy && <span className="muted">Working it out…</span>}
+      </div>
+    </div>
+  );
+}
+
+function EpisodeForm({
+  row,
+  busy,
+  onSend,
+}: {
+  row: Proposal;
+  busy: boolean;
+  onSend: (correction: Correction) => void;
+}) {
+  const { backend } = useApp();
+  const searching = useAction();
+  const known = row.tv?.series ?? null;
+  const [query, setQuery] = useState(known?.name ?? firstQuery(row));
+  const [results, setResults] = useState<SeriesSummary[] | null>(null);
+  const [series, setSeries] = useState<SeriesSummary | null>(known);
+  const [season, setSeason] = useState(String(row.tv?.season ?? 1));
+  const [episode, setEpisode] = useState(row.tv?.episode != null ? String(row.tv.episode) : "");
+  const [last, setLast] = useState(row.tv?.last_episode != null ? String(row.tv.last_episode) : "");
+
+  const find = (text: string) => {
+    if (text.trim()) void searching.run(async () => setResults(await backend.searchSeries(text.trim())));
+  };
+  const search = (event: FormEvent) => {
+    event.preventDefault();
+    find(query);
+  };
+  // With no series to start from, look up what the file is called straight away.
+  useEffect(() => (known ? undefined : find(query)), []);
+  const number = (text: string) => (/^\d+$/.test(text.trim()) ? Number(text.trim()) : null);
+  const seasonNo = number(season);
+  const episodeNo = number(episode);
+  const lastNo = last.trim() ? number(last) : null;
+  const ready = series != null && seasonNo != null && episodeNo != null && episodeNo > 0 && (!last.trim() || lastNo != null);
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!ready || series == null || seasonNo == null || episodeNo == null) return;
+    onSend({ kind: "episode", series_id: series.id, season: seasonNo, episode: episodeNo, last_episode: lastNo });
+  };
+
+  const listed = [...(known && !results?.some((s) => s.id === known.id) ? [known] : []), ...(results ?? [])].slice(0, 6);
+
+  return (
+    <div className="planrow__episode">
+      <form className="search" onSubmit={search} role="search">
+        <Icon name="search" size={15} />
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search TMDB for the series"
+          aria-label="Search TMDB for the series"
+          spellCheck={false}
+        />
+        <button type="submit" className="btn btn--sm" disabled={searching.busy || !query.trim()}>
+          {searching.busy ? "Searching…" : "Search"}
+        </button>
+      </form>
+      {searching.error && <p className="review__error">{sentence(searching.error)}</p>}
+      {results && results.length === 0 && <p className="muted">Nothing found. Try another spelling.</p>}
+      {listed.length > 0 && (
+        <ul className="choices">
+          {listed.map((s) => (
+            <li key={s.id}>
+              <label className={`choice${series?.id === s.id ? " choice--on" : ""}`}>
+                <input
+                  type="radio"
+                  name={`series-${row.source}`}
+                  checked={series?.id === s.id}
+                  onChange={() => setSeries(s)}
+                />
+                <span className="choice__name">{s.name}</span>
+                <span className="choice__facts">{s.year ?? ""}</span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form className="planrow__numbers" onSubmit={submit}>
+        <label>
+          Season
+          <input className="input" inputMode="numeric" value={season} onChange={(e) => setSeason(e.target.value)} />
+        </label>
+        <label>
+          Episode
+          <input className="input" inputMode="numeric" value={episode} onChange={(e) => setEpisode(e.target.value)} />
+        </label>
+        <label title="For a file that holds several episodes in a row">
+          <span>
+            To episode <span className="muted">(optional)</span>
+          </span>
+          <input className="input" inputMode="numeric" value={last} onChange={(e) => setLast(e.target.value)} />
+        </label>
+        <button type="submit" className="btn btn--sm btn--primary" disabled={!ready || busy}>
+          File as this episode
+        </button>
+      </form>
+      {!series && <p className="muted">Search for the series and pick it, then give the episode number.</p>}
+    </div>
+  );
+}
+
+function NameForm({
+  row,
+  busy,
+  onSend,
+}: {
+  row: Proposal;
+  busy: boolean;
+  onSend: (correction: Correction) => void;
+}) {
+  const [name, setName] = useState(row.target ? stem(row.target) : "");
+  const extension = row.source.match(/\.[^./\\]+$/)?.[0] ?? "";
+  if (!row.target) {
+    return <p className="muted">Choose the film or episode first: that decides the folder it goes in.</p>;
+  }
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (name.trim()) onSend({ kind: "rename", name });
+  };
+  return (
+    <form className="planrow__name-form" onSubmit={submit}>
+      <label>
+        File name in the library
+        <span className="planrow__name-input">
+          <input
+            className="input"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            spellCheck={false}
+            autoFocus
+          />
+          <span className="muted">{extension}</span>
+        </span>
+      </label>
+      <p className="muted">
+        It stays in the same folder. Media servers read the film or episode from the folder and the
+        episode number, so keep an episode's S01E01 code in its name.
+      </p>
+      <div>
+        <button type="submit" className="btn btn--sm btn--primary" disabled={busy || !name.trim() || name === stem(row.target)}>
+          Rename
+        </button>
+      </div>
+    </form>
   );
 }
 

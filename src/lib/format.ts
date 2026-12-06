@@ -11,6 +11,36 @@ export function runtime(secs: number | null | undefined): string {
   return m === 0 ? `${h} h` : `${h} h ${m} min`;
 }
 
+/**
+ * How long a disc took to rip, from going in to the copy being done, split
+ * into reading it and copying it: `Ripped in 31 min · reading 4 min, copying
+ * 27 min`. Null for a disc whose copy never finished or was ripped before
+ * these times were kept.
+ */
+export function ripTime(job: Pick<Job, "created_at" | "rip_started_at" | "ripped_at">): string | null {
+  const { created_at: start, rip_started_at: copying, ripped_at: end } = job;
+  if (copying == null || end == null || end < copying || copying < start) return null;
+  return `Ripped in ${runtime(end - start)} · reading ${runtime(copying - start)}, copying ${runtime(end - copying)}`;
+}
+
+/**
+ * A drive's name as people know it. MakeMKV gives the kind of drive, maker,
+ * model, firmware and serial number (`DVD+R-DL ASUS SDRW-08U9M-U A114
+ * KZ12345678`); this keeps maker and model (`ASUS SDRW-08U9M-U`), and calls
+ * LG's drives by that name rather than their maker code `HL-DT-ST`.
+ */
+export function driveLabel(name: string, index: number): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length > 2 && /^(BD|DVD|CD)[-+A-Z0-9]*$/.test(words[0] ?? "")) words.shift();
+  // Firmware looks like `1.05` or `A114`; a serial number, when there is
+  // one, follows it. Without firmware before it, the last word is the model.
+  const firmware = (word: string | undefined) => word != null && /^[A-Z]?\d+(\.\d+)?[A-Z]?$/.test(word);
+  if (words.length > 3 && firmware(words[words.length - 2])) words.splice(-2);
+  else if (words.length > 2 && firmware(words[words.length - 1])) words.pop();
+  if (words[0] === "HL-DT-ST") words[0] = "LG";
+  return words.length > 0 ? words.join(" ") : `Drive ${index + 1}`;
+}
+
 /** `6.5 GB`, `740 MB`. */
 export function size(bytes: number | null | undefined): string {
   if (bytes == null) return "";

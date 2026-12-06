@@ -10,12 +10,14 @@ import type {
   AppEvent,
   ApplyReport,
   CatalogueView,
+  Correction,
   Details,
   InstallStep,
   MovieChoice,
   MovieSummary,
   OrganisePlan,
   PlexChoice,
+  Proposal,
   PlexSignIn,
   Preflight,
   RefileReport,
@@ -115,6 +117,8 @@ export interface Backend {
   organisePreview(dir: string): Promise<OrganisePlan>;
   /** Move every ready file of the preview last shown into the library. */
   organiseApply(): Promise<ApplyReport>;
+  /** Give one file of the preview a person's own answer; resolves to its row as it now stands. */
+  organiseCorrect(source: string, correction: Correction): Promise<Proposal>;
   /** Put the last organise's files back. `null` when there is nothing to undo. */
   organiseUndo(): Promise<UndoReport | null>;
 
@@ -211,6 +215,7 @@ async function tauriBackend(): Promise<Backend> {
     movieTarget: (choice) => invoke("movie_target", { choice }),
     organisePreview: (dir) => invoke("organise_preview", { dir }),
     organiseApply: () => invoke("organise_apply"),
+    organiseCorrect: (source, correction) => invoke("organise_correct", { source, correction }),
     organiseUndo: () => invoke("organise_undo"),
     libraryCatalogue: () => invoke("library_catalogue"),
     libraryFillDetails: () => invoke("library_fill_details"),

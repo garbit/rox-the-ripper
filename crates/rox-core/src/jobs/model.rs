@@ -148,6 +148,13 @@ pub struct Job {
     /// Seconds since the Unix epoch.
     pub created_at: u64,
     pub finished_at: Option<u64>,
+    /// When copying from the disc began, after it was read and identified,
+    /// and when the copy was done. Kept to show how long a rip took;
+    /// `finished_at` also counts time spent waiting for review.
+    #[serde(default)]
+    pub rip_started_at: Option<u64>,
+    #[serde(default)]
+    pub ripped_at: Option<u64>,
     pub state: JobState,
     /// Volume label of the disc.
     pub label: String,
@@ -227,6 +234,8 @@ impl Job {
             id,
             created_at: now,
             finished_at: None,
+            rip_started_at: None,
+            ripped_at: None,
             state: JobState::Scanning,
             label,
             disc_name: None,

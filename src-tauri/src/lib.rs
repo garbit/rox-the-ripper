@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use rox_core::identify::forgiving::forgiving_search;
 use rox_core::identify::{Metadata, MetadataError, MovieSummary, SeriesSummary, TvMetadata};
 use rox_core::jobs::{
     AppPaths, Engine, Event, Host, JoinOffer, MovieChoice, Notice, NoticeKind, Options, Preflight,
@@ -23,7 +24,8 @@ use rox_core::library::{MovieName, SeriesName};
 use rox_core::makemkv::install::{self, InstallStep};
 use rox_core::media::probe;
 use rox_core::organise::{
-    ApplyReport, Libraries, OrganisePlan, Proposal, apply_plan, plan_folder, undo_last,
+    ApplyReport, Correction, Libraries, OrganisePlan, Proposal, apply_plan, correct, plan_folder,
+    undo_last,
 };
 use rox_core::outbound::{self, Jellyfin, Plex, PlexAccount, send_webhook};
 use rox_core::platform::EjectError;
@@ -72,6 +74,10 @@ impl Host for AppHost {
         } else {
             Ok(())
         }
+    }
+
+    async fn optical_view(&self) -> Option<String> {
+        SystemHost.optical_view().await
     }
 }
 
@@ -668,13 +674,44 @@ fn retry_job(app: State<'_, App>, job_id: String) -> CommandResult<()> {
 #[tauri::command]
 async fn search_movies(app: State<'_, App>, query: String) -> CommandResult<Vec<MovieSummary>> {
     let tmdb = SystemHost.metadata(&app.engine.settings()).map_err(text)?;
-    tmdb.search_movies(query.trim(), None).await.map_err(text)
+    // Typed by a person, so typos are allowed for.
+    forgiving_search(
+        &query,
+        |q| {
+            let tmdb = &tmdb;
+            async move { tmdb.search_movies(&q, None).await }
+        },
+        |movie: &MovieSummary| {
+            [Some(movie.title.as_str()), movie.original_title.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect()
+        },
+        |movie| movie.id,
+    )
+    .await
+    .map_err(text)
 }
 
 #[tauri::command]
 async fn search_series(app: State<'_, App>, query: String) -> CommandResult<Vec<SeriesSummary>> {
     let tmdb = SystemHost.metadata(&app.engine.settings()).map_err(text)?;
-    tmdb.search_tv(query.trim()).await.map_err(text)
+    forgiving_search(
+        &query,
+        |q| {
+            let tmdb = &tmdb;
+            async move { tmdb.search_tv(&q).await }
+        },
+        |series: &SeriesSummary| {
+            [Some(series.name.as_str()), series.original_name.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect()
+        },
+        |series| series.id,
+    )
+    .await
+    .map_err(text)
 }
 
 /// File a film already in the library as a different film: its folder and
@@ -856,6 +893,52 @@ async fn organise_preview(app: State<'_, App>, dir: PathBuf) -> CommandResult<Pl
     };
     *app.plan.lock().map_err(text)? = Some(plan);
     Ok(view)
+}
+
+/// Give one file of the preview a person's own answer: a film or episode
+/// chosen from TMDB, a file name, or "leave it". Returns the file's row as it
+/// now stands.
+#[tauri::command]
+async fn organise_correct(
+    app: State<'_, App>,
+    source: PathBuf,
+    correction: Correction,
+) -> CommandResult<ProposalView> {
+    let settings = app.engine.settings();
+    let tmdb = SystemHost.metadata(&settings).map_err(text)?;
+    let stale = "Read the folder again first: the preview is out of date.";
+    // Worked on a copy: the lock cannot be held while TMDB is asked.
+    let mut plan = app.plan.lock().map_err(text)?.clone().ok_or(stale)?;
+    let row = correct(
+        &mut plan,
+        &source,
+        correction,
+        &tmdb,
+        Libraries {
+            movies: &settings.movies_dir,
+            shows: &settings.shows_dir,
+            server: settings.media_server,
+        },
+    )
+    .await
+    .map_err(text)?;
+    {
+        // Only this row is written back, so a change made to another row
+        // meanwhile stands. The plan may have been applied or replaced while
+        // TMDB was asked.
+        let mut kept = app.plan.lock().map_err(text)?;
+        let slot = kept
+            .as_mut()
+            .filter(|kept| kept.root == plan.root)
+            .and_then(|kept| kept.proposals.iter_mut().find(|p| p.source == source))
+            .ok_or(stale)?;
+        *slot = row.clone();
+    }
+    let mut view = tauri::async_runtime::spawn_blocking(move || with_facts(&[row]))
+        .await
+        .map_err(text)?;
+    view.pop()
+        .ok_or_else(|| "the file has gone from the preview".into())
 }
 
 /// What is in the library, with whatever TMDB details are already cached.
@@ -1169,6 +1252,7 @@ pub fn run() {
             movie_target,
             organise_preview,
             organise_apply,
+            organise_correct,
             organise_undo,
             library_catalogue,
             library_fill_details,

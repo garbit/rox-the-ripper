@@ -92,6 +92,9 @@ export interface Job {
   /** Seconds since the Unix epoch. */
   created_at: number;
   finished_at: number | null;
+  /** When copying from the disc began (after reading and identifying it) and ended. */
+  rip_started_at?: number | null;
+  ripped_at?: number | null;
   state: JobState;
   /** Volume label of the disc. */
   label: string;
@@ -377,6 +380,14 @@ export interface Proposal {
   duration_secs?: number | null;
   embedded_title?: string | null;
 }
+
+/** A person's own answer for one file of a folder preview. */
+export type Correction =
+  | { kind: "film"; choice: MovieChoice }
+  | { kind: "episode"; series_id: number; season: number; episode: number; last_episode?: number | null }
+  /** A file name for the file, without its extension; its folder stays. */
+  | { kind: "rename"; name: string }
+  | { kind: "leave" };
 
 export interface OrganisePlan {
   root: string;

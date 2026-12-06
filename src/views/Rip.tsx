@@ -5,11 +5,23 @@ import type { IconName } from "../components/Icon";
 import { Icon } from "../components/Icon";
 import { JobRow, jobStatus } from "../components/JobRow";
 import { Banner, Chip, ConfirmButton, Page, Poster, ProgressBar, useAction } from "../components/ui";
-import { demo } from "../lib/backend";
+import { demo, type Backend } from "../lib/backend";
 import { blockerCopy } from "../lib/copy";
-import { clockTime, dayLabel, jobName, percent, plural, size, sizeOf, speed, timeLeftShort, timeOfDay } from "../lib/format";
-import { reviewQueue, useApp } from "../lib/store";
-import type { Activity, Job, MovieChoice, Progress } from "../lib/types";
+import {
+  clockTime,
+  dayLabel,
+  driveLabel,
+  jobName,
+  percent,
+  plural,
+  size,
+  sizeOf,
+  speed,
+  timeLeftShort,
+  timeOfDay,
+} from "../lib/format";
+import { reviewQueue, useApp, type View } from "../lib/store";
+import type { Activity, DriveInfo, Job, MovieChoice, Progress, Settings } from "../lib/types";
 
 /** Everything the big panel at the top shows for one moment in time. */
 interface Scene {
@@ -27,180 +39,54 @@ interface Scene {
   poster?: Job;
 }
 
+/** Discs in every drive at once are shown side by side, unless something holds up every drive. */
+const FOR_EVERY_DRIVE: ReadonlySet<Activity["kind"]> = new Set(["starting", "blocked", "paused", "no_drive"]);
+
 export function Rip() {
   const { state, backend, go } = useApp();
   const action = useAction();
   const { status, jobs, progress, settings } = state;
   const { activity } = status;
+  const drives = status.drives ?? [];
+  const sideBySide = drives.length > 1 && !FOR_EVERY_DRIVE.has(activity.kind);
 
-  const current = activity.kind === "working" ? jobs.find((j) => j.id === activity.job_id) : undefined;
+  // The jobs being worked on, one per busy drive.
+  const working = (sideBySide ? drives.map((d) => d.activity) : [activity])
+    .map((a) => (a.kind === "working" ? jobs.find((j) => j.id === a.job_id) : undefined))
+    .filter((job): job is Job => job != null);
+  const busyDrives = working.length;
+  const current = sideBySide ? undefined : working[0];
   // MakeMKV can go quiet for minutes (unlocking a disc), so the clock keeps
   // going between its updates rather than waiting for the next one.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (activity.kind !== "working") return;
+    if (busyDrives === 0) return;
     const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(tick);
-  }, [activity.kind]);
-  const run = (work: () => Promise<unknown>) => () => void action.run(work);
-
-  const scene = ((): Scene => {
-    switch (activity.kind) {
-      case "starting":
-        return { disc: "absent", glyph: "disc", headline: "Starting up", detail: "Looking for a disc drive." };
-
-      case "blocked": {
-        const copy = blockerCopy(activity.blocker);
-        const needsKey =
-          activity.blocker === "makemkv_expired" || activity.blocker === "makemkv_key_expired";
-        return {
-          disc: "absent",
-          glyph: "alert",
-          eyebrow: "On hold",
-          headline: copy.headline,
-          detail: copy.detail,
-          actions: needsKey ? (
-            <button type="button" className="btn btn--primary" onClick={() => go("setup")}>
-              Add a MakeMKV key…
-            </button>
-          ) : activity.blocker === "makemkv_too_old" ? (
-            <button type="button" className="btn btn--primary" onClick={() => go("setup")}>
-              Update MakeMKV…
-            </button>
-          ) : (
-            <button type="button" className="btn btn--primary" onClick={() => go("setup")}>
-              Open setup
-            </button>
-          ),
-        };
-      }
-
-      case "paused":
-        return {
-          disc: "absent",
-          glyph: "pause",
-          eyebrow: "Paused",
-          headline: "RoxTheRipper is leaving the drive alone",
-          detail: "Other apps, MakeMKV included, can use the drive. Discs you put in won't be ripped until you resume.",
-          actions: (
-            <>
-              <button type="button" className="btn btn--primary" onClick={run(() => backend.setPaused(false))}>
-                <Icon name="play" size={14} />
-                Resume
-              </button>
-              {/* The drive's own button does nothing while the computer has a disc mounted. */}
-              <button type="button" className="btn" disabled={action.busy} onClick={run(() => backend.openTray())}>
-                <Icon name="eject" size={14} />
-                Open tray
-              </button>
-            </>
-          ),
-        };
-
-      case "no_drive":
-        return {
-          disc: "absent",
-          headline: "No disc drive found",
-          detail: "Plug in a DVD drive. RoxTheRipper looks again every few seconds.",
-        };
-
-      case "waiting_for_disc":
-        return activity.tray_open
-          ? {
-              disc: "inviting",
-              eyebrow: "Ready",
-              headline: "Put a disc in",
-              detail: demo
-                ? "This is the demo, so there's no real drive. Insert an example disc and watch it go from Read to File."
-                : "Push the tray shut and RoxTheRipper takes it from there. The tray opens again when the disc is done.",
-              actions: demo ? (
-                <button type="button" className="btn btn--primary" disabled={action.busy} onClick={run(() => backend.ripAgain())}>
-                  <Icon name="disc" size={14} />
-                  Insert a disc
-                </button>
-              ) : undefined,
-            }
-          : {
-              disc: "inviting",
-              eyebrow: "Ready",
-              headline: "The tray is shut and empty",
-              detail: "Open it to put a disc in.",
-              actions: (
-                <button type="button" className="btn btn--primary" disabled={action.busy} onClick={run(() => backend.openTray())}>
-                  <Icon name="eject" size={14} />
-                  Open tray
-                </button>
-              ),
-            };
-
-      case "disc_loading":
-        return {
-          disc: "spinning",
-          fraction: null,
-          eyebrow: "Disc going in",
-          headline: "Waiting for the drive",
-          detail: "The drive is spinning the disc up.",
-        };
-
-      case "disc_finished": {
-        const finished = jobs.find((j) => j.id === activity.job_id);
-        return {
-          disc: "done",
-          eyebrow: "Finished",
-          headline: finished ? `${jobName(finished)} is done` : "This disc is done",
-          detail: settings.auto_eject
-            ? "The tray didn't open by itself. Take the disc out to carry on."
-            : "Take the disc out to carry on. (Opening the tray automatically is turned off in Settings.)",
-          actions: (
-            <>
-              <button type="button" className="btn btn--primary" disabled={action.busy} onClick={run(() => backend.openTray())}>
-                <Icon name="eject" size={14} />
-                Open tray
-              </button>
-              <button type="button" className="btn" disabled={action.busy} onClick={run(() => backend.ripAgain(status.drive?.index))}>
-                Rip it again
-              </button>
-            </>
-          ),
-        };
-      }
-
-      case "trouble":
-        return {
-          disc: "absent",
-          glyph: "alert",
-          eyebrow: "Trouble with the drive",
-          headline: "MakeMKV didn't answer properly",
-          detail: (
-            <>
-              {activity.message}. RoxTheRipper keeps trying. If MakeMKV's own window is open, close it: only one program
-              can use the drive at a time.
-            </>
-          ),
-          actions: (
-            <button type="button" className="btn" disabled={action.busy} onClick={run(() => backend.checkAgain())}>
-              Try now
-            </button>
-          ),
-        };
-
-      case "working":
-        return working(current, current ? progress[current.id] : undefined, now, (
-          <ConfirmButton
-            label="Stop ripping"
-            icon="stop"
-            outlined
-            confirmLabel="Stop and delete this rip"
-            onConfirm={run(() => backend.cancelRip(activity.job_id))}
-          />
-        ));
-    }
-  })();
+  }, [busyDrives]);
+  const run: Runner = (work) => () => void action.run(work);
+  const context = (drive: number | undefined, busy: boolean, runner: Runner): SceneContext => ({
+    jobs,
+    progress,
+    settings,
+    now,
+    backend,
+    go,
+    busy,
+    run: runner,
+    drive,
+  });
 
   const queue = reviewQueue(jobs);
   const wide = useWide();
-  const recent = jobs.filter((job) => job.id !== current?.id).slice(0, 8);
+  const recent = jobs.filter((job) => !working.some((w) => w.id === job.id)).slice(0, 8);
   const canPause = activity.kind !== "blocked" && activity.kind !== "starting";
+  // Which drive a disc is in, said only when there is more than one.
+  const whereIs = (job: Job): string | undefined => {
+    if (!sideBySide) return undefined;
+    const slot = drives.find((d) => d.activity.kind === "working" && d.activity.job_id === job.id);
+    return slot ? driveLabel(slot.drive.name, slot.drive.index) : undefined;
+  };
 
   return (
     <Page
@@ -214,18 +100,18 @@ export function Rip() {
             className="btn btn--quiet"
             onClick={run(() => backend.setPaused(true))}
             title={
-              activity.kind === "working"
-                ? "Finish this disc, then leave the drive alone"
-                : "Leave the drive alone until resumed"
+              busyDrives > 0
+                ? `Finish ${busyDrives > 1 ? "these discs" : "this disc"}, then leave the drives alone`
+                : "Leave the drives alone until resumed"
             }
           >
             <Icon name="pause" size={14} />
-            {activity.kind === "working" ? "Pause after this disc" : "Pause"}
+            {busyDrives > 1 ? "Pause after these discs" : busyDrives === 1 ? "Pause after this disc" : "Pause"}
           </button>
         )
       }
     >
-      <div className={`rip rip--${activity.kind === "working" ? "working" : "idle"}`}>
+      <div className={`rip rip--${busyDrives > 0 ? "working" : "idle"}${sideBySide ? " rip--drives" : ""}`}>
       {status.makemkv_key_expired && activity.kind !== "blocked" && (
         <Banner
           tone="warn"
@@ -239,36 +125,25 @@ export function Rip() {
           drive until you add a new one.
         </Banner>
       )}
-      <section className={`stage stage--${scene.disc}`} aria-live="polite">
-        <Disc mode={scene.disc} glyph={scene.glyph} fraction={scene.fraction} size={wide ? 232 : 176} />
-        <div className="stage__text">
-          {/* Always there, even empty, so headlines line up from state to state. */}
-          <div className="stage__eyebrow">{scene.eyebrow ?? "\u00a0"}</div>
-          <h2 className="stage__headline">{scene.headline}</h2>
-          {scene.detail && <p className="stage__detail">{scene.detail}</p>}
-          {scene.stats && (
-            <dl className="stats">
-              {scene.stats.map(([label, value]) => (
-                <div className={`stats__tile${label === "Now" ? " stats__tile--wide" : ""}`} key={label}>
-                  <dt>{label}</dt>
-                  <dd title={value}>{value}</dd>
-                </div>
-              ))}
-            </dl>
-          )}
-          {scene.bar !== undefined && <ProgressBar fraction={scene.bar} />}
-          {action.error && <p className="stage__error">{action.error}</p>}
-          {scene.actions && <div className="stage__actions">{scene.actions}</div>}
+      {sideBySide ? (
+        <div className="stages">
+          {drives.map(({ drive, activity: doing }) => (
+            <DriveStage key={drive.index} drive={drive} activity={doing} context={context} />
+          ))}
         </div>
-        {scene.poster?.choice && (
-          <Poster path={scene.poster.choice.poster_path} title={scene.poster.choice.title} size="lg" />
-        )}
-        <RipSteps job={current} done={activity.kind === "disc_finished"} />
-      </section>
+      ) : (
+        <StagePanel
+          scene={sceneFor(activity, context(status.drive?.index, action.busy, run))}
+          job={current}
+          done={activity.kind === "disc_finished"}
+          discSize={wide ? 232 : 176}
+          error={action.error}
+        />
+      )}
 
-      {(status.drives?.length ?? 0) > 1 && <Drives />}
-
-      {current && canNameNow(current) && <NameWhileRipping job={current} />}
+      {working.filter(canNameNow).map((job) => (
+        <NameWhileRipping key={job.id} job={job} where={whereIs(job)} />
+      ))}
 
       {jobs
         .filter((job) => job.state === "awaiting_part")
@@ -294,16 +169,15 @@ export function Rip() {
           </p>
         ))}
 
-      {status.paused && activity.kind === "working" && (
+      {status.paused && busyDrives > 0 && (
         <p className="hint">
           <Icon name="pause" size={14} />
-          Pausing after this disc.{" "}
+          {busyDrives > 1 ? "Pausing after these discs." : "Pausing after this disc."}{" "}
           <button type="button" className="link" onClick={run(() => backend.setPaused(false))}>
             Keep going instead
           </button>
         </p>
       )}
-
 
         <div className="rip__inline">
           <RecentDiscs jobs={recent} queue={queue.length} compact={false} />
@@ -311,6 +185,264 @@ export function Rip() {
       </div>
     </Page>
   );
+}
+
+/** The big panel: a disc, what is happening to it, and its steps. */
+function StagePanel({
+  scene,
+  job,
+  done,
+  discSize,
+  error,
+  label,
+}: {
+  scene: Scene;
+  job: Job | undefined;
+  done: boolean;
+  discSize: number;
+  error: string | null;
+  /** The drive's name, when the panel is one of several. */
+  label?: string;
+}) {
+  return (
+    <section
+      className={`stage stage--${scene.disc}${label ? " stage--drive" : ""}`}
+      aria-live="polite"
+      aria-label={label}
+    >
+      {label && (
+        <div className="stage__drive" title={label}>
+          <Icon name="disc" size={13} />
+          {label}
+        </div>
+      )}
+      <Disc mode={scene.disc} glyph={scene.glyph} fraction={scene.fraction} size={discSize} />
+      <div className="stage__text">
+        {/* Always there, even empty, so headlines line up from state to state. */}
+        <div className="stage__eyebrow">{scene.eyebrow ?? "\u00a0"}</div>
+        <h2 className="stage__headline">{scene.headline}</h2>
+        {scene.detail && <p className="stage__detail">{scene.detail}</p>}
+        {scene.stats && (
+          <dl className="stats">
+            {scene.stats.map(([name, value]) => (
+              <div className={`stats__tile${name === "Now" ? " stats__tile--wide" : ""}`} key={name}>
+                <dt>{name}</dt>
+                <dd title={value}>{value}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+        {scene.bar !== undefined && <ProgressBar fraction={scene.bar} />}
+        {error && <p className="stage__error">{error}</p>}
+        {scene.actions && <div className="stage__actions">{scene.actions}</div>}
+      </div>
+      {scene.poster?.choice && (
+        <Poster path={scene.poster.choice.poster_path} title={scene.poster.choice.title} size="lg" />
+      )}
+      <RipSteps job={job} done={done} />
+    </section>
+  );
+}
+
+/** One drive's panel, when there are several side by side: its own tray, stop and errors. */
+function DriveStage({
+  drive,
+  activity,
+  context,
+}: {
+  drive: DriveInfo;
+  activity: Activity;
+  context: (drive: number | undefined, busy: boolean, run: Runner) => SceneContext;
+}) {
+  const action = useAction();
+  const run: Runner = (work) => () => void action.run(work);
+  const { state } = useApp();
+  const scene = sceneFor(activity, context(drive.index, action.busy, run));
+  const job = activity.kind === "working" ? state.jobs.find((j) => j.id === activity.job_id) : undefined;
+  return (
+    <StagePanel
+      scene={scene}
+      job={job}
+      done={activity.kind === "disc_finished"}
+      discSize={88}
+      error={action.error}
+      label={driveLabel(drive.name, drive.index)}
+    />
+  );
+}
+
+/** Turns work into a click handler that runs it and shows its error. */
+type Runner = (work: () => Promise<unknown>) => () => void;
+
+/** What a panel needs to know to show one drive, or the app as a whole. */
+interface SceneContext {
+  jobs: Job[];
+  progress: Record<string, Progress>;
+  settings: Settings;
+  now: number;
+  backend: Backend;
+  go: (view: View, id?: string) => void;
+  /** An action is under way: buttons that start another wait. */
+  busy: boolean;
+  run: Runner;
+  /** The drive the panel is about, for its tray and "rip again". */
+  drive: number | undefined;
+}
+
+/** The panel's content for `activity`. */
+function sceneFor(activity: Activity, context: SceneContext): Scene {
+  const { jobs, progress, settings, now, backend, go, busy, run, drive } = context;
+  const current = activity.kind === "working" ? jobs.find((j) => j.id === activity.job_id) : undefined;
+  switch (activity.kind) {
+    case "starting":
+      return { disc: "absent", glyph: "disc", headline: "Starting up", detail: "Looking for a disc drive." };
+
+    case "blocked": {
+      const copy = blockerCopy(activity.blocker);
+      const needsKey =
+        activity.blocker === "makemkv_expired" || activity.blocker === "makemkv_key_expired";
+      return {
+        disc: "absent",
+        glyph: "alert",
+        eyebrow: "On hold",
+        headline: copy.headline,
+        detail: copy.detail,
+        actions: needsKey ? (
+          <button type="button" className="btn btn--primary" onClick={() => go("setup")}>
+            Add a MakeMKV key…
+          </button>
+        ) : activity.blocker === "makemkv_too_old" ? (
+          <button type="button" className="btn btn--primary" onClick={() => go("setup")}>
+            Update MakeMKV…
+          </button>
+        ) : (
+          <button type="button" className="btn btn--primary" onClick={() => go("setup")}>
+            Open setup
+          </button>
+        ),
+      };
+    }
+
+    case "paused":
+      return {
+        disc: "absent",
+        glyph: "pause",
+        eyebrow: "Paused",
+        headline: "RoxTheRipper is leaving the drive alone",
+        detail: "Other apps, MakeMKV included, can use the drive. Discs you put in won't be ripped until you resume.",
+        actions: (
+          <>
+            <button type="button" className="btn btn--primary" onClick={run(() => backend.setPaused(false))}>
+              <Icon name="play" size={14} />
+              Resume
+            </button>
+            {/* The drive's own button does nothing while the computer has a disc mounted. */}
+            <button type="button" className="btn" disabled={busy} onClick={run(() => backend.openTray(drive))}>
+              <Icon name="eject" size={14} />
+              Open tray
+            </button>
+          </>
+        ),
+      };
+
+    case "no_drive":
+      return {
+        disc: "absent",
+        headline: "No disc drive found",
+        detail: "Plug in a DVD drive. RoxTheRipper looks again every few seconds.",
+      };
+
+    case "waiting_for_disc":
+      return activity.tray_open
+        ? {
+            disc: "inviting",
+            eyebrow: "Ready",
+            headline: "Put a disc in",
+            detail: demo
+              ? "This is the demo, so there's no real drive. Insert an example disc and watch it go from Read to File."
+              : "Push the tray shut and RoxTheRipper takes it from there. The tray opens again when the disc is done.",
+            actions: demo ? (
+              <button type="button" className="btn btn--primary" disabled={busy} onClick={run(() => backend.ripAgain())}>
+                <Icon name="disc" size={14} />
+                Insert a disc
+              </button>
+            ) : undefined,
+          }
+        : {
+            disc: "inviting",
+            eyebrow: "Ready",
+            headline: "The tray is shut and empty",
+            detail: "Open it to put a disc in.",
+            actions: (
+              <button type="button" className="btn btn--primary" disabled={busy} onClick={run(() => backend.openTray(drive))}>
+                <Icon name="eject" size={14} />
+                Open tray
+              </button>
+            ),
+          };
+
+    case "disc_loading":
+      return {
+        disc: "spinning",
+        fraction: null,
+        eyebrow: "Disc going in",
+        headline: "Waiting for the drive",
+        detail: "The drive is spinning the disc up.",
+      };
+
+    case "disc_finished": {
+      const finished = jobs.find((j) => j.id === activity.job_id);
+      return {
+        disc: "done",
+        eyebrow: "Finished",
+        headline: finished ? `${jobName(finished)} is done` : "This disc is done",
+        detail: settings.auto_eject
+          ? "The tray didn't open by itself. Take the disc out to carry on."
+          : "Take the disc out to carry on. (Opening the tray automatically is turned off in Settings.)",
+        actions: (
+          <>
+            <button type="button" className="btn btn--primary" disabled={busy} onClick={run(() => backend.openTray(drive))}>
+              <Icon name="eject" size={14} />
+              Open tray
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={run(() => backend.ripAgain(drive))}>
+              Rip it again
+            </button>
+          </>
+        ),
+      };
+    }
+
+    case "trouble":
+      return {
+        disc: "absent",
+        glyph: "alert",
+        eyebrow: "Trouble with the drive",
+        headline: "MakeMKV didn't answer properly",
+        detail: (
+          <>
+            {activity.message}. RoxTheRipper keeps trying. If MakeMKV's own window is open, close it: only one program
+            can use the drive at a time.
+          </>
+        ),
+        actions: (
+          <button type="button" className="btn" disabled={busy} onClick={run(() => backend.checkAgain())}>
+            Try now
+          </button>
+        ),
+      };
+
+    case "working":
+      return working(current, current ? progress[current.id] : undefined, now, (
+        <ConfirmButton
+          label="Stop ripping"
+          icon="stop"
+          outlined
+          confirmLabel="Stop and delete this rip"
+          onConfirm={run(() => backend.cancelRip(activity.job_id))}
+        />
+      ));
+  }
 }
 
 /** A single-title film the app isn't sure about, still ripping: it can be named now. */
@@ -483,7 +615,7 @@ function RipSteps({ job, done }: { job: Job | undefined; done: boolean }) {
 }
 
 /** While an unsure disc rips, let the person say which film it is, and whether another disc follows. */
-function NameWhileRipping({ job }: { job: Job }) {
+function NameWhileRipping({ job, where }: { job: Job; where?: string }) {
   const { backend, state } = useApp();
   const action = useAction();
   const saved = job.chosen_during_rip ? job.choice : null;
@@ -512,7 +644,9 @@ function NameWhileRipping({ job }: { job: Job }) {
     ? state.jobs.find((other) => other.state === "awaiting_part" && other.choice?.tmdb_id === picked.tmdb_id)
     : undefined;
 
-  const heading = !picked ? "Which film is this?" : waiting ? "The next disc of a film that's waiting" : "This disc's film";
+  const said = !picked ? "Which film is this?" : waiting ? "The next disc of a film that's waiting" : "This disc's film";
+  // With discs in more than one drive, say which disc is meant.
+  const heading = where ? `${said} (${where})` : said;
 
   return (
     <section className="namenow">
@@ -661,78 +795,4 @@ function RecentDiscs({ jobs, queue, compact }: { jobs: Job[]; queue: number; com
 function dayOrTime(unix: number): string {
   const day = dayLabel(unix);
   return day === "Today" ? timeOfDay(unix) : day;
-}
-
-/** What a drive is doing, in a few words. */
-function driveSummary(activity: Activity, jobs: Job[], progress: Record<string, Progress>): string {
-  switch (activity.kind) {
-    case "working": {
-      const job = jobs.find((j) => j.id === activity.job_id);
-      if (!job) return "Working on a disc";
-      const fraction = progress[job.id]?.fraction;
-      const step = job.state === "scanning" ? "Reading" : job.state === "identifying" ? "Looking up" : "Ripping";
-      return `${step} ${jobName(job)}${fraction != null ? ` · ${percent(fraction)}` : ""}`;
-    }
-    case "disc_finished": {
-      const job = jobs.find((j) => j.id === activity.job_id);
-      return job ? `${jobName(job)} is done; take it out` : "Done; take the disc out";
-    }
-    case "disc_loading":
-      return "Disc going in";
-    case "waiting_for_disc":
-      return activity.tray_open ? "Ready for a disc" : "Empty, tray shut";
-    case "trouble":
-      return activity.message;
-    default:
-      return "";
-  }
-}
-
-/** Every drive at a glance, when there is more than one. */
-function Drives() {
-  const { state, backend } = useApp();
-  const action = useAction();
-  const { status, jobs, progress } = state;
-  return (
-    <section className="drives" aria-label="Drives">
-      <h3>Drives</h3>
-      <ul>
-        {(status.drives ?? []).map(({ drive, activity }) => {
-          const job = activity.kind === "working" ? jobs.find((j) => j.id === activity.job_id) : undefined;
-          const fraction = job ? (progress[job.id]?.fraction ?? null) : undefined;
-          return (
-            <li key={drive.index} className="drives__row">
-              <Icon name="disc" size={16} />
-              <div className="drives__text">
-                <span className="drives__name">{drive.name || `Drive ${drive.index + 1}`}</span>
-                <span className="drives__what">{driveSummary(activity, jobs, progress)}</span>
-                {fraction !== undefined && <ProgressBar fraction={fraction} />}
-              </div>
-              {job ? (
-                <ConfirmButton
-                  label="Stop"
-                  icon="stop"
-                  confirmLabel="Stop and delete this rip"
-                  onConfirm={() => void action.run(() => backend.cancelRip(job.id))}
-                />
-              ) : (
-                (activity.kind === "disc_finished" || (activity.kind === "waiting_for_disc" && !activity.tray_open)) && (
-                  <button
-                    type="button"
-                    className="btn btn--sm btn--quiet"
-                    disabled={action.busy}
-                    onClick={() => void action.run(() => backend.openTray(drive.index))}
-                  >
-                    <Icon name="eject" size={14} />
-                    Open tray
-                  </button>
-                )
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      {action.error && <p className="stage__error">{action.error}</p>}
-    </section>
-  );
 }
