@@ -207,7 +207,8 @@ which needs a free account there.
 ### Several drives
 
 With more than one drive, the app rips a disc in each at the same time, and
-the Rip screen lists every drive with its own progress, Stop and Open tray.
+the Rip screen has a row for every drive with its own progress, Stop and Open
+tray, marking the drive that needs you (a disc to take out, or one to name).
 Each drive's tray opens when its disc is done. With a single drive nothing
 changes: RoxTheRipper leaves MakeMKV alone with the drive while it reads a
 disc. Several drives have so far been tested only against a simulated
