@@ -64,6 +64,12 @@ pub const SAVING_TO_MKV: u32 = 5024;
 /// it does, and on some discs that takes minutes: Dodgeball was silent for
 /// 470 seconds here (2026-11-18) and then scanned perfectly well.
 pub const DECRYPTING_DATA: u32 = 3104;
+/// "Complex multiplex encountered - %1 cells and %2 VOBUs have to be
+/// scanned. This may take some time, please be patient - it can't be
+/// avoided." MakeMKV then reads through the film without a word. Seen on a
+/// real disc (Howl's Moving Castle, 28,493 VOBUs), which went silent for
+/// more than five minutes; the code is from MakeMKV 2.0.0's message table.
+pub const LONG_SCAN_AHEAD: u32 = 3024;
 /// "Backup done" (two wordings, one with a full stop).
 pub const BACKUP_DONE: [u32; 2] = [5070, 5081];
 /// "Backup failed" (two wordings).

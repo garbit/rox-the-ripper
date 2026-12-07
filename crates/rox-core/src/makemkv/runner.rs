@@ -751,6 +751,8 @@ struct Doing {
     step_code: Option<u32>,
     progress: Option<(u32, u32)>,
     said: Option<String>,
+    /// MakeMKV has said that this step will take a long time.
+    asked_for_patience: bool,
 }
 
 impl Doing {
@@ -758,18 +760,26 @@ impl Doing {
         match line {
             RobotLine::TotalTask { name, .. } => self.task = Some(name.clone()),
             RobotLine::CurrentTask { code, name, .. } => {
+                // What it asked patience for ends with the step it was in.
+                if self.step_code != Some(*code) {
+                    self.asked_for_patience = false;
+                }
                 self.step = Some(name.clone());
                 self.step_code = Some(*code);
             }
             RobotLine::Progress { current, max, .. } => self.progress = Some((*current, *max)),
-            RobotLine::Message { text, .. } => self.said = Some(text.clone()),
+            RobotLine::Message { code, text, .. } => {
+                self.asked_for_patience |= *code == codes::LONG_SCAN_AHEAD;
+                self.said = Some(text.clone());
+            }
             _ => {}
         }
     }
 
-    /// How long MakeMKV may now go without saying anything new.
+    /// How long MakeMKV may now go without saying anything new: longer
+    /// while it works out a disc's keys, or once it has said the step is slow.
     fn allowance(&self, usual: Duration, decrypting: Duration) -> Duration {
-        if self.step_code == Some(codes::DECRYPTING_DATA) {
+        if self.step_code == Some(codes::DECRYPTING_DATA) || self.asked_for_patience {
             decrypting
         } else {
             usual
@@ -984,6 +994,23 @@ impl MessageLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_makemkv_says_is_slow_is_given_longer_until_it_ends() {
+        let (usual, long) = (Duration::from_secs(300), Duration::from_secs(1800));
+        let mut doing = Doing::default();
+        doing.note(&parse_line("PRGC:3118,0,\"Processing titles\""));
+        assert_eq!(doing.allowance(usual, long), usual);
+        doing.note(&parse_line(
+            "MSG:3024,0,2,\"Complex multiplex encountered\",\"Complex multiplex encountered\",\"26\",\"28493\"",
+        ));
+        assert_eq!(doing.allowance(usual, long), long);
+        // The same step named again changes nothing; the next step does.
+        doing.note(&parse_line("PRGC:3118,0,\"Processing titles\""));
+        assert_eq!(doing.allowance(usual, long), long);
+        doing.note(&parse_line("PRGC:3119,0,\"Decrypting data\""));
+        assert_eq!(doing.allowance(usual, long), usual);
+    }
 
     fn log(lines: &[&str]) -> MessageLog {
         let mut log = MessageLog::default();
