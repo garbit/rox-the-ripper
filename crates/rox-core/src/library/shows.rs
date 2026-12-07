@@ -93,16 +93,19 @@ pub fn series_folder(shows_root: &Path, tmdb_id: u64) -> Option<PathBuf> {
 /// The folder directly inside `root` whose name carries this TMDB id, for a
 /// film or a series, whichever server's form of tag it uses.
 pub fn folder_with_id(root: &Path, tmdb_id: u64) -> Option<PathBuf> {
+    // Names first, and what each entry is from the listing itself: asking a
+    // busy network share about every folder in a library takes minutes.
     let mut found: Vec<PathBuf> = std::fs::read_dir(root)
         .ok()?
         .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|n| n.to_str())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
                 .is_some_and(|name| super::catalogue::parse_name(name).tmdb_id == Some(tmdb_id))
         })
+        .filter(super::catalogue::is_dir)
+        .map(|entry| entry.path())
         .collect();
     found.sort();
     found.into_iter().next()
@@ -297,5 +300,21 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         std::fs::create_dir(dir.path().join("Friends (2024) [tmdbid-16680]")).unwrap();
         assert_eq!(series_folder(dir.path(), 1668), Some(folder));
+    }
+
+    #[test]
+    fn only_a_folder_carries_an_id_and_a_link_to_one_counts() {
+        let dir = TempDir::new().unwrap();
+        // A stray file named like a film's folder is not that film's folder.
+        fs::write(dir.path().join("Heat (1995) {tmdb-949}"), "").unwrap();
+        assert_eq!(folder_with_id(dir.path(), 949), None);
+
+        let elsewhere = TempDir::new().unwrap();
+        let link = dir.path().join("Ronin (1998) {tmdb-8195}");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
+            assert_eq!(folder_with_id(dir.path(), 8195), Some(link));
+        }
     }
 }

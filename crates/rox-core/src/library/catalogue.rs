@@ -211,8 +211,9 @@ fn subfolders(dir: &Path) -> Option<Vec<PathBuf>> {
     let mut folders: Vec<PathBuf> = fs::read_dir(dir)
         .ok()?
         .flatten()
+        .filter(is_dir)
         .map(|e| e.path())
-        .filter(|p| p.is_dir() && !hidden(p))
+        .filter(|p| !hidden(p))
         .collect();
     folders.sort();
     Some(folders)
@@ -224,12 +225,34 @@ fn loose_videos(dir: &Path) -> Vec<VideoFile> {
     };
     let mut files: Vec<VideoFile> = entries
         .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file() && !hidden(p) && is_video_file(p))
-        .filter_map(|p| video(&p))
+        .filter(|e| {
+            let path = e.path();
+            !hidden(&path) && is_video_file(&path) && is_file(e)
+        })
+        .filter_map(|e| video(&e.path()))
         .collect();
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files
+}
+
+/// Whether a listed entry is a folder, following a link to one. The listing
+/// itself says what each entry is, so nothing more is asked of the disk (or
+/// of a network share, where each question is a round trip) except for links.
+pub(crate) fn is_dir(entry: &fs::DirEntry) -> bool {
+    match entry.file_type() {
+        Ok(kind) if kind.is_symlink() => entry.path().is_dir(),
+        Ok(kind) => kind.is_dir(),
+        Err(_) => false,
+    }
+}
+
+/// Whether a listed entry is a file, following a link to one.
+pub(crate) fn is_file(entry: &fs::DirEntry) -> bool {
+    match entry.file_type() {
+        Ok(kind) if kind.is_symlink() => entry.path().is_file(),
+        Ok(kind) => kind.is_file(),
+        Err(_) => false,
+    }
 }
 
 fn hidden(path: &Path) -> bool {

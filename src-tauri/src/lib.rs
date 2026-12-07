@@ -5,7 +5,7 @@
 //! call on the engine.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -102,6 +102,11 @@ struct App {
     unfindable: Mutex<std::collections::BTreeSet<String>>,
     /// One poster fill at a time: each reads, adds to and saves the cache.
     filling: tokio::sync::Mutex<()>,
+    /// One read of the library at a time: reads piling up on a network
+    /// share slow each other, and a rip that is waiting on the share.
+    reading: tokio::sync::Mutex<()>,
+    /// How many reads of the library have begun.
+    reads_begun: AtomicU64,
 }
 
 impl App {
@@ -1067,7 +1072,20 @@ async fn library_catalogue(app: State<'_, App>) -> CommandResult<CatalogueView> 
     let settings = app.engine.settings();
     let cache_path = catalogue_cache(app.engine.paths());
     let durations_path = cache_path.with_file_name("durations-cache.json");
+    // A read that began after this one was asked for, and has ended by the
+    // time it gets its turn, is as fresh as its own would be.
+    let asked_at = app.reads_begun.load(Ordering::SeqCst);
+    let _one_at_a_time = app.reading.lock().await;
+    let fresh = (app.reads_begun.load(Ordering::SeqCst) > asked_at)
+        .then(|| app.catalogue.lock().ok().and_then(|last| last.clone()))
+        .flatten();
+    if fresh.is_none() {
+        app.reads_begun.fetch_add(1, Ordering::SeqCst);
+    }
     let (catalogue, cache) = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(catalogue) = fresh {
+            return (catalogue, catalogue::load_cache(&cache_path));
+        }
         // Running times are kept between reads: reading one opens the file,
         // slow over a network share.
         catalogue::load_durations(&durations_path);
@@ -1386,6 +1404,8 @@ pub fn run() {
             catalogue: Mutex::new(None),
             unfindable: Mutex::default(),
             filling: tokio::sync::Mutex::new(()),
+            reading: tokio::sync::Mutex::new(()),
+            reads_begun: AtomicU64::new(0),
         })
         .menu(menu)
         .on_menu_event(|app, event| {

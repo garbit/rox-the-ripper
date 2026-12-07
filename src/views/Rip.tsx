@@ -759,7 +759,9 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
       fraction: null,
       eyebrow: "Identifying",
       headline: name,
-      stats: [["Now", "Looking it up on TMDB"], soFar],
+      // The lookup takes seconds; on a busy network share the library check
+      // after it can take longer, so the wording covers both.
+      stats: [["Now", "Looking it up and checking your library"], soFar],
       bar: null,
     };
   }
