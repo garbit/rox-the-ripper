@@ -300,6 +300,11 @@ struct Shared {
     /// rips: asking a drive that is loading a disc can make it give up and
     /// eject the disc.
     quiet: Option<String>,
+    /// The drives the system knew of (see [`platform::drives_in_view`]) at
+    /// the last listing. A single drive is otherwise left alone while it
+    /// rips or holds a finished disc; another drive plugged in meanwhile
+    /// shows here, and is the one reason to look anyway.
+    listed_drives: Option<String>,
     /// Set when MakeMKV would not read a disc for want of a key or a newer
     /// version. Nothing is asked of the drive until a person has acted
     /// (`check_again`): asking again would only spin the disc and fail.
@@ -531,6 +536,7 @@ impl Engine {
                     seen: BTreeSet::new(),
                     connected: BTreeMap::new(),
                     drive_count: 0,
+                    listed_drives: None,
                     finished_discs: 0,
                     resting: None,
                     quiet: None,
@@ -1897,23 +1903,32 @@ impl Engine {
                     continue;
                 }
             };
+            // The system's own view of the drives, read without sending them
+            // anything.
+            let view = host.optical_view().await;
             // With a single drive, nothing else needs watching while it reads
-            // a disc, and MakeMKV is left alone with the drive.
+            // a disc, and MakeMKV is left alone with the drive: unless the
+            // system now knows of a drive that was not there at the last look.
             let only_drive = self.lock().drive_count <= 1;
-            if self.is_busy() && only_drive {
-                self.idle(options.poll_interval).await;
-                continue;
-            }
-            if only_drive && self.finished_disc_is_resting(&**host) {
+            let drives_changed = {
+                let shared = self.lock();
+                match (&view, &shared.listed_drives) {
+                    (Some(view), Some(listed)) => platform::drives_in_view(view) != listed,
+                    _ => false,
+                }
+            };
+            if only_drive
+                && !drives_changed
+                && (self.is_busy() || self.finished_disc_is_resting(&**host))
+            {
                 self.idle(options.poll_interval).await;
                 continue;
             }
 
-            // Watch the system's own view and leave the drives alone until it
-            // changes, also while another drive is ripping. MakeMKV opens and
-            // reads each drive it lists, and a drive asked while it is still
-            // loading a disc may give up and eject it.
-            let view = host.optical_view().await;
+            // Leave the drives alone until the view changes, also while
+            // another drive is ripping. MakeMKV opens and reads each drive it
+            // lists, and a drive asked while it is still loading a disc may
+            // give up and eject it.
             let quiet = self.lock().quiet.clone();
             if view.is_some() && view == quiet {
                 self.idle(options.poll_interval).await;
@@ -1943,6 +1958,11 @@ impl Engine {
                     .iter()
                     .all(|drive| !matches!(drive.state, DriveState::Loading | DriveState::Unknown))
             });
+            if drives.is_ok() {
+                self.lock().listed_drives = view
+                    .as_deref()
+                    .map(|view| platform::drives_in_view(view).to_owned());
+            }
             self.lock().quiet = settled.then_some(view).flatten();
             match drives {
                 Ok(drives) => {
@@ -5922,6 +5942,71 @@ fi
             tokio::time::sleep(Duration::from_millis(200)).await;
 
             assert_eq!(bench.engine.snapshot().jobs.len(), 1, "ripped once");
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_drive_plugged_in_while_the_only_drive_rips_is_found() {
+            let listings = |tools: &Path| {
+                fs::read_to_string(tools.join("listings"))
+                    .map(|text| text.lines().count())
+                    .unwrap_or(0)
+            };
+            let loaded = "DRV:1,2,999,1,\"Second Drive\",\"DVD_VIDEO\",\"/dev/rdisk6\"";
+            let slot = "DRV:1,256,999,0,\"\",\"\",\"\"";
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    fs::write(tools.join("optical-view"), "drives a; discs x").unwrap();
+                    fs::write(tools.join("rip-delay"), "3").unwrap();
+                },
+            );
+            let tools = bench._dir.path().join("tools");
+            let ripping = async {
+                while bench.engine.snapshot().jobs.first().map(|j| j.state)
+                    != Some(JobState::Ripping)
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), ripping)
+                .await
+                .expect("the disc rips");
+
+            // A change in the discs alone leaves the only drive to MakeMKV.
+            let settled = listings(&tools);
+            fs::write(tools.join("optical-view"), "drives a; discs y").unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(listings(&tools), settled, "MakeMKV left alone");
+
+            // Another drive appearing is looked at, and its disc ripped
+            // alongside.
+            fs::write(
+                tools.join("drives.txt"),
+                DRIVES_INSERTED.replace(slot, loaded),
+            )
+            .unwrap();
+            fs::write(tools.join("optical-view"), "drives a b; discs y z").unwrap();
+            let second = async {
+                while bench.engine.snapshot().jobs.len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), second)
+                .await
+                .expect("the new drive's disc is ripped");
+            let snapshot = bench.engine.snapshot();
+            assert_eq!(snapshot.status.drives.len(), 2, "both drives are shown");
+            assert!(
+                snapshot
+                    .jobs
+                    .iter()
+                    .any(|j| j.drive == Some(0) && j.state == JobState::Ripping),
+                "found while the first was still at work"
+            );
             bench.engine.shutdown();
         }
 

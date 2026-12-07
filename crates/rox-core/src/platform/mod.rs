@@ -413,6 +413,13 @@ pub async fn optical_view() -> Option<String> {
     None
 }
 
+/// The part of an [`optical_view`] that names the drives connected, whatever
+/// discs are in them: it changes when a drive is plugged in or taken away.
+pub fn drives_in_view(view: &str) -> &str {
+    view.split_once("; discs")
+        .map_or(view, |(drives, _)| drives)
+}
+
 /// The registry ids of the I/O registry entries of `class`, space-separated.
 #[cfg(target_os = "macos")]
 async fn ioreg_ids(class: &str) -> Option<String> {
