@@ -459,15 +459,23 @@ impl MakeMkv {
             Err(error) if matches!(source, Source::Disc(_)) && worth_opening_again(&error) => {
                 eprintln!("rox: {error}; trying the disc once more");
                 wait_to_open_again(cancel).await?;
-                self.rip_once(
-                    source,
-                    selection,
-                    out_dir,
-                    selection_rule,
-                    cancel,
-                    &mut on_event,
-                )
-                .await
+                match self
+                    .rip_once(
+                        source,
+                        selection,
+                        out_dir,
+                        selection_rule,
+                        cancel,
+                        &mut on_event,
+                    )
+                    .await
+                {
+                    // The second go said nothing of why; the first may have.
+                    Err(Error::OpenFailed(None)) if matches!(error, Error::OpenFailed(Some(_))) => {
+                        Err(error)
+                    }
+                    result => result,
+                }
             }
             result => result,
         }

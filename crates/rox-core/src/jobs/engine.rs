@@ -273,6 +273,11 @@ struct Shared {
     /// Drives with a disc being scanned or ripped, by MakeMKV's drive
     /// number: the job, and what cancels it.
     busy: BTreeMap<u32, (String, CancellationToken)>,
+    /// The jobs in `busy` whose MakeMKV has opened its disc and is copying.
+    /// Until then (scanning, or reading the disc's layout before a rip) a
+    /// second MakeMKV asking about the drives can make the first fail to
+    /// open its disc.
+    copying: BTreeSet<String>,
     /// Per drive, the label of a disc still in it after being dealt with,
     /// so it is not ripped again.
     handled: BTreeMap<u32, Handled>,
@@ -536,6 +541,7 @@ impl Engine {
                     seen: BTreeSet::new(),
                     connected: BTreeMap::new(),
                     drive_count: 0,
+                    copying: BTreeSet::new(),
                     listed_drives: None,
                     finished_discs: 0,
                     resting: None,
@@ -1458,6 +1464,24 @@ impl Engine {
         !self.lock().busy.is_empty()
     }
 
+    /// Record whether the MakeMKV working for `id` is copying yet.
+    fn note_copying(&self, id: &str, copying: bool) {
+        let mut shared = self.lock();
+        if copying {
+            shared.copying.insert(id.to_owned());
+        } else {
+            shared.copying.remove(id);
+        }
+    }
+
+    /// True while some drive's MakeMKV is still opening its disc.
+    fn a_disc_is_being_opened(&self) -> bool {
+        let mut shared = self.lock();
+        let busy: BTreeSet<String> = shared.busy.values().map(|(id, _)| id.clone()).collect();
+        shared.copying.retain(|id| busy.contains(id));
+        busy.len() > shared.copying.len()
+    }
+
     /// Keep the job list in step after filed files were moved to another
     /// film or series (see [`crate::library::refile`]): each job's recorded
     /// destination follows its files, and takes `choice` and `note`.
@@ -1931,6 +1955,14 @@ impl Engine {
             // give up and eject it.
             let quiet = self.lock().quiet.clone();
             if view.is_some() && view == quiet {
+                self.idle(options.poll_interval).await;
+                continue;
+            }
+
+            // A drive whose disc MakeMKV is still opening is not to be asked
+            // about by another MakeMKV: the first then fails to open it. The
+            // look waits until every disc at work is being copied.
+            if self.a_disc_is_being_opened() {
                 self.idle(options.poll_interval).await;
                 continue;
             }
@@ -3817,6 +3849,7 @@ impl<'a> Meter<'a> {
         self.run = run;
         self.phases = 0;
         self.saving = false;
+        self.engine.note_copying(self.job_id, false);
         self.phase_fraction = None;
         self.run_started = Instant::now();
         // The pause while the next run reads the disc is not copying.
@@ -3877,6 +3910,9 @@ impl<'a> Meter<'a> {
                     self.setup = Some(self.run_started.elapsed());
                 }
                 self.saving = saving;
+                if self.stage == Stage::Rip {
+                    self.engine.note_copying(self.job_id, saving);
+                }
                 if self.saving {
                     self.saving_since.get_or_insert_with(Instant::now);
                 }
@@ -3927,6 +3963,7 @@ impl<'a> Meter<'a> {
         }
         if !self.saving {
             self.saving = true;
+            self.engine.note_copying(self.job_id, true);
             self.setup = Some(self.run_started.elapsed());
             self.saving_since = Some(Instant::now());
         }
@@ -4610,8 +4647,13 @@ elif [ "$mode" = "info" ]; then
       fi ;;
   esac
 else
+  if [ -f "$dir/open-delay" ]; then
+    echo 'MSG:1005,0,1,"MakeMKV started","%1 started","MakeMKV"'
+    sleep "$(cat "$dir/open-delay")"
+  fi
   if [ -f "$dir/rip-delay" ]; then
     echo 'MSG:1005,0,1,"MakeMKV started","%1 started","MakeMKV"'
+    echo 'PRGT:5024,0,"Saving to MKV file"'
     sleep "$(cat "$dir/rip-delay")"
   fi
   cp "$dir/film.mkv" "$last/The Fisher King-A5_t00.mkv"
@@ -6007,6 +6049,70 @@ fi
                     .any(|j| j.drive == Some(0) && j.state == JobState::Ripping),
                 "found while the first was still at work"
             );
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn the_drives_are_not_asked_about_while_a_disc_is_being_opened() {
+            let listings = |tools: &Path| {
+                fs::read_to_string(tools.join("listings"))
+                    .map(|text| text.lines().count())
+                    .unwrap_or(0)
+            };
+            let empty = "DRV:1,1,999,0,\"Second Drive\",\"\",\"\"";
+            let loaded = "DRV:1,2,999,1,\"Second Drive\",\"DVD_VIDEO\",\"/dev/rdisk6\"";
+            let slot = "DRV:1,256,999,0,\"\",\"\",\"\"";
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    fs::write(
+                        tools.join("drives.txt"),
+                        DRIVES_INSERTED.replace(slot, empty),
+                    )
+                    .unwrap();
+                    fs::write(tools.join("optical-view"), "two drives, one disc").unwrap();
+                    fs::write(tools.join("open-delay"), "2").unwrap();
+                    fs::write(tools.join("rip-delay"), "2").unwrap();
+                },
+            );
+            let tools = bench._dir.path().join("tools");
+            let ripping = async {
+                while bench.engine.snapshot().jobs.first().map(|j| j.state)
+                    != Some(JobState::Ripping)
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), ripping)
+                .await
+                .expect("the first disc rips");
+
+            // A disc goes into the second drive while MakeMKV is still
+            // opening the first: another MakeMKV asking about the drives now
+            // could make that fail, so the look waits.
+            let settled = listings(&tools);
+            fs::write(
+                tools.join("drives.txt"),
+                DRIVES_INSERTED.replace(slot, loaded),
+            )
+            .unwrap();
+            fs::write(tools.join("optical-view"), "two drives, two discs").unwrap();
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            assert_eq!(listings(&tools), settled, "not asked while opening");
+            assert_eq!(bench.engine.snapshot().jobs.len(), 1);
+
+            // Once the first is copying, the second disc is found.
+            let second = async {
+                while bench.engine.snapshot().jobs.len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), second)
+                .await
+                .expect("the second disc is ripped once the first is copying");
             bench.engine.shutdown();
         }
 
