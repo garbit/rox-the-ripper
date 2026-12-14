@@ -57,6 +57,11 @@ const SPEED_MIN_SPAN: Duration = Duration::from_secs(10);
 /// A drive whose read has just been cut short (a stalled scan, a cancelled
 /// rip) can refuse to open for a good few seconds, so keep asking.
 const EJECT_ATTEMPTS: u32 = 15;
+/// How many looks, half an eject retry apart, a disc is given to leave the
+/// drive once an eject has been accepted.
+const EJECT_CHECKS: u32 = 8;
+/// How many times an eject may be accepted with the disc staying put.
+const EJECT_UNMOVED: u32 = 3;
 
 /// The parts of the outside world the engine needs, so tests can stand in for
 /// TMDB and the drive tray.
@@ -2843,15 +2848,48 @@ impl Engine {
         });
     }
 
-    /// Open the tray, asking again if the drive is still busy. True on success.
+    /// Open the tray, asking again if the drive is still busy or the disc is
+    /// still there afterwards: a drive that has only just stopped reading can
+    /// accept the request and not move. True once the disc is out.
     async fn eject<H: Host>(&self, host: &H, device: Option<&str>) -> bool {
+        let before = device.and_then(|device| host.disc_mark(device));
+        let mut unmoved = 0;
         for attempt in 1..=EJECT_ATTEMPTS {
             if host.eject(device).await.is_ok() {
-                return true;
+                if self.disc_went(host, device, &before).await {
+                    return true;
+                }
+                // Accepted, and the disc is still there: a few more goes,
+                // then it is left for a person to open.
+                unmoved += 1;
+                if unmoved == EJECT_UNMOVED {
+                    return false;
+                }
             }
             if attempt < EJECT_ATTEMPTS {
                 tokio::time::sleep(self.inner.options.eject_retry).await;
             }
+        }
+        false
+    }
+
+    /// After an eject that was accepted: whether the disc marked `before`
+    /// leaves the drive within a few seconds. Taken as gone where there is
+    /// no telling.
+    async fn disc_went<H: Host>(
+        &self,
+        host: &H,
+        device: Option<&str>,
+        before: &Option<String>,
+    ) -> bool {
+        let (Some(device), Some(before)) = (device, before) else {
+            return true;
+        };
+        for _ in 0..EJECT_CHECKS {
+            if host.disc_mark(device).as_ref() != Some(before) {
+                return true;
+            }
+            tokio::time::sleep(self.inner.options.eject_retry / 2).await;
         }
         false
     }
@@ -4715,6 +4753,7 @@ fi
                 self.ejects.fetch_add(1, Ordering::SeqCst);
                 if !self.stuck_tray.load(Ordering::SeqCst) {
                     fs::write(self.tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap();
+                    let _ = fs::remove_file(self.tools.join("disc-mark"));
                 }
                 Ok(())
             }
@@ -5874,8 +5913,9 @@ fi
             bench.job_in(JobState::Done).await;
 
             // Once MakeMKV has seen the finished disc still there, it is not
-            // asked again while the same disc stays put.
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            // asked again while the same disc stays put. (The wait covers the
+            // goes at opening a tray that will not open.)
+            tokio::time::sleep(Duration::from_millis(900)).await;
             let settled = listings(&tools);
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert_eq!(listings(&tools), settled, "MakeMKV left alone");
@@ -5892,7 +5932,7 @@ fi
                 .await
                 .expect("ripped again on request");
             bench.job_in(JobState::Done).await;
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            tokio::time::sleep(Duration::from_millis(900)).await;
             let settled = listings(&tools);
 
             // A different disc in its place is noticed and ripped.

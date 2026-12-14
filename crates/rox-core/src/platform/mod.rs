@@ -340,21 +340,50 @@ pub async fn eject(device: Option<&str>) -> Result<(), EjectError> {
 
 #[cfg(target_os = "macos")]
 async fn eject_impl(device: Option<&str>) -> Result<(), EjectError> {
-    let first = run("drutil", &["tray", "eject"]).await;
+    // Without a drive named, `drutil` acts on every drive connected: with
+    // two, finishing one disc would ask the other drive, perhaps mid-rip, to
+    // eject as well. So the drive is always named when it is known.
     let Some(device) = device else {
-        return first;
+        return run("drutil", &["tray", "eject"]).await;
+    };
+    // MakeMKV reports the raw node (/dev/rdiskN); the system uses /dev/diskN.
+    let device = device.replace("/dev/rdisk", "/dev/disk");
+    let first = match drutil_number(&device).await {
+        Some(number) => run("drutil", &["-drive", &number.to_string(), "tray", "eject"]).await,
+        None => Err(EjectError::Refused(
+            "drutil: the drive was not found".to_owned(),
+        )),
     };
     match first {
         Ok(()) => Ok(()),
-        // MakeMKV reports the raw node (/dev/rdiskN); diskutil wants /dev/diskN.
-        Err(_) => {
-            run(
-                "diskutil",
-                &["eject", &device.replace("/dev/rdisk", "/dev/disk")],
-            )
-            .await
+        Err(_) => run("diskutil", &["eject", &device]).await,
+    }
+}
+
+/// The number `drutil` knows the drive holding the disc `device` by.
+#[cfg(target_os = "macos")]
+async fn drutil_number(device: &str) -> Option<usize> {
+    let output = Command::new("drutil").arg("status").output().await.ok()?;
+    drive_number_in(&String::from_utf8_lossy(&output.stdout), device)
+}
+
+/// From `drutil status`, which lists each drive in turn (numbered from 1)
+/// under a `Vendor` heading, with `Name: /dev/diskN` when a disc is in it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn drive_number_in(status: &str, device: &str) -> Option<usize> {
+    let mut number = 0;
+    for line in status.lines() {
+        if line.trim_start().starts_with("Vendor") {
+            number += 1;
+        }
+        let named = line
+            .split_once("Name:")
+            .is_some_and(|(_, name)| name.trim() == device);
+        if named && number > 0 {
+            return Some(number);
         }
     }
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -592,6 +621,13 @@ async fn run(tool: &'static str, args: &[&str]) -> Result<(), EjectError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_drive_holding_a_disc_is_found_in_drutils_list() {
+        let status = " Vendor   Product           Rev \n ASUS     SDRW-08U9M-U      A114\n\n           Type: No Media Inserted\n Vendor   Product           Rev \n HL-DT-ST BD-RE BU40N       1.05\n\n           Type: DVD-ROM              Name: /dev/disk5\n       Sessions: 1                  Tracks: 1 \n";
+        assert_eq!(super::drive_number_in(status, "/dev/disk5"), Some(2));
+        assert_eq!(super::drive_number_in(status, "/dev/disk4"), None);
+    }
+
     #[test]
     fn a_network_share_is_read_from_the_mount_list() {
         let share = super::share_in_mount_line(
