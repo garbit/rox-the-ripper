@@ -24,8 +24,8 @@ use super::model::{
     season_note,
 };
 use super::pipeline::{
-    self, DiscReader, FileProbe, FilingPlan, FromBackup, Library, Pipeline, PipelineError,
-    PipelineEvent, Ripped, SCAN_LOG_FILE, Tray, check_running_time,
+    self, DiscReader, FileProbe, FilingPlan, FromBackup, HeldFilm, Library, Pipeline,
+    PipelineError, PipelineEvent, Ripped, SCAN_LOG_FILE, Tray, check_running_time,
 };
 use super::store;
 use crate::classify::{DiscKind, TitleFacts, classify};
@@ -935,6 +935,41 @@ impl Engine {
             self.inner.filing.notify_one();
         }
         Ok(())
+    }
+
+    /// The films with a disc waiting in staging for the next one, and how
+    /// much of each is ripped so far. The length is read from the file, as a
+    /// held film may already be several discs joined.
+    async fn held_films(&self) -> Vec<HeldFilm> {
+        let waiting: Vec<(u64, PathBuf, Option<u32>)> = self
+            .lock()
+            .jobs
+            .iter()
+            .filter(|job| job.state == JobState::AwaitingPart)
+            .filter_map(|job| {
+                let file = job.main_file()?.clone();
+                let scanned = job
+                    .titles
+                    .iter()
+                    .find(|t| t.file.as_ref() == Some(&file))
+                    .and_then(|t| t.duration_secs);
+                Some((job.choice.as_ref()?.tmdb_id, file, scanned))
+            })
+            .collect();
+        if waiting.is_empty() {
+            return Vec::new();
+        }
+        tokio::task::spawn_blocking(move || {
+            waiting
+                .into_iter()
+                .filter_map(|(tmdb_id, file, scanned)| {
+                    let secs = join::length_secs(&file).or(scanned)?;
+                    Some(HeldFilm { tmdb_id, secs })
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
     }
 
     /// True when the job is a film whose earlier disc is waiting in staging
@@ -2578,6 +2613,7 @@ impl Engine {
         };
         let tray = HostTray(host);
         let discdb = host.discdb(settings);
+        let held = self.held_films().await;
         let pipeline = Pipeline {
             reader,
             meta: &meta,
@@ -2585,6 +2621,7 @@ impl Engine {
             probe: &FileProbe,
             discdb: &discdb,
             settings,
+            held: &held,
         };
 
         // Scan and identify. The lookup is on the network, so stay cancellable.

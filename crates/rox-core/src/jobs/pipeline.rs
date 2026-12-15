@@ -21,6 +21,7 @@ use crate::identify::discdb::{self, DiscDatabase};
 use crate::identify::{
     EpisodeTitle, Metadata, MovieEvidence, MovieIdentification, TvDoubt, TvEvidence,
     TvIdentification, TvMetadata, best_label, identify_movie, identify_tv,
+    movie::runtime_delta_mins,
 };
 use crate::library::{
     ExtraKind, MoveError, MoveOutcome, MovieName, SeriesName, already_filed, last_filed_episode,
@@ -569,6 +570,8 @@ pub struct Pipeline<'a, R, M, T, P, D> {
     /// Asked only when [`Settings::discdb`] is on.
     pub discdb: &'a D,
     pub settings: &'a Settings,
+    /// Films with an earlier disc waiting in staging for the next one.
+    pub held: &'a [HeldFilm],
 }
 
 impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDatabase>
@@ -687,6 +690,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                     });
                 }
                 Decided {
+                    next_part: None,
                     titles: plan.main.iter().map(|(id, _)| *id).collect(),
                     identification: plan.identification,
                     tv: plan.tv,
@@ -701,6 +705,12 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
             }
             None => self.identify(&scan, &classification, on_event).await?,
         };
+        if let Some(main) = decided.next_part {
+            classification.kind = DiscKind::Movie {
+                main,
+                alternates: Vec::new(),
+            };
+        }
 
         let (titles, plan) = match (decided.review, decided.filing) {
             (Some(reason), _) => (decided.titles, FilingPlan::Review { reason }),
@@ -791,8 +801,9 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
         classification: &Classification,
         on_event: Events<'_>,
     ) -> Result<Decided, PipelineError> {
-        let (titles, mut review) = titles_to_rip(scan, classification)?;
+        let (mut titles, mut review) = titles_to_rip(scan, classification)?;
         let label = best_label(scan.labels());
+        let mut next_part = None;
         let mut identification = None;
         let mut tv = None;
         let mut filing: Option<Destinations> = None;
@@ -847,6 +858,14 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                                 });
                             }
                             _ => {
+                                // The next disc of a film that is waiting
+                                // does not match the whole film's length.
+                                // Rip the title that is the rest of it.
+                                next_part =
+                                    next_part_of_held(scan, classification, &found, self.held);
+                                if let Some(part) = next_part.and_then(|id| find_title(scan, id)) {
+                                    titles = vec![part];
+                                }
                                 review.get_or_insert(if found.candidates.is_empty() {
                                     ReviewReason::NoMatch
                                 } else {
@@ -934,6 +953,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
         }
 
         Ok(Decided {
+            next_part,
             titles: titles.iter().map(|t| t.id).collect(),
             identification,
             tv,
@@ -1295,8 +1315,65 @@ enum Moved {
     Conflict(PathBuf),
 }
 
+/// A film whose earlier disc is ripped and waiting for its next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldFilm {
+    pub tmdb_id: u64,
+    /// How much of the film is ripped so far.
+    pub secs: u32,
+}
+
+/// How far, in minutes, what is held plus a title may be from the film's
+/// running time for the title to count as the rest of the film.
+const NEXT_PART_FITS_MINS: f32 = 4.0;
+/// How well the disc's name has to match a held film's for the disc to be
+/// looked at as that film's next disc.
+const HELD_NAME_SCORE: f32 = 0.75;
+
+/// The title that is the rest of a film held for its next disc: the one
+/// that, added to what is held, comes to the film's running time. The second
+/// disc of a long film often carries a documentary longer than what is left
+/// of the film, so the longest title is not to be trusted there.
+fn next_part_of_held(
+    scan: &DiscScan,
+    classification: &Classification,
+    found: &MovieIdentification,
+    held: &[HeldFilm],
+) -> Option<u32> {
+    let repeats = |id: u32| {
+        classification
+            .dropped
+            .iter()
+            .any(|(dropped, reason)| *dropped == id && *reason == DropReason::Duplicate)
+    };
+    let mut best: Option<(f32, u32)> = None;
+    for candidate in &found.candidates {
+        let Some(runtime) = candidate.runtime_mins else {
+            continue;
+        };
+        if candidate.title_score < HELD_NAME_SCORE {
+            continue;
+        }
+        for film in held.iter().filter(|h| h.tmdb_id == candidate.movie.id) {
+            for title in scan.titles.iter().filter(|t| !repeats(t.id)) {
+                let Some(secs) = title.duration_secs else {
+                    continue;
+                };
+                let off = runtime_delta_mins(film.secs + secs, title.frame_rate(), runtime);
+                if off <= NEXT_PART_FITS_MINS && best.is_none_or(|(least, _)| off < least) {
+                    best = Some((off, title.id));
+                }
+            }
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
 /// What identification settled, before checking the library.
 struct Decided {
+    /// The title to rip as the film, when it is not the one the disc's shape
+    /// pointed to: the rest of a film held for its next disc.
+    next_part: Option<u32>,
     /// The titles to rip if the disc goes to review.
     titles: Vec<u32>,
     identification: Option<MovieIdentification>,
@@ -1532,6 +1609,7 @@ mod tests {
 
     use super::*;
     use crate::identify::testing::{Broken, Fake, FakeBoth, FakeTv};
+    use crate::identify::{MovieCandidate, MovieSummary};
     use crate::library::{LIBRARY_MARKER, mark_library_root};
     use crate::makemkv::{DriveState, Stream};
 
@@ -1891,6 +1969,7 @@ mod tests {
             probe: &probe,
             discdb: &world.discdb,
             settings: &world.settings,
+            held: &[],
         }
         .process(&world.drive, "job-1", &CancellationToken::new(), &mut |e| {
             events.push(e);
@@ -2049,6 +2128,52 @@ mod tests {
         let record = std::fs::read_to_string(report.job_dir.join("job.json")).unwrap();
         assert!(record.contains("no_match"));
         assert!(record.contains("DVD_VIDEO"));
+    }
+
+    #[test]
+    fn the_rest_of_a_held_film_is_ripped_not_the_longer_documentary() {
+        // Disc 2 of a 195-minute film on PAL discs: 2:08:03 is held. The
+        // disc has the last 58:46 of the film, a short, and a 77-minute
+        // documentary, which is the longest title.
+        let scan = disc("SCHINDLERS_LIST", "SCHINDLERS_LIST", &[58.77, 11.45, 77.48]);
+        let classification = classify(&title_facts(&scan));
+        let candidate = |id: u64, runtime: Option<u32>, title_score: f32| MovieCandidate {
+            movie: MovieSummary {
+                id,
+                title: "Schindler's List".into(),
+                original_title: None,
+                original_language: Some("en".into()),
+                year: Some(1993),
+                popularity: 1.0,
+                vote_count: 0,
+                poster_path: None,
+                overview: None,
+            },
+            runtime_mins: runtime,
+            score: 0.5,
+            title_score,
+            runtime_delta_mins: None,
+        };
+        let found = |candidate| MovieIdentification {
+            candidates: vec![candidate],
+            confident: false,
+        };
+        let held = [HeldFilm {
+            tmdb_id: 424,
+            secs: 7683,
+        }];
+        let part = |found: &MovieIdentification, held: &[HeldFilm]| {
+            next_part_of_held(&scan, &classification, found, held)
+        };
+
+        assert_eq!(part(&found(candidate(424, Some(195), 1.0)), &held), Some(0));
+        // Nothing is held, another film is held, or the name is a poor match.
+        assert_eq!(part(&found(candidate(424, Some(195), 1.0)), &[]), None);
+        assert_eq!(part(&found(candidate(9, Some(195), 1.0)), &held), None);
+        assert_eq!(part(&found(candidate(424, Some(195), 0.4)), &held), None);
+        // No title is the right length for what is left of the film.
+        assert_eq!(part(&found(candidate(424, Some(260), 1.0)), &held), None);
+        assert_eq!(part(&found(candidate(424, None, 1.0)), &held), None);
     }
 
     #[tokio::test]
@@ -2446,6 +2571,7 @@ mod tests {
             probe: &probe,
             discdb: &w.discdb,
             settings: &w.settings,
+            held: &[],
         };
         let cancel = CancellationToken::new();
         let mut events = Vec::new();

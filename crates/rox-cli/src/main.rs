@@ -617,6 +617,7 @@ impl<'a> Ripper<'a> {
             probe: &FileProbe,
             discdb: &discdb,
             settings: self.settings,
+            held: &[],
         };
         let report = pipeline
             .process(drive, &job_id, cancel, &mut |event| match event {

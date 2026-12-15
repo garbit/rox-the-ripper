@@ -29,6 +29,10 @@ pub enum JoinError {
     ToolMissing,
     #[error("could not read the length of {0}")]
     LengthUnknown(PathBuf),
+    #[error(
+        "These two rips can't be joined: their picture, sound and subtitle tracks are not the same, so this rip is probably not the rest of the film (a long bonus feature can be ripped in its place). Discard it and put the disc in again"
+    )]
+    Unlike,
     #[error("mkvmerge could not join the files: {0}")]
     Failed(String),
     #[error(
@@ -113,6 +117,9 @@ fn run_mkvmerge(mkvmerge: &Path, out: &Path, first: &Path, second: &Path) -> Res
     }
     // mkvmerge says what went wrong on its standard output.
     let said = String::from_utf8_lossy(&output.stdout);
+    if unlike_tracks(&said) {
+        return Err(JoinError::Unlike);
+    }
     let reason = said
         .lines()
         .rev()
@@ -122,6 +129,15 @@ fn run_mkvmerge(mkvmerge: &Path, out: &Path, first: &Path, second: &Path) -> Res
         .trim()
         .to_owned();
     Err(JoinError::Failed(reason))
+}
+
+/// True when mkvmerge refused because a track of one file has no track of
+/// the same kind and format to follow in the other.
+fn unlike_tracks(said: &str) -> bool {
+    said.lines().any(|line| {
+        line.starts_with("Error")
+            && (line.contains("cannot be appended") || line.contains("formats do not match"))
+    })
 }
 
 type Joiner<'a> = &'a dyn Fn(&Path, &Path, &Path) -> Result<(), JoinError>;
@@ -230,6 +246,16 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn files_with_different_tracks_are_told_apart_from_other_failures() {
+        assert!(unlike_tracks(
+            "Error: The track number 2 from the file 'b.mkv' cannot be appended to the track number 2 from the file 'a.mkv'. The formats do not match."
+        ));
+        assert!(!unlike_tracks(
+            "Error: The file 'a.mkv' could not be opened for reading."
+        ));
     }
 
     #[test]
