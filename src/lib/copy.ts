@@ -47,7 +47,7 @@ export function reviewExplanation(job: Job): string {
     case "not_confident":
       return "TMDB had films with a similar name, but none matched closely enough on name and running time to file without asking. Pick the right one.";
     case "several_features":
-      return `This disc has ${count} feature-length titles — usually two cuts of the film, or widescreen and fullscreen copies. All were ripped. Choose the one to keep; the other${count > 2 ? "s are" : " is"} deleted when you file it.`;
+      return `This disc has ${count} feature-length titles — usually two cuts of the film, or widescreen and fullscreen copies. All were ripped. Choose the one to keep; the other${count > 2 ? "s are" : " is"} deleted when you file it. If they're episodes of a series, switch to “TV episodes”.`;
     case "tv":
       return `This is a TV disc (${plural(count, "title")} of similar length), but RoxTheRipper couldn't be sure of the series, the season or which episodes these are, so nothing was filed. Check its best guess below, put right what's wrong, and file them. If it's really a film, switch to “A film”.`;
     case "unknown_kind":

@@ -3,6 +3,7 @@ import { filmName, runtime } from "../lib/format";
 import { useApp } from "../lib/store";
 import type { MovieCandidate, MovieChoice, MovieSummary } from "../lib/types";
 import { Icon } from "./Icon";
+import type { SeriesPick } from "./SeriesPicker";
 import { Banner, Poster, useAction } from "./ui";
 
 export function toChoice(movie: MovieSummary): MovieChoice {
@@ -37,6 +38,7 @@ export function FilmPicker({
   disabled,
   autoFocus,
   emptyHint,
+  onSeries,
 }: {
   candidates: MovieCandidate[];
   initialQuery: string;
@@ -49,11 +51,17 @@ export function FilmPicker({
   autoFocus?: boolean;
   /** What to say when there are no suggestions and nothing has been searched yet. */
   emptyHint?: string;
+  /**
+   * Where the disc may turn out to be TV: a search also lists the series
+   * under that name, and choosing one is handed over here.
+   */
+  onSeries?: (series: SeriesPick) => void;
 }) {
   const { backend } = useApp();
   const searching = useAction();
   const [query, setQuery] = useState(initialQuery);
   const [results, setResults] = useState<MovieSummary[] | null>(null);
+  const [series, setSeries] = useState<SeriesPick[]>([]);
   const [browsing, setBrowsing] = useState(false);
 
   if (picked && !browsing) {
@@ -80,7 +88,15 @@ export function FilmPicker({
     event.preventDefault();
     const text = query.trim();
     if (!text) return;
-    void searching.run(async () => setResults(await backend.searchMovies(text)));
+    void searching.run(async () => {
+      // The series are an extra: the films still show if that search fails.
+      const [films, shows] = await Promise.all([
+        backend.searchMovies(text),
+        onSeries ? backend.searchSeries(text).catch(() => []) : [],
+      ]);
+      setResults(films);
+      setSeries(shows.slice(0, 4).map((s) => ({ id: s.id, name: s.name, year: s.year })));
+    });
   };
 
   const films: { movie: MovieSummary; candidate?: MovieCandidate }[] = (
@@ -106,12 +122,41 @@ export function FilmPicker({
           {searching.busy ? "Searching…" : "Search"}
         </button>
         {results != null && candidates.length > 0 && (
-          <button type="button" className="link" onClick={() => setResults(null)}>
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              setResults(null);
+              setSeries([]);
+            }}
+          >
             Suggestions
           </button>
         )}
       </form>
       {searching.error && <Banner tone="err">{searching.error}</Banner>}
+
+      {onSeries && series.length > 0 && (
+        <div className="picker__series">
+          <p className="muted">Not a film? TV series under that name:</p>
+          <ul className="choices">
+            {series.map((s) => (
+              <li key={s.id}>
+                <button
+                  type="button"
+                  className="choice choice--button"
+                  disabled={disabled}
+                  title="Treat this disc as TV episodes of this series"
+                  onClick={() => onSeries(s)}
+                >
+                  <span className="choice__name">{s.name}</span>
+                  <span className="choice__facts">{[s.year, "TV series"].filter(Boolean).join(" · ")}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {films.length > 0 ? (
         <ul className="films">

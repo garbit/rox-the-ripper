@@ -226,8 +226,16 @@ function ReviewDetail({ job, onSettled }: { job: Job; onSettled: (settled: Settl
   const ripped = job.titles.filter((t) => t.file != null);
   const totalBytes = ripped.reduce((sum, t) => sum + (t.size_bytes ?? 0), 0);
   const [mode, setMode] = useState<Mode>(job.kind === "tv" || job.review === "tv" ? "tv" : "film");
-  // A film disc with one or two titles is not asked whether it is TV.
-  const eitherKind = job.kind !== "movie" || ripped.length > 2;
+  // Any disc can have been read as the wrong kind: a series' first disc with
+  // two long episodes looks like a film in two cuts. Only a rip held by a
+  // film already in the library is past that question.
+  const eitherKind = job.review !== "conflict";
+  // A series found while searching for the film, to start the episodes from.
+  const [foundSeries, setFoundSeries] = useState<SeriesPick | null>(null);
+  const asSeries = (series: SeriesPick) => {
+    setFoundSeries(series);
+    setMode("tv");
+  };
 
   const again = () =>
     void looking.run(async () => {
@@ -308,12 +316,13 @@ function ReviewDetail({ job, onSettled }: { job: Job; onSettled: (settled: Settl
       {mode === "tv" && eitherKind ? (
         // Looking a disc up again can change the guess the form starts from.
         <EpisodesForm
-          key={`${job.tv?.season}:${job.tv?.assignments.map((a) => a.episode).join(",")}`}
+          key={`${foundSeries?.id}:${job.tv?.season}:${job.tv?.assignments.map((a) => a.episode).join(",")}`}
           job={job}
+          found={foundSeries}
           onSettled={onSettled}
         />
       ) : (
-        <FilmForm job={job} onSettled={onSettled} />
+        <FilmForm job={job} onSettled={onSettled} onSeries={eitherKind ? asSeries : undefined} />
       )}
     </article>
   );
@@ -324,7 +333,16 @@ function titleFacts(title: Job["titles"][number]): string {
   return `${runtime(title.duration_secs)} · ${size(title.size_bytes)}`;
 }
 
-function FilmForm({ job, onSettled }: { job: Job; onSettled: (settled: Settled) => void }) {
+function FilmForm({
+  job,
+  onSettled,
+  onSeries,
+}: {
+  job: Job;
+  onSettled: (settled: Settled) => void;
+  /** Given where the disc may be TV after all: a series chosen from the film search. */
+  onSeries?: (series: SeriesPick) => void;
+}) {
   const { backend, state } = useApp();
   const filing = useAction();
 
@@ -432,6 +450,7 @@ function FilmForm({ job, onSettled }: { job: Job; onSettled: (settled: Settled) 
           picked={picked}
           onPick={setPicked}
           autoFocus={generic}
+          onSeries={onSeries}
           emptyHint={
             job.review === "no_match" && job.disc_name
               ? `TMDB had nothing under “${job.disc_name}”. Try the title on the box, or a shorter spelling.`
@@ -537,7 +556,16 @@ function episodeRange(text: string): { episode: number; last_episode: number | n
  * A disc of TV episodes: the series, the season, and which episode each
  * ripped title is, starting from RoxTheRipper's own best guess.
  */
-function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settled) => void }) {
+function EpisodesForm({
+  job,
+  found,
+  onSettled,
+}: {
+  job: Job;
+  /** The series the person chose while searching for a film, ahead of the guess. */
+  found?: SeriesPick | null;
+  onSettled: (settled: Settled) => void;
+}) {
   const { backend, state } = useApp();
   const filing = useAction();
   // Working the episodes out from the subtitles: its steps come from the app, so they survive leaving this page.
@@ -548,7 +576,7 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
   const ripped = job.titles.filter((t) => t.file != null).sort((a, b) => a.title_id - b.title_id);
   const guess = job.tv ?? null;
 
-  const [series, setSeries] = useState<SeriesPick | null>(guess?.candidates[0]?.series ?? null);
+  const [series, setSeries] = useState<SeriesPick | null>(found ?? guess?.candidates[0]?.series ?? null);
   const [season, setSeason] = useState(String(guess?.season ?? job.on_the_box?.season ?? 1));
   const [numbers, setNumbers] = useState<Record<number, string>>(() => {
     const filled: Record<number, string> = {};
