@@ -539,7 +539,7 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
   const guess = job.tv ?? null;
 
   const [series, setSeries] = useState<SeriesPick | null>(guess?.candidates[0]?.series ?? null);
-  const [season, setSeason] = useState(guess?.season != null ? String(guess.season) : "1");
+  const [season, setSeason] = useState(String(guess?.season ?? job.on_the_box?.season ?? 1));
   const [numbers, setNumbers] = useState<Record<number, string>>(() => {
     const filled: Record<number, string> = {};
     ripped.forEach((title, index) => {
@@ -597,6 +597,23 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
     if (series == null || seasonNo == null || problem != null) return;
     settle("filed", () => backend.resolveReviewTv(job.id, series.id, seasonNo, episodes));
   };
+
+  // The disc number off the box places the disc without numbering each title.
+  const [disc, setDisc] = useState(job.on_the_box?.disc ? String(job.on_the_box.disc) : "");
+  const discNo = /^\d{1,3}$/.test(disc.trim()) && Number(disc) > 0 ? Number(disc) : null;
+  const placeByDisc = () => {
+    if (series == null || seasonNo == null || discNo == null) return;
+    let filed = false;
+    void filing
+      .run(async () => {
+        filed = await backend.sayWhatTheBoxSays(job.id, { series_id: series.id, season: seasonNo, disc: discNo });
+      })
+      .then(() => {
+        if (filed) onSettled({ id: job.id, name: name ?? jobName(job), how: "filed" });
+      });
+  };
+  // Given, and the disc is still here: it wasn't enough on its own.
+  const saidDisc = job.on_the_box?.disc != null ? job.on_the_box : null;
 
   const guessed = tvGuess(job);
   const doubts = guess?.doubts ?? [];
@@ -671,6 +688,36 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
             Number them in order from {firstNumber}
           </button>
         </div>
+        <div className="review__season">
+          <label>
+            Disc
+            <input
+              className="input"
+              inputMode="numeric"
+              value={disc}
+              placeholder="none"
+              onChange={(e) => setDisc(e.target.value)}
+              aria-label="Disc number"
+            />
+          </label>
+          <button
+            type="button"
+            className="btn btn--sm"
+            disabled={series == null || seasonNo == null || discNo == null || filing.busy}
+            onClick={placeByDisc}
+            title="Disc 1 starts the season; a later disc follows the one before it"
+          >
+            File it by its disc number
+          </button>
+          <span className="muted">The season and disc number printed on the disc are enough, if you have them.</span>
+        </div>
+        {saidDisc && !filing.busy && (
+          <p className="muted">
+            Season {saidDisc.season}, disc {saidDisc.disc} wasn't enough to place it yet: the disc before it isn't in
+            the library or waiting here. Once that one is ripped and given its disc number, both are filed. Or number
+            the titles below.
+          </p>
+        )}
         <ul className="review__episodes">
           {rows.map((row, index) => (
             <li key={row.title.title_id} className={row.text.trim() ? undefined : "review__episode--skipped"}>

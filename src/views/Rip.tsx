@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Disc, type DiscMode } from "../components/Disc";
 import { FilmPicker } from "../components/FilmPicker";
+import { SeriesPicker, type SeriesPick } from "../components/SeriesPicker";
 import type { IconName } from "../components/Icon";
 import { Icon } from "../components/Icon";
 import { JobRow, jobStatus } from "../components/JobRow";
@@ -176,6 +177,7 @@ export function Rip() {
       )}
 
       {!several && working.filter(canNameNow).map((job) => <NameWhileRipping key={job.id} job={job} bring />)}
+      {!several && working.filter(canSayBoxNow).map((job) => <BoxWhileRipping key={job.id} job={job} bring />)}
 
       {filing.length > 0 && <FilingNow jobs={filing} progress={progress} />}
 
@@ -295,7 +297,7 @@ function DriveRow({
   const ctx = context(drive.index, action.busy, run);
   const scene = held ? heldDrive(drive, held, ctx) : sceneFor(activity, ctx);
   const job = !held && activity.kind === "working" ? state.jobs.find((j) => j.id === activity.job_id) : undefined;
-  const naming = job != null && canNameNow(job);
+  const naming = job != null && (canNameNow(job) || canSayBoxNow(job));
   const figures = scene.stats?.map(([name, value]) => figure(name, value)).join(" · ");
   return (
     <li className={`driverow driverow--${scene.disc}${scene.wantsYou || naming ? " driverow--you" : ""}`} aria-label={label}>
@@ -329,7 +331,8 @@ function DriveRow({
         job={job}
         done={!held && activity.kind === "disc_finished" ? stepsDone(state.jobs.find((j) => j.id === activity.job_id)) : 0}
       />
-      {naming && job && <NameWhileRipping job={job} />}
+      {job && canNameNow(job) && <NameWhileRipping job={job} />}
+      {job && canSayBoxNow(job) && <BoxWhileRipping job={job} />}
     </li>
   );
 }
@@ -654,6 +657,11 @@ function canNameNow(job: Job): boolean {
     job.titles.length === 1 &&
     job.titles.every((t) => !t.target)
   );
+}
+
+/** Episodes the app couldn't place, still ripping: the season and disc number off the box can be given now. */
+function canSayBoxNow(job: Job): boolean {
+  return job.state === "ripping" && job.kind === "tv" && job.titles.every((t) => !t.target);
 }
 
 /** Bytes of the disc read so far, judged from MakeMKV's progress. */
@@ -1060,6 +1068,113 @@ function NameWhileRipping({ job, bring = false }: { job: Job; bring?: boolean })
           )}
         </div>
       )}
+    </section>
+  );
+}
+
+/** A whole number of one to three digits, or null. */
+function smallNumber(text: string): number | null {
+  return /^\d{1,3}$/.test(text.trim()) && Number(text) > 0 ? Number(text) : null;
+}
+
+/**
+ * While a TV disc the app couldn't place rips, let the person give the season and disc number
+ * printed on it, which is the one thing that places episodes all of the same length.
+ */
+function BoxWhileRipping({ job, bring = false }: { job: Job; bring?: boolean }) {
+  const { backend } = useApp();
+  const action = useAction();
+  const box = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (bring) box.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [bring]);
+
+  const said = job.on_the_box ?? null;
+  const guess = job.tv?.candidates[0]?.series ?? null;
+  // The app's own series stands unless it is unsure of it.
+  const unsure = !guess || (job.tv?.doubts ?? []).some((d) => d === "no_series" || d === "series_unclear");
+  const [series, setSeries] = useState<SeriesPick | null>(guess);
+  const [season, setSeason] = useState(said ? String(said.season) : "");
+  const [disc, setDisc] = useState(said?.disc ? String(said.disc) : "");
+  const [editing, setEditing] = useState(said == null);
+
+  const seasonNo = smallNumber(season);
+  const discNo = smallNumber(disc);
+  const ready = series != null && seasonNo != null && discNo != null;
+  const save = () => {
+    if (!ready) return;
+    void action
+      .run(() => backend.sayWhatTheBoxSays(job.id, { series_id: series.id, season: seasonNo, disc: discNo }))
+      .then((ok) => {
+        if (ok) setEditing(false);
+      });
+  };
+
+  if (said && !editing) {
+    return (
+      <section className="namenow" ref={box}>
+        <div className="namenow__head">
+          <h2>
+            {series ? `${series.name}, season ${said.season}` : `Season ${said.season}`}
+            {said.disc ? `, disc ${said.disc}` : ""}
+          </h2>
+          <p className="muted">
+            When the copy finishes the episodes are filed from that if they fit. Otherwise the disc waits in Needs
+            review.
+          </p>
+        </div>
+        <div>
+          <button type="button" className="btn btn--sm" onClick={() => setEditing(true)}>
+            Change
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="namenow" ref={box}>
+      <div className="namenow__head">
+        <h2>Which season and disc is this?</h2>
+        <p className="muted">
+          RoxTheRipper can't tell which episodes these are. Give the season and disc number printed on the disc or
+          its box, or leave it for Needs review.
+        </p>
+      </div>
+      {action.error && <Banner tone="err">{action.error}</Banner>}
+      {unsure && (
+        <SeriesPicker
+          picked={series}
+          onPick={setSeries}
+          initialQuery={job.disc_name ?? job.label}
+          disabled={action.busy}
+        />
+      )}
+      <div className="review__season">
+        <label>
+          Season
+          <input
+            className="input"
+            inputMode="numeric"
+            value={season}
+            onChange={(e) => setSeason(e.target.value)}
+            aria-label="Season"
+          />
+        </label>
+        <label>
+          Disc
+          <input
+            className="input"
+            inputMode="numeric"
+            value={disc}
+            onChange={(e) => setDisc(e.target.value)}
+            aria-label="Disc number"
+          />
+        </label>
+        <button type="button" className="btn btn--sm btn--primary" disabled={!ready || action.busy} onClick={save}>
+          {action.busy ? "Saving…" : "Use these"}
+        </button>
+      </div>
     </section>
   );
 }

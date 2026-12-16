@@ -7,6 +7,7 @@
 
 import type {
   JoinOffer,
+  OnTheBox,
   AppEvent,
   ApplyReport,
   CatalogueView,
@@ -104,6 +105,11 @@ export interface Backend {
   joinHeld(jobId: string, titleId: number, heldId: string, fileNow: boolean): Promise<void>;
   /** Look a disc in review up again; resolves true if it could now be filed. */
   identifyAgain(jobId: string): Promise<boolean>;
+  /**
+   * Give the season and disc number read off a TV disc. For a disc still ripping it is used when
+   * the copy ends; for one in review it is used now, and resolves true if the disc could be filed.
+   */
+  sayWhatTheBoxSays(jobId: string, said: OnTheBox): Promise<boolean>;
   /** Name the film of a disc that is still ripping; `null` takes it back. */
   chooseDuringRip(jobId: string, choice: MovieChoice | null, keepForNextDisc: boolean): Promise<void>;
   /** While a matched film rips: say the match is wrong, so the rip waits in review instead of being filed. */
@@ -217,6 +223,7 @@ async function tauriBackend(): Promise<Backend> {
     ripAgain: (drive) => invoke("rip_again", { drive: drive ?? null }),
     checkAgain: () => invoke("check_again"),
     identifyAgain: (jobId) => invoke("identify_again", { jobId }),
+    sayWhatTheBoxSays: (jobId, said) => invoke("say_what_the_box_says", { jobId, said }),
     resolveReview: (jobId, titleId, choice) =>
       invoke("resolve_review", { jobId, titleId, choice }),
     resolveReviewTv: (jobId, seriesId, season, episodes) =>

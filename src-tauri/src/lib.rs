@@ -13,7 +13,7 @@ use rox_core::identify::forgiving::forgiving_search;
 use rox_core::identify::{Metadata, MetadataError, MovieSummary, SeriesSummary, TvMetadata};
 use rox_core::jobs::{
     AppPaths, Engine, EpisodeAnswer, Event, Host, JoinOffer, MovieChoice, Notice, NoticeKind,
-    Options, Preflight, Snapshot, SystemHost, ignore_dvd_autoplay, preflight,
+    OnTheBox, Options, Preflight, Snapshot, SystemHost, ignore_dvd_autoplay, preflight,
 };
 use rox_core::legal;
 use rox_core::library::catalogue::{
@@ -564,6 +564,20 @@ async fn resolve_review_tv(
 ) -> CommandResult<()> {
     app.engine
         .resolve_review_tv(&app.host, &job_id, series_id, season, &episodes)
+        .await
+        .map_err(text)
+}
+
+/// Record the season and disc number read off a TV disc; true if a disc
+/// waiting in review could be filed with it.
+#[tauri::command]
+async fn say_what_the_box_says(
+    app: State<'_, App>,
+    job_id: String,
+    said: OnTheBox,
+) -> CommandResult<bool> {
+    app.engine
+        .say_what_the_box_says(&app.host, &job_id, said)
         .await
         .map_err(text)
 }
@@ -1455,6 +1469,7 @@ pub fn run() {
             check_again,
             resolve_review,
             resolve_review_tv,
+            say_what_the_box_says,
             join_offer,
             join_part,
             hold_for_next_disc,

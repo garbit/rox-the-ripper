@@ -142,8 +142,19 @@ export interface Job {
   drive?: number | null;
   /** For TV episodes: the best guess, and what makes it uncertain. */
   tv?: TvIdentification | null;
+  /** For TV episodes: the season and disc number a person read off the disc. */
+  on_the_box?: OnTheBox | null;
   /** TheDiscDB's fingerprint of the disc, kept even with the lookup off. */
   disc_hash?: string | null;
+}
+
+/** What a person read off a TV disc or its box. */
+export interface OnTheBox {
+  /** The series, when the person chose one; otherwise the app's own guess stands. */
+  series_id?: number | null;
+  season: number;
+  /** Which disc of the season it is. */
+  disc?: number | null;
 }
 
 export type TvDoubt =

@@ -10,7 +10,8 @@
 //   keylapsed (the key ran out but MakeMKV carries on), trouble, setup, empty,
 //   joined (a film's two discs joined into one file), legal (the notice not
 //   yet accepted), naming (a disc it couldn't name,
-//   asking which film it is while it copies),
+//   asking which film it is while it copies), episodes (TV episodes it
+//   couldn't place, asking for the season and disc number while they copy),
 //   drives (three drives, one ripping), parts (the second disc of a film
 //   waiting in review to be joined on; `&mkvtoolnix=no` for it not installed), demo (the website's demo: a disc goes
 //   in by itself and is filed in about half a minute)
@@ -604,6 +605,44 @@ export function mockBackend(): Backend {
       // A disc RoxTheRipper couldn't name, copying while it asks.
       setTimeout(() => playDisc("ripping", true), 0);
       break;
+    case "episodes":
+      // Episodes it couldn't place, copying: the season and disc number can be given now.
+      setTimeout(() => {
+        putJob({
+          ...job("episodes", 0, {
+            state: "ripping",
+            kind: "tv",
+            main_title: null,
+            label: "LONE_RANGER",
+            disc_name: "The Lone Ranger",
+            titles: [0, 1, 2, 3].map((i) => ({ title_id: i, duration_secs: 1500 + i * 7, size_bytes: 1_300_000_000, file: null })),
+            tv: {
+              candidates: [{ series: { id: 31179, name: "The Lone Ranger", year: 1949 }, title_score: 1 }],
+              season: null,
+              assignments: [],
+              doubts: ["season_unknown"],
+            },
+          }),
+          created_at: NOW,
+        });
+        setStatus({ kind: "working", job_id: "episodes" }, inDrive);
+        emit({
+          type: "progress",
+          data: {
+            job_id: "episodes",
+            stage: "rip",
+            task: "Saving to MKV file",
+            fraction: 0.37,
+            title_index: 2,
+            title_count: 4,
+            eta_secs: 1100,
+            elapsed_secs: 640,
+            phase_fraction: 0.37,
+            phase_number: 3,
+          },
+        });
+      }, 0);
+      break;
     case "unlocking":
       // A disc whose keys take MakeMKV minutes to work out: it stays here.
       setTimeout(() => {
@@ -1094,6 +1133,22 @@ export function mockBackend(): Backend {
         state: "moving",
         review: null,
         note: "The Lone Ranger (1949), season 2",
+      });
+      setTimeout(() => patchJob(jobId, { state: "done", finished_at: Math.round(Date.now() / 1000) }), 1200);
+      return later(true, 600);
+    },
+    sayWhatTheBoxSays(jobId, said) {
+      const job = jobs.find((j) => j.id === jobId);
+      if (!job) return Promise.reject("that disc is no longer in the list");
+      patchJob(jobId, { on_the_box: said });
+      // A disc still ripping is placed when the copy ends; one in review, only as disc 1.
+      if (job.state !== "needs_review" || said.disc !== 1) return later(false, 600);
+      const series = job.tv?.candidates[0]?.series;
+      patchJob(jobId, {
+        state: "moving",
+        review: null,
+        kind: "tv",
+        note: `${series?.name ?? "Series"}${series?.year ? ` (${series.year})` : ""}, season ${said.season}`,
       });
       setTimeout(() => patchJob(jobId, { state: "done", finished_at: Math.round(Date.now() / 1000) }), 1200);
       return later(true, 600);
