@@ -338,6 +338,8 @@ export interface Settings {
   plex_token: string | null;
   /** Address sent a JSON message for each notification. */
   webhook_url: string | null;
+  /** The person's own OpenSubtitles API key; with it, a TV disc can be worked out from its subtitles. */
+  opensubtitles_api_key?: string | null;
   setup_done: boolean;
   [other: string]: unknown;
 }

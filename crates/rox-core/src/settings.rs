@@ -80,6 +80,9 @@ pub struct Settings {
     /// Address that receives a JSON message whenever a desktop notification
     /// is shown: a disc filed, needing review, or failing.
     pub webhook_url: Option<String>,
+    /// The person's own OpenSubtitles API key. With it, a TV disc that
+    /// cannot be placed can be worked out from its subtitles, when asked.
+    pub opensubtitles_api_key: Option<String>,
     /// Set once first-run setup has been finished in the desktop app. Until
     /// then the app does not touch the drive.
     pub setup_done: bool,
@@ -113,6 +116,7 @@ impl Default for Settings {
             plex_token: None,
             plex_client_id: None,
             webhook_url: None,
+            opensubtitles_api_key: None,
             setup_done: false,
         }
     }

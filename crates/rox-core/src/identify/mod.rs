@@ -1,9 +1,11 @@
 //! Working out what a disc or file is.
 
+pub mod dialogue;
 pub mod discdb;
 pub mod forgiving;
 pub mod label;
 pub mod movie;
+pub mod opensubtitles;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod tmdb;

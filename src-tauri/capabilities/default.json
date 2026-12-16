@@ -24,6 +24,9 @@
         },
         {
           "url": "https://app.plex.tv/*"
+        },
+        {
+          "url": "https://www.opensubtitles.com/*"
         }
       ]
     }

@@ -31,7 +31,9 @@ use super::store;
 use crate::classify::{DiscKind, TitleFacts, classify};
 use crate::fsutil::{Access, write_atomic};
 use crate::identify::SeriesCandidate;
+use crate::identify::dialogue::Spoken;
 use crate::identify::discdb::{DiscDatabase, DiscDb};
+use crate::identify::opensubtitles::{DialogueError, DialogueSource, OpenSubtitles};
 use crate::identify::tv_set::{SetDisc, arrange};
 use crate::identify::{
     EpisodeTitle, Metadata, MetadataError, MovieDetails, MovieEvidence, MovieSummary, Season,
@@ -45,6 +47,7 @@ use crate::library::{
     filed_episodes, last_filed_episode, mark_library_root, move_into_library_unless,
 };
 use crate::makemkv::{self, Drive, DriveState, MakeMkv, ProgressEvent, codes, config_file};
+use crate::media::read_text::{SpokenError, spoken_lines};
 use crate::outbound;
 use crate::platform::{self, EjectError};
 use crate::settings::{Settings, SettingsError};
@@ -64,6 +67,10 @@ const EJECT_ATTEMPTS: u32 = 15;
 const EJECT_CHECKS: u32 = 8;
 /// How many times an eject may be accepted with the disc staying put.
 const EJECT_UNMOVED: u32 = 3;
+/// At most this many subtitle files are fetched to work out one disc. The
+/// service allows far fewer a day; this only stops a long series being
+/// asked for whole.
+const DIALOGUE_FETCHES: usize = 40;
 
 /// The parts of the outside world the engine needs, so tests can stand in for
 /// TMDB and the drive tray.
@@ -75,6 +82,28 @@ pub trait Host: Send + Sync + 'static {
 
     /// TheDiscDB, when the settings turn its lookup on.
     fn discdb(&self, settings: &Settings) -> Option<Self::Discs>;
+
+    /// Where published episode subtitles come from: OpenSubtitles, when the
+    /// settings hold a key for it.
+    fn dialogue(&self, settings: &Settings) -> Option<impl DialogueSource> {
+        settings
+            .opensubtitles_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            // A client that cannot be built is the same as no key.
+            .and_then(|key| OpenSubtitles::new(key).ok())
+    }
+
+    /// What is said near the start of a ripped title, read off its subtitle
+    /// pictures. `language` is a tag such as `en-GB`.
+    fn spoken(
+        &self,
+        file: &Path,
+        language: &str,
+    ) -> impl Future<Output = Result<Vec<String>, SpokenError>> + Send {
+        spoken_lines(file.to_owned(), language.to_owned())
+    }
 
     /// Open the drive tray.
     fn eject(&self, device: Option<&str>) -> impl Future<Output = Result<(), EjectError>> + Send;
@@ -213,6 +242,10 @@ pub enum CommandError {
     UnknownTitle,
     #[error("choose the series first")]
     NoSeries,
+    #[error("add an OpenSubtitles API key in Settings first")]
+    NoSubtitleKey,
+    #[error("{0}")]
+    Subtitles(String),
     #[error("a disc is being read; stop it first")]
     Busy,
     #[error("could not look it up: {0}")]
@@ -1368,6 +1401,180 @@ impl Engine {
             let _ = self.settle_set(host, series_id, Some(&by_hand)).await;
         }
         Ok(())
+    }
+
+    /// Work out which episodes a TV rip waiting in review holds from what
+    /// is said in them, and file it. Only ever done when a person asks: it
+    /// takes a while, and it spends the few downloads OpenSubtitles allows
+    /// a day.
+    ///
+    /// The subtitles near the start of the disc's first title are read and
+    /// compared with published subtitles for one episode after another
+    /// (`season` first, or the season the disc is thought to be) until one
+    /// says the same. The disc's other titles are taken to follow in order,
+    /// which the last title is checked against before anything is filed.
+    pub async fn place_by_subtitles<H: Host>(
+        &self,
+        host: &H,
+        job_id: &str,
+        series_id: Option<u64>,
+        season: Option<u32>,
+    ) -> Result<(), CommandError> {
+        let job = self.job(job_id).ok_or(CommandError::UnknownJob)?;
+        if job.state != JobState::NeedsReview || job.review == Some(ReviewReason::Conflict) {
+            return Err(CommandError::WrongState);
+        }
+        let series_id = series_id
+            .or_else(|| series_of(&job))
+            .ok_or(CommandError::NoSeries)?;
+        let mut ripped: Vec<&RippedTitle> =
+            job.titles.iter().filter(|t| t.file.is_some()).collect();
+        ripped.sort_by_key(|t| t.title_id);
+        let titles = episode_titles(&ripped);
+        let file_of = |title: &RippedTitle| title.file.clone().unwrap_or_default();
+        let (Some(first), Some(last)) = (ripped.first(), ripped.last()) else {
+            return Err(CommandError::UnknownTitle);
+        };
+
+        let settings = self.settings();
+        let source = host
+            .dialogue(&settings)
+            .ok_or(CommandError::NoSubtitleKey)?;
+        let lookup = |e: MetadataError| CommandError::Lookup(e.to_string());
+        let meta = host.metadata(&settings).map_err(lookup)?;
+        let series = meta.series(series_id).await.map_err(lookup)?;
+
+        // Every episode the first title could be, likeliest first: the
+        // app's own guess, then the season named, then the others in order.
+        let guess = job
+            .tv
+            .as_ref()
+            .filter(|tv| tv.series().map(|s| s.id) == Some(series_id));
+        let hint = season
+            .or(job.on_the_box.map(|said| said.season))
+            .or(guess.and_then(|tv| tv.season));
+        let filed = filed_episodes(&settings.shows_dir, series_id);
+        let mut candidates: Vec<(u32, u32)> = guess
+            .and_then(|tv| Some((tv.season?, tv.assignments.first()?.episode)))
+            .into_iter()
+            .collect();
+        let mut seasons: Vec<_> = series.seasons.iter().filter(|s| s.number > 0).collect();
+        seasons.sort_by_key(|s| (Some(s.number) != hint, s.number));
+        for listed in seasons {
+            candidates.extend((1..=listed.episode_count).map(|e| (listed.number, e)));
+        }
+        let mut seen = BTreeSet::new();
+        candidates.retain(|c| !filed.contains(c) && seen.insert(*c));
+
+        let said = |e: SpokenError| CommandError::Subtitles(e.to_string());
+        let heard = Spoken::from_lines(
+            host.spoken(&file_of(first), &settings.language)
+                .await
+                .map_err(said)?
+                .iter()
+                .map(String::as_str),
+        );
+        if heard.len() < crate::identify::dialogue::MIN_RUNS {
+            return Err(CommandError::Subtitles(
+                "too little is said in this disc's subtitles to tell its episodes by".to_owned(),
+            ));
+        }
+
+        let mut fetches = 0;
+        let mut start = None;
+        for (in_season, episode) in candidates {
+            let published = self
+                .published(&source, &mut fetches, series_id, in_season, episode)
+                .await?;
+            if published.is_some_and(|published| heard.is_same_episode(&published)) {
+                start = Some((in_season, episode));
+                break;
+            }
+            if fetches >= DIALOGUE_FETCHES {
+                break;
+            }
+        }
+        let Some((in_season, first_episode)) = start else {
+            return Err(CommandError::Subtitles(format!(
+                "no episode of {} checked says what this disc's first title says",
+                series.name
+            )));
+        };
+
+        // The rest follow in order, a title that runs double holding two.
+        let mut next = first_episode;
+        let answers: Vec<EpisodeAnswer> = titles
+            .iter()
+            .map(|title| {
+                let answer = EpisodeAnswer {
+                    title_id: title.id,
+                    episode: next,
+                    last_episode: title.double.then_some(next + 1),
+                };
+                next = answer.last_episode.unwrap_or(next) + 1;
+                answer
+            })
+            .collect();
+        if let Some(end) = answers.last().filter(|_| answers.len() > 1) {
+            let heard = Spoken::from_lines(
+                host.spoken(&file_of(last), &settings.language)
+                    .await
+                    .map_err(said)?
+                    .iter()
+                    .map(String::as_str),
+            );
+            let published = self
+                .published(&source, &mut fetches, series_id, in_season, end.episode)
+                .await?;
+            // With nothing published for it there is nothing to check against.
+            if published.is_some_and(|published| !heard.is_same_episode(&published)) {
+                return Err(CommandError::Subtitles(format!(
+                    "the first title is season {in_season} episode {first_episode}, but the last is not episode {}, so the disc is not in order; give each title its episode",
+                    end.episode
+                )));
+            }
+        }
+        self.resolve_review_tv(host, job_id, series_id, in_season, &answers)
+            .await
+    }
+
+    /// What is said in one episode, from its published subtitles: the copy
+    /// kept from an earlier look, or fetched and kept. `None` when nothing
+    /// is published for it.
+    async fn published(
+        &self,
+        source: &impl DialogueSource,
+        fetches: &mut usize,
+        series_id: u64,
+        season: u32,
+        episode: u32,
+    ) -> Result<Option<Spoken>, CommandError> {
+        let language = self.settings().language;
+        let kept = self
+            .inner
+            .paths
+            .jobs
+            .with_file_name("subtitles")
+            .join(format!(
+                "{series_id}-s{season:02}e{episode:02}-{}.srt",
+                language.to_lowercase()
+            ));
+        if let Ok(text) = fs::read_to_string(&kept) {
+            return Ok(Some(Spoken::from_srt(&text)));
+        }
+        *fetches += 1;
+        let text = source
+            .episode(series_id, season, episode, &language)
+            .await
+            .map_err(|e: DialogueError| CommandError::Subtitles(e.to_string()))?;
+        Ok(text.map(|text| {
+            // Not keeping it only costs a download next time.
+            if let Some(dir) = kept.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
+            let _ = write_atomic(&kept, text.as_bytes(), Access::Normal);
+            Spoken::from_srt(&text)
+        }))
     }
 
     /// Record the season and disc number a person read off a TV disc (and
@@ -5077,6 +5284,60 @@ fi
             leftover: Arc<AtomicBool>,
             /// The tray says it opened but doesn't (a drive half-asleep).
             stuck_tray: Arc<AtomicBool>,
+            /// A subtitle service, when the test has one.
+            subtitles: Option<FakeSubtitles>,
+        }
+
+        /// A subtitle service that has every episode of any series, and
+        /// discs whose titles say what their files name: a file holding
+        /// `says 2 5` is season 2 episode 5.
+        #[derive(Clone, Default)]
+        struct FakeSubtitles {
+            /// Every episode asked for, in order.
+            asked: Arc<Mutex<Vec<(u32, u32)>>>,
+            /// How many more may be fetched before the day's are spent.
+            allowed: Option<Arc<AtomicU32>>,
+        }
+
+        /// What is said in an episode: words no other episode has.
+        fn script(season: u32, episode: u32) -> Vec<String> {
+            (0..40)
+                .map(|line| {
+                    (0..5)
+                        .map(|word| format!("s{season}e{episode}w{}", line * 5 + word))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect()
+        }
+
+        impl DialogueSource for FakeSubtitles {
+            async fn episode(
+                &self,
+                _series: u64,
+                season: u32,
+                episode: u32,
+                _language: &str,
+            ) -> Result<Option<String>, DialogueError> {
+                if let Some(allowed) = &self.allowed
+                    && allowed
+                        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                        .is_err()
+                {
+                    return Err(DialogueError::Spent(None));
+                }
+                self.asked.lock().unwrap().push((season, episode));
+                let lines = script(season, episode);
+                Ok(Some(
+                    lines
+                        .iter()
+                        .enumerate()
+                        .map(|(i, line)| {
+                            format!("{}\n00:00:01,000 --> 00:00:02,000\n{line}\n\n", i + 1)
+                        })
+                        .collect(),
+                ))
+            }
         }
 
         /// TheDiscDB holding one record, whatever the fingerprint.
@@ -5114,6 +5375,27 @@ fi
 
             async fn rip_running_into(&self, _dir: &Path) -> bool {
                 self.leftover.load(Ordering::SeqCst)
+            }
+
+            fn dialogue(&self, _settings: &Settings) -> Option<impl DialogueSource> {
+                self.subtitles.clone()
+            }
+
+            async fn spoken(
+                &self,
+                file: &Path,
+                _language: &str,
+            ) -> Result<Vec<String>, SpokenError> {
+                let text = fs::read_to_string(file).unwrap_or_default();
+                let mut parts = text.split_whitespace();
+                match (parts.next(), parts.next(), parts.next()) {
+                    (Some("says"), Some(season), Some(episode)) => {
+                        Ok(script(season.parse().unwrap(), episode.parse().unwrap()))
+                    }
+                    _ => Err(SpokenError::Subtitles(
+                        crate::media::subtitles::SubtitleError::NoSubtitles,
+                    )),
+                }
             }
 
             /// Whatever the test wrote in `disc-hash`; none without it.
@@ -5247,6 +5529,7 @@ fi
                         ejects: ejects.clone(),
                         leftover: leftover.clone(),
                         stuck_tray: stuck_tray.clone(),
+                        subtitles: None,
                     };
                     async move { engine.run(host).await }
                 });
@@ -5547,6 +5830,7 @@ fi
                 ejects: Arc::default(),
                 leftover: Arc::default(),
                 stuck_tray: Arc::default(),
+                subtitles: None,
             };
 
             let filed = bench
@@ -5652,6 +5936,7 @@ fi
                 ejects: Arc::default(),
                 leftover: Arc::default(),
                 stuck_tray: Arc::default(),
+                subtitles: None,
             }
         }
 
@@ -5802,6 +6087,126 @@ fi
             );
             assert_eq!(episodes[2], (4, "2-second title 0".to_owned()));
             assert_eq!(episodes[8], (10, "3-third title 2".to_owned()));
+            bench.engine.shutdown();
+        }
+
+        /// Make each title of a disc waiting in review say what one
+        /// episode says, in the order given.
+        fn disc_saying(job: &Job, episodes: &[(u32, u32)]) {
+            for (title, (season, episode)) in job.titles.iter().zip(episodes) {
+                fs::write(
+                    title.file.as_ref().unwrap(),
+                    format!("says {season} {episode}"),
+                )
+                .unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn same_length_episodes_are_told_apart_by_what_is_said_when_asked() {
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, staging| {
+                    let middle = sitcom_disc(staging, "1-dvd-video", 1);
+                    disc_saying(&middle, &(9..=16).map(|e| (2, e)).collect::<Vec<_>>());
+                    let shuffled = sitcom_disc(staging, "2-dvd-video", 2);
+                    disc_saying(
+                        &shuffled,
+                        &[1, 2, 3, 4, 6, 7, 8, 5].map(|episode| (1, episode)),
+                    );
+                    let silent = sitcom_disc(staging, "3-dvd-video", 3);
+                    vec![middle, shuffled, silent]
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let subtitles = FakeSubtitles {
+                asked: Arc::default(),
+                allowed: Some(Arc::new(AtomicU32::new(3))),
+            };
+            let host = FakeHost {
+                shows: sitcom,
+                subtitles: Some(subtitles.clone()),
+                ..mr_robot_host()
+            };
+            let still_waiting = |id: &str| {
+                assert_eq!(bench.engine.job(id).unwrap().state, JobState::NeedsReview);
+            };
+            let problem = |result: Result<(), CommandError>| match result {
+                Err(CommandError::Subtitles(problem)) => problem,
+                other => panic!("{other:?}"),
+            };
+
+            // Without a key for the service there is nothing to ask.
+            let keyless = FakeHost {
+                shows: sitcom,
+                ..mr_robot_host()
+            };
+            assert!(matches!(
+                bench
+                    .engine
+                    .place_by_subtitles(&keyless, "1-dvd-video", Some(500), Some(2))
+                    .await,
+                Err(CommandError::NoSubtitleKey)
+            ));
+            // Nothing was asked of the service until a person asked.
+            assert!(subtitles.asked.lock().unwrap().is_empty());
+
+            // The day's downloads run out before the episode is found.
+            let spent = problem(
+                bench
+                    .engine
+                    .place_by_subtitles(&host, "1-dvd-video", Some(500), Some(2))
+                    .await,
+            );
+            assert!(spent.contains("used up"), "{spent}");
+            still_waiting("1-dvd-video");
+
+            // The next day it carries on from where it stopped: the first
+            // title is episode 9, and the last is checked to be episode 16.
+            subtitles
+                .allowed
+                .as_ref()
+                .unwrap()
+                .store(100, Ordering::SeqCst);
+            bench
+                .engine
+                .place_by_subtitles(&host, "1-dvd-video", Some(500), Some(2))
+                .await
+                .unwrap();
+            let mut expected: Vec<(u32, u32)> = (1..=9).map(|e| (2, e)).collect();
+            expected.push((2, 16));
+            assert_eq!(*subtitles.asked.lock().unwrap(), expected);
+            assert_eq!(
+                sitcom_season(&bench, 2, &["2-dvd-video", "3-dvd-video"]).await,
+                (9..=16).collect::<Vec<_>>()
+            );
+
+            // A disc whose titles are not in episode order is left alone.
+            let shuffled = problem(
+                bench
+                    .engine
+                    .place_by_subtitles(&host, "2-dvd-video", Some(500), None)
+                    .await,
+            );
+            assert!(shuffled.contains("not in order"), "{shuffled}");
+            still_waiting("2-dvd-video");
+
+            // And so is one with no subtitles to read.
+            let silent = problem(
+                bench
+                    .engine
+                    .place_by_subtitles(&host, "3-dvd-video", Some(500), None)
+                    .await,
+            );
+            assert!(silent.contains("no DVD subtitles"), "{silent}");
+            still_waiting("3-dvd-video");
+            assert!(
+                sitcom_season(&bench, 1, &["2-dvd-video", "3-dvd-video"])
+                    .await
+                    .is_empty()
+            );
             bench.engine.shutdown();
         }
 
@@ -5961,6 +6366,7 @@ fi
                 ejects: Arc::default(),
                 leftover: Arc::default(),
                 stuck_tray: Arc::default(),
+                subtitles: None,
             };
             let answer = |title_id, episode| EpisodeAnswer {
                 title_id,
@@ -6066,6 +6472,7 @@ fi
                 ejects: Arc::default(),
                 leftover: Arc::default(),
                 stuck_tray: Arc::default(),
+                subtitles: None,
             };
             assert!(
                 !bench
@@ -6152,6 +6559,7 @@ fi
                 ejects: Arc::default(),
                 leftover: Arc::default(),
                 stuck_tray: Arc::default(),
+                subtitles: None,
             };
 
             assert!(
@@ -7424,6 +7832,7 @@ fi
                     ejects: ejects.clone(),
                     leftover: Arc::new(AtomicBool::new(false)),
                     stuck_tray: Arc::default(),
+                    subtitles: None,
                 };
                 async move { engine.run(host).await }
             });

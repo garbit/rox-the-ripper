@@ -612,6 +612,19 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
         if (filed) onSettled({ id: job.id, name: name ?? jobName(job), how: "filed" });
       });
   };
+  // Only on offer once there is a key for the subtitle service, and only run when pressed.
+  const canReadSubtitles = Boolean(state.settings.opensubtitles_api_key);
+  const [reading, setReading] = useState(false);
+  const placeBySubtitles = () => {
+    if (series == null) return;
+    setReading(true);
+    void filing
+      .run(() => backend.placeBySubtitles(job.id, series.id, seasonNo))
+      .then((ok) => {
+        setReading(false);
+        if (ok) onSettled({ id: job.id, name: name ?? jobName(job), how: "filed" });
+      });
+  };
   // Given, and the disc is still here: it wasn't enough on its own.
   const saidDisc = job.on_the_box?.disc != null ? job.on_the_box : null;
 
@@ -717,6 +730,24 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
             the library or waiting here. Once that one is ripped and given its disc number, both are filed. Or number
             the titles below.
           </p>
+        )}
+        {canReadSubtitles && (
+          <div className="review__season">
+            <button
+              type="button"
+              className="btn btn--sm"
+              disabled={series == null || filing.busy}
+              onClick={placeBySubtitles}
+              title="Reads the subtitles off the disc's first and last titles and finds the episodes that say the same"
+            >
+              {reading ? "Reading the subtitles…" : "Work it out from the subtitles"}
+            </button>
+            <span className="muted">
+              {reading
+                ? "This takes up to a minute."
+                : "Compares what's said on the disc with published subtitles. Uses a few of the day's OpenSubtitles downloads."}
+            </span>
+          </div>
         )}
         <ul className="review__episodes">
           {rows.map((row, index) => (

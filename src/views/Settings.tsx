@@ -184,6 +184,7 @@ export function Settings() {
         >
           <Switch label="Look discs up on TheDiscDB" checked={settings.discdb} onChange={(discdb) => save({ discdb })} />
         </Row>
+        <OpenSubtitles />
       </Group>
 
       <Group title="What to keep from each disc">
@@ -556,6 +557,49 @@ function Plex() {
             Files are still named for Jellyfin. To name them for Plex, change Media server at the top of this page.
           </span>
         )}
+      </div>
+    </Row>
+  );
+}
+
+const OPENSUBTITLES_KEYS = "https://www.opensubtitles.com/consumers";
+
+function OpenSubtitles() {
+  const { state, backend, saveSettings } = useApp();
+  const { settings } = state;
+  const [key, setKey, keyValue] = useDraft(settings.opensubtitles_api_key ?? null);
+  const saving = useAction();
+  const commit = () => {
+    if (keyValue !== (settings.opensubtitles_api_key ?? null)) {
+      void saving.run(() => saveSettings({ opensubtitles_api_key: keyValue }));
+    }
+  };
+
+  return (
+    <Row
+      label="OpenSubtitles key"
+      help="Optional. For TV discs whose episodes can't be told apart any other way. With a key here, a disc waiting for a look gets a button that reads its subtitles and compares them with published ones to find its episodes. Nothing is sent until you press that button. A free key allows a handful of episodes a day."
+      stacked
+    >
+      <div className="connect">
+        <input
+          className="input"
+          type="password"
+          value={key}
+          placeholder="API key"
+          onChange={(e) => setKey(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+          aria-label="OpenSubtitles API key"
+          spellCheck={false}
+          autoComplete="off"
+        />
+        <div className="connect__test">
+          <button type="button" className="link" onClick={() => void backend.openUrl(OPENSUBTITLES_KEYS)}>
+            Get a key from OpenSubtitles
+          </button>
+          {saving.error && <span className="test test--err">Not saved: {saving.error}</span>}
+        </div>
       </div>
     </Row>
   );

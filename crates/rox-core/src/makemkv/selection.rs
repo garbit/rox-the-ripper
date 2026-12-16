@@ -115,7 +115,7 @@ const LANGUAGES: &[(&str, &[&str])] = &[
 ];
 
 /// Three-letter codes for a language given as `en`, `en-GB` or `eng`.
-fn disc_codes(language: &str) -> Vec<String> {
+pub(crate) fn disc_codes(language: &str) -> Vec<String> {
     let base = language
         .split(['-', '_'])
         .next()

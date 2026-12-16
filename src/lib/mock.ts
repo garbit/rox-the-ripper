@@ -304,6 +304,9 @@ export function mockBackend(): Backend {
     plex_url: plex ? "http://192.168.1.10:32400" : null,
     plex_token: plex ? "mock-token" : null,
     webhook_url: null,
+    // `?subtitles=off` shows review as it is without a key.
+    opensubtitles_api_key:
+      new URLSearchParams(window.location.search).get("subtitles") === "off" ? null : "mock-key",
     setup_done: true,
   };
   let moviesReady = true;
@@ -1152,6 +1155,23 @@ export function mockBackend(): Backend {
       });
       setTimeout(() => patchJob(jobId, { state: "done", finished_at: Math.round(Date.now() / 1000) }), 1200);
       return later(true, 600);
+    },
+    placeBySubtitles(jobId, _seriesId, season) {
+      const job = jobs.find((j) => j.id === jobId);
+      if (!job) return Promise.reject("that disc is no longer in the list");
+      const series = job.tv?.candidates[0]?.series;
+      return new Promise<void>((resolve) =>
+        setTimeout(() => {
+          patchJob(jobId, {
+            state: "moving",
+            review: null,
+            kind: "tv",
+            note: `${series?.name ?? "Series"}${series?.year ? ` (${series.year})` : ""}, season ${season ?? 1}`,
+          });
+          setTimeout(() => patchJob(jobId, { state: "done", finished_at: Math.round(Date.now() / 1000) }), 1200);
+          resolve();
+        }, 2500),
+      );
     },
     resolveReview(jobId, titleId, picked) {
       const current = jobs.find((j) => j.id === jobId);

@@ -582,6 +582,21 @@ async fn say_what_the_box_says(
         .map_err(text)
 }
 
+/// Work out a TV disc's episodes from what is said in them, and file it.
+/// Only run when a person asks. Takes a while.
+#[tauri::command]
+async fn place_by_subtitles(
+    app: State<'_, App>,
+    job_id: String,
+    series_id: Option<u64>,
+    season: Option<u32>,
+) -> CommandResult<()> {
+    app.engine
+        .place_by_subtitles(&app.host, &job_id, series_id, season)
+        .await
+        .map_err(text)
+}
+
 /// What joining a rip in review onto the film in its way would involve.
 #[tauri::command]
 async fn join_offer(app: State<'_, App>, job_id: String) -> CommandResult<Option<JoinOffer>> {
@@ -1470,6 +1485,7 @@ pub fn run() {
             resolve_review,
             resolve_review_tv,
             say_what_the_box_says,
+            place_by_subtitles,
             join_offer,
             join_part,
             hold_for_next_disc,

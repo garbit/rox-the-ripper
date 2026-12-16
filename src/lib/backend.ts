@@ -110,6 +110,11 @@ export interface Backend {
    * the copy ends; for one in review it is used now, and resolves true if the disc could be filed.
    */
   sayWhatTheBoxSays(jobId: string, said: OnTheBox): Promise<boolean>;
+  /**
+   * Work out a TV disc's episodes from what is said in them and file it. Only when asked: it takes a while
+   * and uses the day's few OpenSubtitles downloads. `season` is tried first.
+   */
+  placeBySubtitles(jobId: string, seriesId: number | null, season: number | null): Promise<void>;
   /** Name the film of a disc that is still ripping; `null` takes it back. */
   chooseDuringRip(jobId: string, choice: MovieChoice | null, keepForNextDisc: boolean): Promise<void>;
   /** While a matched film rips: say the match is wrong, so the rip waits in review instead of being filed. */
@@ -224,6 +229,7 @@ async function tauriBackend(): Promise<Backend> {
     checkAgain: () => invoke("check_again"),
     identifyAgain: (jobId) => invoke("identify_again", { jobId }),
     sayWhatTheBoxSays: (jobId, said) => invoke("say_what_the_box_says", { jobId, said }),
+    placeBySubtitles: (jobId, seriesId, season) => invoke("place_by_subtitles", { jobId, seriesId, season }),
     resolveReview: (jobId, titleId, choice) =>
       invoke("resolve_review", { jobId, titleId, choice }),
     resolveReviewTv: (jobId, seriesId, season, episodes) =>
