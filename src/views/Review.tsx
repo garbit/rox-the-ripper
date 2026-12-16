@@ -6,7 +6,16 @@ import { Banner, ConfirmButton, Empty, Page, PathText, ProgressBar, RevealButton
 import { reviewExplanation, reviewHeadline, tvDoubtCopy } from "../lib/copy";
 import { dayLabel, filmName, jobName, plural, runtime, size, timeAhead, timeOfDay } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
-import type { DiscDbFinding, Job, JoinOffer, MovieChoice, SubtitleAllowance, SubtitleStep } from "../lib/types";
+import type {
+  DiscDbFinding,
+  FiledEpisode,
+  IfFiled,
+  Job,
+  JoinOffer,
+  MovieChoice,
+  SubtitleAllowance,
+  SubtitleStep,
+} from "../lib/types";
 
 const DISCDB_CONTRIBUTE = "https://thediscdb.com/contribute";
 
@@ -631,10 +640,32 @@ function EpisodesForm({
     void filing.run(act).then((ok) => {
       if (ok) onSettled({ id: job.id, name: name ?? jobName(job), how });
     });
-  const file = () => {
+  // Episodes of these the library has already, found on the way to filing:
+  // a person then says whether its files or this rip's are kept.
+  const [there, setThere] = useState<FiledEpisode[] | null>(null);
+  const asked = `${series?.id}:${season}:${JSON.stringify(numbers)}`;
+  useEffect(() => setThere(null), [asked]);
+  const file = (ifFiled?: IfFiled) => {
     if (series == null || seasonNo == null || problem != null) return;
-    settle("filed", () => backend.resolveReviewTv(job.id, series.id, seasonNo, episodes));
+    let found: FiledEpisode[] = [];
+    void filing
+      .run(async () => {
+        if (!ifFiled) found = await backend.episodesAlreadyFiled(series.id, seasonNo, episodes);
+        if (found.length === 0) await backend.resolveReviewTv(job.id, series.id, seasonNo, episodes, ifFiled);
+      })
+      .then((ok) => {
+        if (!ok) return;
+        if (found.length > 0) setThere(found);
+        else onSettled({ id: job.id, name: name ?? jobName(job), how: "filed" });
+      });
   };
+  const thereNumbers = (there ?? []).map((e) => e.episode).sort((a, b) => a - b);
+  // What would still be filed with the library's own files kept.
+  const fresh = there ? episodes.filter((e) => !there.some((t) => t.title_id === e.title_id)) : episodes;
+  const freshNumbers = fresh.flatMap((e) =>
+    Array.from({ length: (e.last_episode ?? e.episode) - e.episode + 1 }, (_, i) => e.episode + i),
+  );
+  const one = thereNumbers.length === 1;
 
   // The disc number off the box places the disc without numbering each title.
   const [disc, setDisc] = useState(job.on_the_box?.disc ? String(job.on_the_box.disc) : "");
@@ -868,6 +899,21 @@ function EpisodesForm({
         <div className="review__target">
           {problem ? (
             <span className="muted">{problem}</span>
+          ) : there && there.length > 0 ? (
+            <>
+              <span className="review__warning">
+                {thereNumbers.length === 1 ? "Episode" : "Episodes"} {spans(thereNumbers)}{" "}
+                {thereNumbers.length === 1 ? "is" : "are"} already in your library.
+              </span>
+              {there[0] && <PathText path={there[0].path.replace(state.settings.shows_dir, "TV folder")} />}
+              <span className="muted">
+                {fresh.length > 0
+                  ? `Keep the library's: this rip's ${one ? "copy of it is" : "copies of them are"} deleted, and only ${fresh.length === 1 ? "episode" : "episodes"} ${spans(freshNumbers)} ${fresh.length === 1 ? "is" : "are"} filed.`
+                  : "Nothing on this rip is new. To keep what the library has, discard the rip."}{" "}
+                Or replace {one ? "it" : "them"}: the library's {one ? "file is" : "files are"} deleted once this
+                rip's {one ? "is" : "are"} filed in {one ? "its" : "their"} place.
+              </span>
+            </>
           ) : (
             <>
               <span className="review__target-label">Will be filed as</span>
@@ -893,17 +939,36 @@ function EpisodesForm({
             disabled={busy}
             onConfirm={() => settle("discarded", () => backend.discardJob(job.id))}
           />
-          {skipped > 0 ? (
+          {there && there.length > 0 ? (
+            <>
+              <button type="button" className="btn btn--quiet" disabled={busy} onClick={() => setThere(null)}>
+                Not yet
+              </button>
+              {fresh.length > 0 && (
+                <button type="button" className="btn" disabled={!canFile} onClick={() => file("keep")}>
+                  Keep the library's
+                </button>
+              )}
+              <ConfirmButton
+                label={busy ? "Working…" : "Replace…"}
+                confirmLabel={`Replace ${plural(thereNumbers.length, "library file")}`}
+                cancelLabel="Not yet"
+                primary
+                disabled={!canFile}
+                onConfirm={() => file("replace")}
+              />
+            </>
+          ) : skipped > 0 ? (
             <ConfirmButton
               label={busy ? "Working…" : `File ${plural(episodes.length, "episode")}…`}
               confirmLabel={`File them, delete ${plural(skipped, "title")}`}
               cancelLabel="Not yet"
               primary
               disabled={!canFile}
-              onConfirm={file}
+              onConfirm={() => file()}
             />
           ) : (
-            <button type="button" className="btn btn--primary" disabled={!canFile} onClick={file}>
+            <button type="button" className="btn btn--primary" disabled={!canFile} onClick={() => file()}>
               {busy ? "Working…" : `File ${plural(episodes.length, "episode")}`}
             </button>
           )}

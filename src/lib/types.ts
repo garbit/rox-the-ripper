@@ -86,6 +86,16 @@ export interface RippedTitle {
   target?: string | null;
 }
 
+/** What to do with a title whose episode is already in the library. */
+export type IfFiled = "keep" | "replace";
+
+/** An episode a rip holds that the library has already. */
+export interface FiledEpisode {
+  title_id: number;
+  episode: number;
+  path: string;
+}
+
 /** One disc's trip from the drive to the library. */
 export interface Job {
   id: string;

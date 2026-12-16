@@ -274,6 +274,10 @@ pub enum CommandError {
     NoSuchEpisode(u32, u32),
     #[error("episode {0} is already in the library, at {1}; nothing was replaced")]
     EpisodeFiled(u32, String),
+    #[error(
+        "every one of these episodes is already in the library; replace them, or discard this rip"
+    )]
+    AllFiled,
     #[error(transparent)]
     Join(#[from] join::JoinError),
     #[error(transparent)]
@@ -323,6 +327,40 @@ pub struct EpisodeAnswer {
     pub episode: u32,
     #[serde(default)]
     pub last_episode: Option<u32>,
+}
+
+/// Where a library file waits while the rip replacing it is filed: beside
+/// it, hidden, and without an ending a media server would list.
+fn set_aside(old: &Path) -> PathBuf {
+    let name = old.file_name().unwrap_or_default().to_string_lossy();
+    old.with_file_name(format!(".{name}.being-replaced"))
+}
+
+/// What to do with a title whose episode is already in the library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IfFiled {
+    /// Leave the library's file alone and delete this rip of the episode.
+    Keep,
+    /// Put this rip in its place: the library's file goes once this one is
+    /// safely filed.
+    Replace,
+}
+
+/// An episode a rip holds that the library has already.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FiledEpisode {
+    pub title_id: u32,
+    pub episode: u32,
+    pub path: PathBuf,
+}
+
+/// Where the titles of a rip go as episodes of a series.
+struct EpisodePlan {
+    series: SeriesSummary,
+    /// Each title's episode, its place in the library, and the file that is
+    /// already there for it, if one is.
+    places: Vec<(EpisodeAnswer, PathBuf, Option<PathBuf>)>,
 }
 
 /// Handle on the running app. Cheap to clone.
@@ -1345,10 +1383,88 @@ impl Engine {
         Some(filed)
     }
 
+    /// Where each title would go as the episode it is said to be, and what
+    /// the library already has there. Nothing is changed.
+    async fn episode_plan<H: Host>(
+        &self,
+        host: &H,
+        series_id: u64,
+        season: u32,
+        episodes: &[EpisodeAnswer],
+    ) -> Result<EpisodePlan, CommandError> {
+        let settings = self.settings();
+        let lookup = |e: MetadataError| CommandError::Lookup(e.to_string());
+        let meta = host.metadata(&settings).map_err(lookup)?;
+        let series = meta.series(series_id).await.map_err(lookup)?.summary();
+        let listed = meta.season(series_id, season).await.map_err(lookup)?;
+        let name = SeriesName {
+            title: &series.name,
+            year: series.year,
+            tmdb_id: series.id,
+            server: settings.media_server,
+        };
+        let mut places = Vec::with_capacity(episodes.len());
+        for answer in episodes {
+            let known = |number: u32| listed.episodes.iter().find(|e| e.number == number);
+            let Some(first) = known(answer.episode) else {
+                return Err(CommandError::NoSuchEpisode(season, answer.episode));
+            };
+            let last = answer.last_episode.filter(|last| *last > answer.episode);
+            if let Some(last) = last
+                && known(last).is_none()
+            {
+                return Err(CommandError::NoSuchEpisode(season, last));
+            }
+            // A run of episodes is named by its first only when it has one name.
+            let episode_name = if last.is_none() {
+                first.name.as_deref()
+            } else {
+                None
+            };
+            let path = name.episode_path(
+                &settings.shows_dir,
+                season,
+                answer.episode,
+                last,
+                episode_name,
+                "mkv",
+            );
+            let there = already_filed(&path);
+            places.push((*answer, path, there));
+        }
+        Ok(EpisodePlan { series, places })
+    }
+
+    /// Which of the episodes a rip's titles are said to be are in the
+    /// library already, so a person can say what to do about them before
+    /// anything is filed.
+    pub async fn episodes_already_filed<H: Host>(
+        &self,
+        host: &H,
+        series_id: u64,
+        season: u32,
+        episodes: &[EpisodeAnswer],
+    ) -> Result<Vec<FiledEpisode>, CommandError> {
+        let plan = self.episode_plan(host, series_id, season, episodes).await?;
+        Ok(plan
+            .places
+            .into_iter()
+            .filter_map(|(answer, _, there)| {
+                Some(FiledEpisode {
+                    title_id: answer.title_id,
+                    episode: answer.episode,
+                    path: there?,
+                })
+            })
+            .collect())
+    }
+
     /// Settle a job in review as episodes of one season of a series, as a
     /// person named them. Titles given no episode are deleted. Nothing is
-    /// changed unless every episode exists on TMDB and none is already in
-    /// the library.
+    /// changed unless every episode exists on TMDB. An episode already in
+    /// the library stops it too, unless `if_filed` says what to do then:
+    /// keep the library's file and delete this rip of it, or put this rip
+    /// in its place.
     pub async fn resolve_review_tv<H: Host>(
         &self,
         host: &H,
@@ -1356,6 +1472,7 @@ impl Engine {
         series_id: u64,
         season: u32,
         episodes: &[EpisodeAnswer],
+        if_filed: Option<IfFiled>,
     ) -> Result<(), CommandError> {
         let job = self.job(job_id).ok_or(CommandError::UnknownJob)?;
         if job.state != JobState::NeedsReview || job.review == Some(ReviewReason::Conflict) {
@@ -1382,49 +1499,27 @@ impl Engine {
         }
 
         let settings = self.settings();
-        let lookup = |e: MetadataError| CommandError::Lookup(e.to_string());
-        let meta = host.metadata(&settings).map_err(lookup)?;
-        let series = meta.series(series_id).await.map_err(lookup)?.summary();
-        let listed = meta.season(series_id, season).await.map_err(lookup)?;
-        let name = SeriesName {
-            title: &series.name,
-            year: series.year,
-            tmdb_id: series.id,
-            server: settings.media_server,
-        };
-        let mut targets = Vec::with_capacity(episodes.len());
-        for answer in episodes {
-            let known = |number: u32| listed.episodes.iter().find(|e| e.number == number);
-            let Some(first) = known(answer.episode) else {
-                return Err(CommandError::NoSuchEpisode(season, answer.episode));
-            };
-            let last = answer.last_episode.filter(|last| *last > answer.episode);
-            if let Some(last) = last
-                && known(last).is_none()
-            {
-                return Err(CommandError::NoSuchEpisode(season, last));
-            }
-            // A run of episodes is named by its first only when it has one name.
-            let episode_name = if last.is_none() {
-                first.name.as_deref()
-            } else {
-                None
-            };
-            let path = name.episode_path(
-                &settings.shows_dir,
-                season,
-                answer.episode,
-                last,
-                episode_name,
-                "mkv",
-            );
-            if let Some(there) = already_filed(&path) {
-                return Err(CommandError::EpisodeFiled(
-                    answer.episode,
-                    there.display().to_string(),
-                ));
+        let EpisodePlan { series, places } =
+            self.episode_plan(host, series_id, season, episodes).await?;
+        let mut targets = Vec::with_capacity(places.len());
+        let mut replaced = Vec::new();
+        for (answer, path, there) in places {
+            match (there, if_filed) {
+                (None, _) => {}
+                (Some(there), None) => {
+                    return Err(CommandError::EpisodeFiled(
+                        answer.episode,
+                        there.display().to_string(),
+                    ));
+                }
+                // Left out, its rip is deleted with the titles not numbered.
+                (Some(_), Some(IfFiled::Keep)) => continue,
+                (Some(there), Some(IfFiled::Replace)) => replaced.push((answer.title_id, there)),
             }
             targets.push((answer.title_id, path));
+        }
+        if targets.is_empty() {
+            return Err(CommandError::AllFiled);
         }
 
         let note = season_note(&series, season);
@@ -1434,6 +1529,12 @@ impl Engine {
             job.choice = None;
             job.target = None;
             job.note = Some(note);
+            for title in &mut job.titles {
+                title.replaces = replaced
+                    .iter()
+                    .find(|(id, _)| *id == title.title_id)
+                    .map(|(_, there)| there.clone());
+            }
         });
         if !filed {
             return Err(CommandError::WrongState);
@@ -1695,7 +1796,7 @@ impl Engine {
                 last_episode,
             },
         );
-        self.resolve_review_tv(host, job_id, series_id, in_season, &answers)
+        self.resolve_review_tv(host, job_id, series_id, in_season, &answers, None)
             .await?;
         Ok((in_season, first_episode, last_episode))
     }
@@ -3405,6 +3506,7 @@ impl Engine {
                 .filter_map(|(title_id, target)| {
                     let title = scan.titles.iter().find(|t| t.id == *title_id)?;
                     Some(RippedTitle {
+                        replaces: None,
                         title_id: title.id,
                         duration_secs: title.duration_secs,
                         size_bytes: title.size_bytes,
@@ -4086,6 +4188,13 @@ impl Engine {
             .iter()
             .filter_map(|t| Some((t.title_id, t.file.clone()?, rebase(t.target.clone()?))))
             .collect();
+        // Library files these titles take the place of, as a person asked.
+        let replaced: Vec<(u32, PathBuf)> = job
+            .titles
+            .iter()
+            .filter_map(|t| Some((t.title_id, rebase(t.replaces.clone()?))))
+            .filter(|(_, old)| old.starts_with(&root) && old.parent() != Some(root.as_path()))
+            .collect();
         if moves.is_empty()
             && let (Some(choice), Some(source)) = (&job.choice, job.main_file())
             && let Some(title) = job.titles.iter().find(|t| t.file.as_ref() == Some(source))
@@ -4121,11 +4230,27 @@ impl Engine {
             if !self.still_filing(id) {
                 return;
             }
+            // The file this one replaces is put aside first, under a name
+            // media servers pass over, so that it can be put back if the
+            // new one does not arrive whole.
+            let aside = replaced
+                .iter()
+                .find(|(id, _)| *id == title_id)
+                .map(|(_, old)| (old.clone(), set_aside(old)));
             let moved = tokio::task::spawn_blocking({
                 let engine = self.clone();
                 let id = id.to_owned();
                 let (source, root, target) = (source.clone(), root.clone(), target.clone());
+                let aside = aside.clone();
                 move || {
+                    // Not when it is aside already, from a try that was cut short.
+                    if let Some((old, aside)) = &aside
+                        && old.is_file()
+                        && !aside.exists()
+                    {
+                        check_library_root(&root)?;
+                        fs::rename(old, aside)?;
+                    }
                     let mut meter = Meter::new(&engine, &id, Stage::Move, count);
                     meter.start_run(index as u32);
                     let stopper = engine.clone();
@@ -4140,6 +4265,18 @@ impl Engine {
             })
             .await
             .unwrap_or_else(|panic| Err(MoveError::Io(std::io::Error::other(panic))));
+            if let Some((old, aside)) = &aside {
+                match &moved {
+                    Ok(_) => {
+                        let _ = fs::remove_file(aside);
+                    }
+                    // Nothing took its place: back where it was.
+                    Err(_) if aside.is_file() && !old.exists() => {
+                        let _ = fs::rename(aside, old);
+                    }
+                    Err(_) => {}
+                }
+            }
             // A share that drops out mid-copy fails with whatever error the
             // system picks. If the library has gone, that is the real story,
             // and the job waits for it instead of failing.
@@ -5200,6 +5337,7 @@ mod tests {
             let mut job = film(id, 0, JobState::Moving);
             job.choice = None;
             job.titles = vec![RippedTitle {
+                replaces: None,
                 title_id: 0,
                 duration_secs: None,
                 size_bytes: None,
@@ -5274,6 +5412,7 @@ mod tests {
     #[test]
     fn only_an_unsure_single_title_film_can_be_named_during_its_rip() {
         let title = |target: Option<&str>| RippedTitle {
+            replaces: None,
             title_id: 0,
             duration_secs: Some(7793),
             size_bytes: None,
@@ -5293,6 +5432,7 @@ mod tests {
         job.titles = vec![
             title(None),
             RippedTitle {
+                replaces: None,
                 title_id: 1,
                 ..title(None)
             },
@@ -5350,6 +5490,7 @@ mod tests {
         let mut job = Job::new("1-x".into(), "FILM_D1".into(), "/s/1-x".into(), 0);
         job.kind = Some(JobKind::Movie);
         job.titles = vec![RippedTitle {
+            replaces: None,
             title_id: 0,
             duration_secs: Some(3600),
             size_bytes: None,
@@ -5833,6 +5974,7 @@ fi
             job.kind = Some(JobKind::Movie);
             job.main_title = Some(0);
             job.titles = vec![RippedTitle {
+                replaces: None,
                 title_id: 0,
                 duration_secs: None,
                 size_bytes: None,
@@ -5977,6 +6119,7 @@ fi
                 job.kind = Some(JobKind::Movie);
                 job.target = target;
                 job.titles = vec![RippedTitle {
+                    replaces: None,
                     title_id: 0,
                     duration_secs: Some(3600),
                     size_bytes: None,
@@ -6042,6 +6185,7 @@ fi
                             let file = folder.join(format!("title_t{i:02}.mkv"));
                             fs::write(&file, format!("episode {i}")).unwrap();
                             RippedTitle {
+                                replaces: None,
                                 title_id: i as u32,
                                 duration_secs: Some(*secs),
                                 size_bytes: None,
@@ -6149,6 +6293,7 @@ fi
                     let file = folder.join(format!("title_t{i:02}.mkv"));
                     fs::write(&file, format!("{id} title {i}")).unwrap();
                     RippedTitle {
+                        replaces: None,
                         title_id: i as u32,
                         duration_secs: Some(*secs),
                         size_bytes: None,
@@ -6317,7 +6462,7 @@ fi
             });
             bench
                 .engine
-                .resolve_review_tv(&host, "1-first", 62560, 1, &episodes)
+                .resolve_review_tv(&host, "1-first", 62560, 1, &episodes, None)
                 .await
                 .unwrap();
             // The second rip of the first disc does not get in their way.
@@ -6332,6 +6477,106 @@ fi
             );
             assert_eq!(episodes[2], (4, "2-second title 0".to_owned()));
             assert_eq!(episodes[8], (10, "3-third title 2".to_owned()));
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_second_rip_keeps_or_replaces_episodes_already_filed_as_asked() {
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, staging| {
+                    // One disc ripped three times.
+                    ["1-first", "2-again", "3-again"]
+                        .iter()
+                        .zip(1..)
+                        .map(|(id, at)| {
+                            let mut job = mr_robot_disc(staging, id, at, &ROBOT_ONE);
+                            job.disc_hash = Some("hash of 1-first".into());
+                            job
+                        })
+                        .collect()
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let host = mr_robot_host();
+            let answer = |(title_id, episode)| EpisodeAnswer {
+                title_id,
+                episode,
+                last_episode: None,
+            };
+            let all = [(0, 1), (1, 2), (2, 3)].map(answer);
+
+            // The first rip went in without its pilot.
+            bench
+                .engine
+                .resolve_review_tv(&host, "1-first", 62560, 1, &all[1..], None)
+                .await
+                .unwrap();
+            let waiting = ["2-again", "3-again"];
+            assert_eq!(mr_robot_season_one(&bench, &waiting).await.len(), 2);
+
+            // Unasked, the second rip is not filed over them.
+            let refused = bench
+                .engine
+                .resolve_review_tv(&host, "2-again", 62560, 1, &all, None)
+                .await;
+            assert!(matches!(refused, Err(CommandError::EpisodeFiled(2, _))));
+            let there = bench
+                .engine
+                .episodes_already_filed(&host, 62560, 1, &all)
+                .await
+                .unwrap();
+            assert_eq!(
+                there
+                    .iter()
+                    .map(|e| (e.title_id, e.episode))
+                    .collect::<Vec<_>>(),
+                [(1, 2), (2, 3)]
+            );
+
+            // Keeping the library's: only the pilot is new.
+            bench
+                .engine
+                .resolve_review_tv(&host, "2-again", 62560, 1, &all, Some(IfFiled::Keep))
+                .await
+                .unwrap();
+            assert_eq!(
+                mr_robot_season_one(&bench, &["3-again"]).await,
+                [
+                    (1, "2-again title 0".to_owned()),
+                    (2, "1-first title 1".to_owned()),
+                    (3, "1-first title 2".to_owned()),
+                ]
+            );
+            assert!(!bench.staging.join("2-again").exists());
+
+            // With all three there, keeping them leaves nothing to file.
+            let nothing = bench
+                .engine
+                .resolve_review_tv(&host, "3-again", 62560, 1, &all, Some(IfFiled::Keep))
+                .await;
+            assert!(matches!(nothing, Err(CommandError::AllFiled)));
+            assert_eq!(
+                bench.engine.job("3-again").unwrap().state,
+                JobState::NeedsReview
+            );
+
+            // Replacing them: one file an episode, each from the last rip.
+            bench
+                .engine
+                .resolve_review_tv(&host, "3-again", 62560, 1, &all, Some(IfFiled::Replace))
+                .await
+                .unwrap();
+            assert_eq!(
+                mr_robot_season_one(&bench, &[]).await,
+                [
+                    (1, "3-again title 0".to_owned()),
+                    (2, "3-again title 1".to_owned()),
+                    (3, "3-again title 2".to_owned()),
+                ]
+            );
             bench.engine.shutdown();
         }
 
@@ -6648,6 +6893,7 @@ fi
                             let file = folder.join(format!("title_t{i:02}.mkv"));
                             fs::write(&file, format!("title {i}")).unwrap();
                             RippedTitle {
+                                replaces: None,
                                 title_id: i,
                                 duration_secs: Some(1800),
                                 size_bytes: None,
@@ -6679,7 +6925,7 @@ fi
                 let (engine, host) = (bench.engine.clone(), &host);
                 async move {
                     engine
-                        .resolve_review_tv(host, "1-dvd-video", 7246, 2, &episodes)
+                        .resolve_review_tv(host, "1-dvd-video", 7246, 2, &episodes, None)
                         .await
                 }
             };
@@ -6756,6 +7002,7 @@ fi
                     let file = folder.join("title_t00.mkv");
                     fs::write(&file, b"x").unwrap();
                     job.titles = vec![RippedTitle {
+                        replaces: None,
                         title_id: 0,
                         duration_secs: Some(1800),
                         size_bytes: None,
@@ -6817,6 +7064,7 @@ fi
                     job.titles = [(0, file, 7909), (1, trailer, 136)]
                         .into_iter()
                         .map(|(id, file, secs)| RippedTitle {
+                            replaces: None,
                             title_id: id,
                             duration_secs: Some(secs),
                             size_bytes: None,
@@ -8008,6 +8256,7 @@ fi
                 poster_path: None,
             });
             job.titles = vec![RippedTitle {
+                replaces: None,
                 title_id: 0,
                 duration_secs: Some(7909),
                 size_bytes: Some(7_051_618_304),

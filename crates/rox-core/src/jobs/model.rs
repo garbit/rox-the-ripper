@@ -153,6 +153,11 @@ pub struct RippedTitle {
     /// the rip: a film's path, or an episode's.
     #[serde(default)]
     pub target: Option<PathBuf>,
+    /// A file already in the library for the same episode, which a person
+    /// said this title is to take the place of. It is removed only once
+    /// this title is safely filed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<PathBuf>,
 }
 
 /// One disc's trip through the pipeline.

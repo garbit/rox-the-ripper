@@ -10,7 +10,9 @@ pub mod pipeline;
 pub mod preflight;
 pub mod store;
 
-pub use engine::{AppPaths, CommandError, Engine, EpisodeAnswer, Host, Options, SystemHost};
+pub use engine::{
+    AppPaths, CommandError, Engine, EpisodeAnswer, FiledEpisode, Host, IfFiled, Options, SystemHost,
+};
 pub use from_discdb::{DiscDbFinding, DiscDbSkip, RecordSummary};
 pub use model::{
     Activity, Blocker, DriveInfo, DriveStatus, Event, Job, JobKind, JobState, JoinOffer,

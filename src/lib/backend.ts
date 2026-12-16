@@ -6,6 +6,8 @@
 // stand-in, built as a page.
 
 import type {
+  FiledEpisode,
+  IfFiled,
   JoinOffer,
   OnTheBox,
   AppEvent,
@@ -38,6 +40,13 @@ export interface LegalStatus {
   accepted_at: number | null;
   version: string;
   notice: string;
+}
+
+/** Which episode, or run of episodes, one ripped title is. */
+export interface EpisodeAnswer {
+  title_id: number;
+  episode: number;
+  last_episode: number | null;
 }
 
 export interface Backend {
@@ -90,14 +99,19 @@ export interface Backend {
   resolveReview(jobId: string, titleId: number, choice: MovieChoice): Promise<void>;
   /**
    * File ripped titles as episodes of one season of a series. Titles given no
-   * episode are deleted.
+   * episode are deleted. An episode already in the library stops it, unless
+   * `ifFiled` says to keep the library's file (this rip of it is deleted) or
+   * to replace it.
    */
   resolveReviewTv(
     jobId: string,
     seriesId: number,
     season: number,
-    episodes: { title_id: number; episode: number; last_episode: number | null }[],
+    episodes: EpisodeAnswer[],
+    ifFiled?: IfFiled,
   ): Promise<void>;
+  /** Which of these episodes the library has already. Changes nothing. */
+  episodesAlreadyFiled(seriesId: number, season: number, episodes: EpisodeAnswer[]): Promise<FiledEpisode[]>;
   /** Name a rip as a film but keep it in staging, for the next disc to be joined on. */
   holdForNextDisc(jobId: string, titleId: number, choice: MovieChoice): Promise<void>;
   /** Whether MKVToolNix, which joins discs, is installed. */
@@ -244,8 +258,10 @@ async function tauriBackend(): Promise<Backend> {
     checkSubtitleAccount: () => invoke("check_subtitle_account"),
     resolveReview: (jobId, titleId, choice) =>
       invoke("resolve_review", { jobId, titleId, choice }),
-    resolveReviewTv: (jobId, seriesId, season, episodes) =>
-      invoke("resolve_review_tv", { jobId, seriesId, season, episodes }),
+    resolveReviewTv: (jobId, seriesId, season, episodes, ifFiled) =>
+      invoke("resolve_review_tv", { jobId, seriesId, season, episodes, ifFiled: ifFiled ?? null }),
+    episodesAlreadyFiled: (seriesId, season, episodes) =>
+      invoke("episodes_already_filed", { seriesId, season, episodes }),
     chooseDuringRip: (jobId, choice, keepForNextDisc) =>
       invoke("choose_during_rip", { jobId, choice, keepForNextDisc }),
     holdForNextDisc: (jobId, titleId, choice) =>

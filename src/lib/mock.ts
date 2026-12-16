@@ -276,6 +276,11 @@ const FOR_ONE_DRIVE: ReadonlySet<Activity["kind"]> = new Set(["waiting_for_disc"
 export function mockBackend(): Backend {
   const scene = new URLSearchParams(window.location.search).get("scene") ?? (demo ? "demo" : "waiting");
   let legalAccepted = scene !== "legal";
+  // `&filed=2,3`: episodes the library has already, whatever the series.
+  const filedAlready = (new URLSearchParams(window.location.search).get("filed") ?? "")
+    .split(",")
+    .map(Number)
+    .filter((n) => n > 0);
   // The website's demo scene has no unidentified DVD_VIDEO folder, in the
   // library or in an organise scan: it shows a library that Rox filed itself.
   const tidyLibrary = scene === "demo";
@@ -1230,9 +1235,26 @@ export function mockBackend(): Backend {
       }, 2000);
       return later(undefined);
     },
-    resolveReviewTv(jobId, _seriesId, season, episodes) {
+    episodesAlreadyFiled(_seriesId, season, episodes) {
+      return later(
+        episodes
+          .filter((e) => filedAlready.includes(e.episode))
+          .map((e) => ({
+            title_id: e.title_id,
+            episode: e.episode,
+            path: `${settings.shows_dir}/Series/Season ${String(season).padStart(2, "0")}/Series S${String(season).padStart(2, "0")}E${String(e.episode).padStart(2, "0")}.mkv`,
+          })),
+        300,
+      );
+    },
+    resolveReviewTv(jobId, _seriesId, season, answers, ifFiled) {
       const current = jobs.find((j) => j.id === jobId);
       if (!current) return Promise.reject("that disc is no longer in the list");
+      const there = answers.filter((e) => filedAlready.includes(e.episode));
+      if (there[0] && !ifFiled) {
+        return Promise.reject(`episode ${there[0].episode} is already in the library; nothing was replaced`);
+      }
+      const episodes = ifFiled === "keep" ? answers.filter((e) => !there.includes(e)) : answers;
       const kept = new Set(episodes.map((e) => e.title_id));
       const series = current.tv?.candidates[0]?.series;
       const name = series ? `${series.name}${series.year ? ` (${series.year})` : ""}` : (current.disc_name ?? "Series");

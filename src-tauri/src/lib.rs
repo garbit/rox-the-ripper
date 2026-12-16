@@ -13,8 +13,9 @@ use rox_core::identify::forgiving::forgiving_search;
 use rox_core::identify::opensubtitles::Allowance;
 use rox_core::identify::{Metadata, MetadataError, MovieSummary, SeriesSummary, TvMetadata};
 use rox_core::jobs::{
-    AppPaths, Engine, EpisodeAnswer, Event, Host, JoinOffer, MovieChoice, Notice, NoticeKind,
-    OnTheBox, Options, Preflight, Snapshot, SystemHost, ignore_dvd_autoplay, preflight,
+    AppPaths, Engine, EpisodeAnswer, Event, FiledEpisode, Host, IfFiled, JoinOffer, MovieChoice,
+    Notice, NoticeKind, OnTheBox, Options, Preflight, Snapshot, SystemHost, ignore_dvd_autoplay,
+    preflight,
 };
 use rox_core::legal;
 use rox_core::library::catalogue::{
@@ -562,9 +563,25 @@ async fn resolve_review_tv(
     series_id: u64,
     season: u32,
     episodes: Vec<EpisodeAnswer>,
+    if_filed: Option<IfFiled>,
 ) -> CommandResult<()> {
     app.engine
-        .resolve_review_tv(&app.host, &job_id, series_id, season, &episodes)
+        .resolve_review_tv(&app.host, &job_id, series_id, season, &episodes, if_filed)
+        .await
+        .map_err(text)
+}
+
+/// Which of the episodes a rip's titles are said to be the library has
+/// already, asked before filing so a person can say what to do with them.
+#[tauri::command]
+async fn episodes_already_filed(
+    app: State<'_, App>,
+    series_id: u64,
+    season: u32,
+    episodes: Vec<EpisodeAnswer>,
+) -> CommandResult<Vec<FiledEpisode>> {
+    app.engine
+        .episodes_already_filed(&app.host, series_id, season, &episodes)
         .await
         .map_err(text)
 }
@@ -1501,6 +1518,7 @@ pub fn run() {
             check_again,
             resolve_review,
             resolve_review_tv,
+            episodes_already_filed,
             say_what_the_box_says,
             place_by_subtitles,
             subtitle_allowance,
