@@ -21,6 +21,13 @@ pub const COPY_COMPLETE_WITH_FAILURES: u32 = 5037;
 pub const TITLE_SAVE_FAILED: u32 = 5003;
 /// "Failed to open disc."
 pub const OPEN_FAILED: u32 = 5010;
+/// "Automatic checking for updates is enabled […]" and "The new version %1
+/// is available for download at %2": said at the start of a run when
+/// MakeMKV has looked for an update, and nothing to do with the disc. The
+/// second was seen in a real run (2026-12-16, version 2.1.0 on offer) as the
+/// last thing said before a disc failed to open; the codes are from MakeMKV
+/// 2.0.0's message table.
+pub const UPDATE_NOTICES: [u32; 2] = [5074, 5075];
 /// This build of MakeMKV is too old and must be updated.
 pub const VERSION_TOO_OLD: u32 = 5021;
 /// "Evaluation period has expired. [...] You may still use all free

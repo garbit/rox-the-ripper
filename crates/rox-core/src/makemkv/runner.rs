@@ -47,7 +47,7 @@ pub enum Error {
     KeyExpired,
     #[error("this MakeMKV version is too old; install the current version")]
     VersionTooOld,
-    #[error("MakeMKV could not open the disc{}", .0.as_ref().map(|d| format!(" ({d})")).unwrap_or_default())]
+    #[error("MakeMKV could not read this disc. It may be dirty, scratched or upside down.{}", .0.as_ref().map(|d| format!(" MakeMKV said: {d}.")).unwrap_or_default())]
     OpenFailed(Option<String>),
     #[error(
         "The drive would not unlock this disc. This is often the drive itself getting stuck: take the disc out, unplug the drive, plug it back in and try again. If it still fails every time, the disc may be from a different region than the drive is set to"
@@ -866,8 +866,15 @@ async fn mkv_files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
 }
 
 /// Messages that say nothing about why a disc could not be opened: the
-/// failure itself, "MakeMKV started", and "drive opened in OS access mode".
-const OPEN_FAILURE_NOISE: [u32; 3] = [codes::OPEN_FAILED, 1005, 2010];
+/// failure itself, "MakeMKV started", "drive opened in OS access mode", and
+/// news of a MakeMKV update.
+const OPEN_FAILURE_NOISE: [u32; 5] = [
+    codes::OPEN_FAILED,
+    1005,
+    2010,
+    codes::UPDATE_NOTICES[0],
+    codes::UPDATE_NOTICES[1],
+];
 
 /// Collects `MSG` lines and decides what they mean.
 #[derive(Debug, Default)]
@@ -1323,6 +1330,19 @@ echo 'MSG:5070,0,0,"Backup done","Backup done"'"#;
             detail,
             "Error 'Scsi error - NOT READY' occurred while reading"
         );
+    }
+
+    #[test]
+    fn news_of_an_update_is_not_why_a_disc_would_not_open() {
+        let log = log(&[
+            r#"MSG:1005,0,1,"MakeMKV v2.0.0 started","%1 started","MakeMKV v2.0.0""#,
+            r#"MSG:5075,0,2,"The new version 2.1.0 is available for download at http://www.makemkv.com/download/","x","2.1.0","y""#,
+            r#"MSG:5010,0,0,"Failed to open disc","Failed to open disc""#,
+        ]);
+        let Err(error @ Error::OpenFailed(None)) = log.rip_result() else {
+            panic!("expected no reason to be given");
+        };
+        assert!(error.to_string().ends_with("scratched or upside down."));
     }
 
     #[test]

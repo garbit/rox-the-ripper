@@ -55,11 +55,8 @@ function detail(job: Job, moviesDir: string): string {
       const text = `${missing}${discs}${job.note ? `${job.note} ` : ""}${where}`.trim();
       return job.discdb?.used ? `${text} · Named by TheDiscDB` : text;
     }
-    case "failed": {
-      // How long the drive had been at it, to see whether it fails more the longer it is on.
-      const nth = job.drive_disc ? ` (Disc ${job.drive_disc} since the drive was connected.)` : "";
-      return `${job.error ?? "Something went wrong."}${nth}`;
-    }
+    case "failed":
+      return job.error ?? "Something went wrong.";
     case "needs_review":
       return [reviewHeadline(job.review), job.missing, job.hard_to_read].filter(Boolean).join(" ");
     case "waiting_for_library":
@@ -81,6 +78,13 @@ function detail(job: Job, moviesDir: string): string {
     default:
       return job.disc_name && job.disc_name !== job.label ? `Disc label ${job.label}` : "";
   }
+}
+
+/** 1st, 2nd, 3rd, 4th… */
+function ordinal(n: number): string {
+  const tens = n % 100;
+  const suffix = tens >= 11 && tens <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return `${n}${suffix}`;
 }
 
 /** When the job started, as briefly as still makes sense. */
@@ -110,7 +114,11 @@ export function JobRow({
   const drives = state.status.drives ?? [];
   const inDrive = drives.find((d) => d.drive.index === job.drive)?.drive;
   const where = showTiming && drives.length > 1 && inDrive ? `In the ${driveLabel(inDrive.name, inDrive.index)}` : null;
-  const timing = showTiming ? [ripTime(job), where].filter(Boolean).join(" · ") || null : null;
+  // How long the drive had been at it when a disc failed: a drive that fails
+  // more the longer it is on needs unplugging, not a cleaner disc.
+  const nth =
+    job.state === "failed" && job.drive_disc ? `${ordinal(job.drive_disc)} disc since the drive was plugged in` : null;
+  const timing = [showTiming ? ripTime(job) : null, showTiming ? where : null, nth].filter(Boolean).join(" · ") || null;
   // As the app decides: a film named and still on disk, or a rip whose every
   // remaining file already knows where it goes (episodes).
   const ripped = job.titles.filter((t) => t.file != null);
