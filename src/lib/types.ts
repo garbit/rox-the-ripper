@@ -344,6 +344,13 @@ export interface Settings {
   [other: string]: unknown;
 }
 
+/** What is left of today's OpenSubtitles downloads, as the service last said. */
+export interface SubtitleAllowance {
+  remaining: number;
+  /** When the count starts again, in seconds since 1970. */
+  resets_at: number | null;
+}
+
 export type CheckId = "makemkv" | "tmdb" | "movies" | "shows" | "staging" | "autoplay";
 
 export interface Check {

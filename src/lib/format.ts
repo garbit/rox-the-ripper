@@ -98,6 +98,12 @@ export function timeOfDay(unixSecs: number): string {
   return clock.format(new Date(unixSecs * 1000));
 }
 
+/** `14:05`, or `14:05 tomorrow`, for a moment that is still to come. */
+export function timeAhead(unixSecs: number, now = new Date()): string {
+  const tomorrow = startOfDay(new Date(unixSecs * 1000)) > startOfDay(now);
+  return tomorrow ? `${timeOfDay(unixSecs)} tomorrow` : timeOfDay(unixSecs);
+}
+
 /** `Today`, `Yesterday`, `Saturday 14 November`, `3 March 2025`. */
 export function dayLabel(unixSecs: number, now = new Date()): string {
   const date = new Date(unixSecs * 1000);

@@ -28,6 +28,7 @@ import type {
   Settings,
   Snapshot,
   UndoReport,
+  SubtitleAllowance,
 } from "./types";
 
 /** The legal notice, and whether this version's has been accepted. */
@@ -115,6 +116,8 @@ export interface Backend {
    * and uses the day's few OpenSubtitles downloads. `season` is tried first.
    */
   placeBySubtitles(jobId: string, seriesId: number | null, season: number | null): Promise<void>;
+  /** What is left of today's subtitle downloads; null when the service hasn't been asked since its count restarted. */
+  subtitleAllowance(): Promise<SubtitleAllowance | null>;
   /** Name the film of a disc that is still ripping; `null` takes it back. */
   chooseDuringRip(jobId: string, choice: MovieChoice | null, keepForNextDisc: boolean): Promise<void>;
   /** While a matched film rips: say the match is wrong, so the rip waits in review instead of being filed. */
@@ -230,6 +233,7 @@ async function tauriBackend(): Promise<Backend> {
     identifyAgain: (jobId) => invoke("identify_again", { jobId }),
     sayWhatTheBoxSays: (jobId, said) => invoke("say_what_the_box_says", { jobId, said }),
     placeBySubtitles: (jobId, seriesId, season) => invoke("place_by_subtitles", { jobId, seriesId, season }),
+    subtitleAllowance: () => invoke("subtitle_allowance"),
     resolveReview: (jobId, titleId, choice) =>
       invoke("resolve_review", { jobId, titleId, choice }),
     resolveReviewTv: (jobId, seriesId, season, episodes) =>

@@ -3,9 +3,9 @@ import { FilmPicker, toChoice } from "../components/FilmPicker";
 import { SeriesPicker, type SeriesPick } from "../components/SeriesPicker";
 import { Banner, ConfirmButton, Empty, Page, PathText, RevealButton, useAction } from "../components/ui";
 import { reviewExplanation, reviewHeadline, tvDoubtCopy } from "../lib/copy";
-import { dayLabel, filmName, jobName, plural, runtime, size, timeOfDay } from "../lib/format";
+import { dayLabel, filmName, jobName, plural, runtime, size, timeAhead, timeOfDay } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
-import type { DiscDbFinding, Job, JoinOffer, MovieChoice } from "../lib/types";
+import type { DiscDbFinding, Job, JoinOffer, MovieChoice, SubtitleAllowance } from "../lib/types";
 
 const DISCDB_CONTRIBUTE = "https://thediscdb.com/contribute";
 
@@ -615,6 +615,22 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
   // Only on offer once there is a key for the subtitle service, and only run when pressed.
   const canReadSubtitles = Boolean(state.settings.opensubtitles_api_key);
   const [reading, setReading] = useState(false);
+  // What is left of the day's downloads, asked for again after each try.
+  const [allowance, setAllowance] = useState<SubtitleAllowance | null>(null);
+  const [tries, setTries] = useState(0);
+  useEffect(() => {
+    if (!canReadSubtitles) return;
+    let current = true;
+    void backend.subtitleAllowance().then(
+      (left) => current && setAllowance(left),
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [backend, canReadSubtitles, tries]);
+  const spent = allowance != null && allowance.remaining === 0;
+  const moreAt = allowance?.resets_at != null ? timeAhead(allowance.resets_at) : null;
   const placeBySubtitles = () => {
     if (series == null) return;
     setReading(true);
@@ -622,6 +638,7 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
       .run(() => backend.placeBySubtitles(job.id, series.id, seasonNo))
       .then((ok) => {
         setReading(false);
+        setTries((n) => n + 1);
         if (ok) onSettled({ id: job.id, name: name ?? jobName(job), how: "filed" });
       });
   };
@@ -742,11 +759,20 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
             >
               {reading ? "Reading the subtitles…" : "Work it out from the subtitles"}
             </button>
-            <span className="muted">
-              {reading
-                ? "This takes up to a minute."
-                : "Compares what's said on the disc with published subtitles. Uses a few of the day's OpenSubtitles downloads."}
-            </span>
+            {reading ? (
+              <span className="muted">This takes up to a minute.</span>
+            ) : spent ? (
+              <span className="review__error">
+                Today's OpenSubtitles downloads are used up{moreAt ? `; more at ${moreAt}` : ""}. Until then this only
+                works for episodes already fetched, so use the disc number or number the titles instead.
+              </span>
+            ) : (
+              <span className="muted">
+                Compares what's said on the disc with published subtitles. Uses a few of the day's OpenSubtitles
+                downloads
+                {allowance ? ` (${allowance.remaining} left today)` : ""}.
+              </span>
+            )}
           </div>
         )}
         <ul className="review__episodes">

@@ -44,6 +44,7 @@ import type {
   Progress,
   Settings,
   Status,
+  SubtitleAllowance,
 } from "./types";
 
 const HOME = "/Users/sam";
@@ -1155,6 +1156,15 @@ export function mockBackend(): Backend {
       });
       setTimeout(() => patchJob(jobId, { state: "done", finished_at: Math.round(Date.now() / 1000) }), 1200);
       return later(true, 600);
+    },
+    // `?subtitles=spent` shows the day's downloads used up.
+    subtitleAllowance() {
+      const spent = new URLSearchParams(window.location.search).get("subtitles") === "spent";
+      const allowance: SubtitleAllowance = {
+        remaining: spent ? 0 : 3,
+        resets_at: Math.round(Date.now() / 1000) + 5 * 3600,
+      };
+      return later(allowance);
     },
     placeBySubtitles(jobId, _seriesId, season) {
       const job = jobs.find((j) => j.id === jobId);

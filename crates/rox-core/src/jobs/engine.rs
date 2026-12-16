@@ -33,7 +33,7 @@ use crate::fsutil::{Access, write_atomic};
 use crate::identify::SeriesCandidate;
 use crate::identify::dialogue::Spoken;
 use crate::identify::discdb::{DiscDatabase, DiscDb};
-use crate::identify::opensubtitles::{DialogueError, DialogueSource, OpenSubtitles};
+use crate::identify::opensubtitles::{Allowance, DialogueError, DialogueSource, OpenSubtitles};
 use crate::identify::tv_set::{SetDisc, arrange};
 use crate::identify::{
     EpisodeTitle, Metadata, MetadataError, MovieDetails, MovieEvidence, MovieSummary, Season,
@@ -1538,6 +1538,40 @@ impl Engine {
             .await
     }
 
+    fn subtitle_allowance_file(&self) -> PathBuf {
+        self.inner
+            .paths
+            .jobs
+            .with_file_name("subtitles")
+            .join("allowance.json")
+    }
+
+    /// Keep what the subtitle service last said is left of the day's
+    /// downloads. When it did not say when its count starts again, a day
+    /// from now is assumed.
+    fn note_subtitle_allowance(&self, allowance: Allowance) {
+        let kept = Allowance {
+            resets_at: Some(allowance.resets_at.unwrap_or(unix_now() + 86_400)),
+            ..allowance
+        };
+        let file = self.subtitle_allowance_file();
+        if let (Some(dir), Ok(json)) = (file.parent(), serde_json::to_vec(&kept)) {
+            let _ = fs::create_dir_all(dir);
+            let _ = write_atomic(&file, &json, Access::Normal);
+        }
+    }
+
+    /// What is left of today's subtitle downloads, as the service last
+    /// said. `None` when it has not been asked since its count last started
+    /// again, so the allowance is whole as far as anyone knows.
+    pub fn subtitle_allowance(&self) -> Option<Allowance> {
+        let kept: Allowance =
+            serde_json::from_slice(&fs::read(self.subtitle_allowance_file()).ok()?).ok()?;
+        kept.resets_at
+            .is_some_and(|at| at > unix_now())
+            .then_some(kept)
+    }
+
     /// What is said in one episode, from its published subtitles: the copy
     /// kept from an earlier look, or fetched and kept. `None` when nothing
     /// is published for it.
@@ -1563,10 +1597,11 @@ impl Engine {
             return Ok(Some(Spoken::from_srt(&text)));
         }
         *fetches += 1;
-        let text = source
-            .episode(series_id, season, episode, &language)
-            .await
-            .map_err(|e: DialogueError| CommandError::Subtitles(e.to_string()))?;
+        let fetched = source.episode(series_id, season, episode, &language).await;
+        if let Some(allowance) = source.allowance() {
+            self.note_subtitle_allowance(allowance);
+        }
+        let text = fetched.map_err(|e: DialogueError| CommandError::Subtitles(e.to_string()))?;
         Ok(text.map(|text| {
             // Not keeping it only costs a download next time.
             if let Some(dir) = kept.parent() {
@@ -5312,6 +5347,13 @@ fi
         }
 
         impl DialogueSource for FakeSubtitles {
+            fn allowance(&self) -> Option<Allowance> {
+                self.allowed.as_ref().map(|allowed| Allowance {
+                    remaining: allowed.load(Ordering::SeqCst),
+                    resets_at: None,
+                })
+            }
+
             async fn episode(
                 &self,
                 _series: u64,
@@ -6152,6 +6194,7 @@ fi
             ));
             // Nothing was asked of the service until a person asked.
             assert!(subtitles.asked.lock().unwrap().is_empty());
+            assert_eq!(bench.engine.subtitle_allowance(), None);
 
             // The day's downloads run out before the episode is found.
             let spent = problem(
@@ -6162,6 +6205,10 @@ fi
             );
             assert!(spent.contains("used up"), "{spent}");
             still_waiting("1-dvd-video");
+            // What is left is remembered, to show before the next try.
+            let left = bench.engine.subtitle_allowance().unwrap();
+            assert_eq!(left.remaining, 0);
+            assert!(left.resets_at.is_some());
 
             // The next day it carries on from where it stopped: the first
             // title is episode 9, and the last is checked to be episode 16.
@@ -6178,6 +6225,7 @@ fi
             let mut expected: Vec<(u32, u32)> = (1..=9).map(|e| (2, e)).collect();
             expected.push((2, 16));
             assert_eq!(*subtitles.asked.lock().unwrap(), expected);
+            assert_eq!(bench.engine.subtitle_allowance().unwrap().remaining, 93);
             assert_eq!(
                 sitcom_season(&bench, 2, &["2-dvd-video", "3-dvd-video"]).await,
                 (9..=16).collect::<Vec<_>>()

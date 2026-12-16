@@ -3,7 +3,8 @@ import { TmdbKeyForm } from "../components/TmdbKeyForm";
 import { Banner, Page, PathText, Switch, useAction } from "../components/ui";
 import { languageOptions } from "../lib/languages";
 import { useApp } from "../lib/store";
-import type { AudioPolicy, MediaServer, PlexChoice, SubtitlePolicy } from "../lib/types";
+import type { AudioPolicy, MediaServer, PlexChoice, SubtitleAllowance, SubtitlePolicy } from "../lib/types";
+import { timeAhead } from "../lib/format";
 
 function Row({
   label,
@@ -569,6 +570,19 @@ function OpenSubtitles() {
   const { settings } = state;
   const [key, setKey, keyValue] = useDraft(settings.opensubtitles_api_key ?? null);
   const saving = useAction();
+  // What the service last said is left of the day's downloads.
+  const [allowance, setAllowance] = useState<SubtitleAllowance | null | undefined>(undefined);
+  useEffect(() => {
+    let current = true;
+    void backend.subtitleAllowance().then(
+      (left) => current && setAllowance(left),
+      () => current && setAllowance(null),
+    );
+    return () => {
+      current = false;
+    };
+  }, [backend, settings.opensubtitles_api_key]);
+  const again = allowance?.resets_at != null ? timeAhead(allowance.resets_at) : null;
   const commit = () => {
     if (keyValue !== (settings.opensubtitles_api_key ?? null)) {
       void saving.run(() => saveSettings({ opensubtitles_api_key: keyValue }));
@@ -598,6 +612,20 @@ function OpenSubtitles() {
           <button type="button" className="link" onClick={() => void backend.openUrl(OPENSUBTITLES_KEYS)}>
             Get a key from OpenSubtitles
           </button>
+          {settings.opensubtitles_api_key &&
+            allowance !== undefined &&
+            (allowance == null ? (
+              <span className="muted">None of today's downloads used yet.</span>
+            ) : allowance.remaining > 0 ? (
+              <span className="muted">
+                {allowance.remaining} {allowance.remaining === 1 ? "download" : "downloads"} left today
+                {again ? `; the count starts again at ${again}` : ""}.
+              </span>
+            ) : (
+              <span className="test test--err">
+                No downloads left today{again ? `; more at ${again}` : ""}.
+              </span>
+            ))}
           {saving.error && <span className="test test--err">Not saved: {saving.error}</span>}
         </div>
       </div>

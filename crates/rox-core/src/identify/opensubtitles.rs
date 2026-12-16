@@ -7,9 +7,10 @@
 //! person asks for it, and every file fetched is kept by the caller.
 
 use std::future::Future;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Subtitle files are tens of kilobytes; anything far larger is not one.
 const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
@@ -40,6 +41,15 @@ fn spent(resets: Option<&str>) -> String {
     )
 }
 
+/// How many more files the service will hand over before its daily count
+/// starts again, as it last said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Allowance {
+    pub remaining: u32,
+    /// When the count starts again, in seconds since 1970, if it said.
+    pub resets_at: Option<u64>,
+}
+
 /// A source of published episode subtitles. Implemented by
 /// [`OpenSubtitles`]; faked in tests.
 pub trait DialogueSource: Send + Sync {
@@ -53,6 +63,12 @@ pub trait DialogueSource: Send + Sync {
         episode: u32,
         language: &str,
     ) -> impl Future<Output = Result<Option<String>, DialogueError>> + Send;
+
+    /// What the service last said is left of the day's downloads; `None`
+    /// until it has said.
+    fn allowance(&self) -> Option<Allowance> {
+        None
+    }
 }
 
 /// OpenSubtitles's REST API, with a person's own API key.
@@ -61,6 +77,8 @@ pub struct OpenSubtitles {
     http: reqwest::Client,
     base_url: String,
     key: String,
+    /// The allowance as the service last gave it.
+    seen: Arc<Mutex<Option<Allowance>>>,
 }
 
 impl OpenSubtitles {
@@ -79,6 +97,7 @@ impl OpenSubtitles {
             http,
             base_url: Self::DEFAULT_BASE_URL.to_owned(),
             key: key.trim().to_owned(),
+            seen: Arc::default(),
         })
     }
 
@@ -107,6 +126,10 @@ impl OpenSubtitles {
             // "Not acceptable": the day's downloads are spent.
             406 => {
                 let told: Option<DownloadDto> = response.json().await.ok();
+                self.note(&DownloadDto {
+                    remaining: Some(0),
+                    ..told.clone().unwrap_or_default()
+                });
                 Err(DialogueError::Spent(told.and_then(|t| t.reset_time)))
             }
             code => Err(DialogueError::Http(code)),
@@ -114,7 +137,43 @@ impl OpenSubtitles {
     }
 }
 
+impl OpenSubtitles {
+    fn note(&self, told: &DownloadDto) {
+        if let Some(remaining) = told.remaining {
+            let allowance = Allowance {
+                // It counts below zero once the day's are spent.
+                remaining: u32::try_from(remaining).unwrap_or(0),
+                resets_at: told.reset_time_utc.as_deref().and_then(utc_secs),
+            };
+            *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(allowance);
+        }
+    }
+}
+
+/// Seconds since 1970 for a time written `2026-12-16T13:03:16.000Z`.
+fn utc_secs(written: &str) -> Option<u64> {
+    let number = |range: std::ops::Range<usize>| written.get(range)?.parse::<u64>().ok();
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 {
+        return None;
+    }
+    // Days from 1970 to the date, counting years from March so the leap
+    // day falls at the end.
+    let year = if month <= 2 { year - 1 } else { year };
+    let era_year = year % 400;
+    let year_day = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let era_day = era_year * 365 + era_year / 4 - era_year / 100 + year_day;
+    let days = (year / 400) * 146_097 + era_day;
+    let days = days.checked_sub(719_468)?;
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
 impl DialogueSource for OpenSubtitles {
+    fn allowance(&self) -> Option<Allowance> {
+        *self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     async fn episode(
         &self,
         series_tmdb: u64,
@@ -146,6 +205,7 @@ impl DialogueSource for OpenSubtitles {
                     .json(&serde_json::json!({ "file_id": file_id, "sub_format": "srt" })),
             )
             .await?;
+        self.note(&download);
         let Some(link) = download.link else {
             return Err(DialogueError::Decode("no link to the file".to_owned()));
         };
@@ -222,12 +282,18 @@ struct FileDto {
     file_id: u64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 struct DownloadDto {
     #[serde(default)]
     link: Option<String>,
+    /// Downloads left today after this one.
+    #[serde(default)]
+    remaining: Option<i64>,
+    /// "23 hours and 12 minutes".
     #[serde(default)]
     reset_time: Option<String>,
+    #[serde(default)]
+    reset_time_utc: Option<String>,
 }
 
 #[cfg(test)]
@@ -258,6 +324,29 @@ mod tests {
         assert_eq!(short_language("en-GB"), "en");
         assert_eq!(short_language("fr"), "fr");
         assert_eq!(short_language("pt-BR"), "pt-br");
+    }
+
+    #[test]
+    fn the_time_the_count_starts_again_is_read() {
+        assert_eq!(utc_secs("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(utc_secs("2000-03-01T00:00:00Z"), Some(951_868_800));
+        assert_eq!(utc_secs("2026-12-16T13:03:16.000Z"), Some(1_797_426_196));
+        assert_eq!(utc_secs("tomorrow"), None);
+        let told: DownloadDto = serde_json::from_str(
+            r#"{"link":"https://example.org/x.srt","requests":3,"remaining":2,
+                "reset_time":"23 hours and 57 minutes","reset_time_utc":"2026-12-17T09:00:00.000Z"}"#,
+        )
+        .unwrap();
+        let client = OpenSubtitles::new("key").unwrap();
+        assert_eq!(client.allowance(), None);
+        client.note(&told);
+        assert_eq!(
+            client.allowance(),
+            Some(Allowance {
+                remaining: 2,
+                resets_at: Some(1_797_498_000)
+            })
+        );
     }
 
     #[test]

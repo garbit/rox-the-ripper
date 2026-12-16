@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rox_core::identify::forgiving::forgiving_search;
+use rox_core::identify::opensubtitles::Allowance;
 use rox_core::identify::{Metadata, MetadataError, MovieSummary, SeriesSummary, TvMetadata};
 use rox_core::jobs::{
     AppPaths, Engine, EpisodeAnswer, Event, Host, JoinOffer, MovieChoice, Notice, NoticeKind,
@@ -595,6 +596,13 @@ async fn place_by_subtitles(
         .place_by_subtitles(&app.host, &job_id, series_id, season)
         .await
         .map_err(text)
+}
+
+/// What is left of today's subtitle downloads, as last heard; nothing when
+/// that isn't known.
+#[tauri::command]
+fn subtitle_allowance(app: State<'_, App>) -> Option<Allowance> {
+    app.engine.subtitle_allowance()
 }
 
 /// What joining a rip in review onto the film in its way would involve.
@@ -1486,6 +1494,7 @@ pub fn run() {
             resolve_review_tv,
             say_what_the_box_says,
             place_by_subtitles,
+            subtitle_allowance,
             join_offer,
             join_part,
             hold_for_next_disc,
