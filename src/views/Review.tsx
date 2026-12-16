@@ -301,7 +301,12 @@ function ReviewDetail({ job, onSettled }: { job: Job; onSettled: (settled: Settl
       )}
 
       {mode === "tv" && eitherKind ? (
-        <EpisodesForm job={job} onSettled={onSettled} />
+        // Looking a disc up again can change the guess the form starts from.
+        <EpisodesForm
+          key={`${job.tv?.season}:${job.tv?.assignments.map((a) => a.episode).join(",")}`}
+          job={job}
+          onSettled={onSettled}
+        />
       ) : (
         <FilmForm job={job} onSettled={onSettled} />
       )}
@@ -528,7 +533,7 @@ function episodeRange(text: string): { episode: number; last_episode: number | n
  * ripped title is, starting from RoxTheRipper's own best guess.
  */
 function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settled) => void }) {
-  const { backend } = useApp();
+  const { backend, state } = useApp();
   const filing = useAction();
   const ripped = job.titles.filter((t) => t.file != null).sort((a, b) => a.title_id - b.title_id);
   const guess = job.tv ?? null;
@@ -595,6 +600,16 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
 
   const guessed = tvGuess(job);
   const doubts = guess?.doubts ?? [];
+  // Other discs of the same series waiting here: they are placed together.
+  const guessedSeries = guess?.candidates[0]?.series;
+  const sameSeries = state.jobs.filter(
+    (other) =>
+      other.id !== job.id &&
+      other.state === "needs_review" &&
+      other.review === "tv" &&
+      guessedSeries != null &&
+      other.tv?.candidates[0]?.series.id === guessedSeries.id,
+  ).length;
   const firstNumber = episodes.length > 0 ? Math.min(...episodes.map((e) => e.episode)) : 1;
 
   return (
@@ -612,6 +627,13 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
                 <li key={doubt}>{tvDoubtCopy(doubt)}</li>
               ))}
             </ul>
+          )}
+          {sameSeries > 0 && guessedSeries && (
+            <p>
+              {plural(sameSeries, "other disc")} of {guessedSeries.name} {sameSeries === 1 ? "is" : "are"} waiting here
+              too. The guess treats them as one set, and filing this disc also files the others if it settles
+              where they go.
+            </p>
           )}
           <p className="muted">Check it against the box, put right anything that's wrong, then file.</p>
         </section>

@@ -139,6 +139,28 @@ pub fn last_filed_episode(shows_root: &Path, tmdb_id: u64, season: u32) -> Optio
     last
 }
 
+/// Every episode filed for a series, as (season, episode) pairs.
+pub fn filed_episodes(shows_root: &Path, tmdb_id: u64) -> std::collections::BTreeSet<(u32, u32)> {
+    let mut filed = std::collections::BTreeSet::new();
+    let Some(series) = series_folder(shows_root, tmdb_id) else {
+        return filed;
+    };
+    let Ok(season_dirs) = std::fs::read_dir(series) else {
+        return filed;
+    };
+    for season_dir in season_dirs.flatten() {
+        let Ok(files) = std::fs::read_dir(season_dir.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            if let Some(code) = file.file_name().to_str().and_then(find_episode_code) {
+                filed.extend((code.episode..=code.last_episode).map(|n| (code.season, n)));
+            }
+        }
+    }
+    filed
+}
+
 /// What is already in the library where `target` would go: the file
 /// itself, or for an episode, a file for the same episodes in the same
 /// folder under any name (one filed before episode names were added, say).
@@ -245,6 +267,28 @@ mod tests {
         assert_eq!(last_filed_episode(shows, 1668, 3), None);
         assert_eq!(last_filed_episode(shows, 3452, 2), Some(20));
         assert_eq!(last_filed_episode(shows, 9999, 1), None);
+    }
+
+    #[test]
+    fn lists_every_filed_episode() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path();
+        touch(
+            root,
+            "Show (2015) [tmdbid-9]/Season 01/Show (2015) S01E01 - Pilot.mkv",
+        );
+        touch(
+            root,
+            "Show (2015) [tmdbid-9]/Season 01/Show (2015) S01E02-E03.mkv",
+        );
+        touch(
+            root,
+            "Show (2015) [tmdbid-9]/Season 02/Show (2015) S02E05.mkv",
+        );
+        touch(root, "Show (2015) [tmdbid-9]/poster.jpg");
+        let filed: Vec<(u32, u32)> = filed_episodes(root, 9).into_iter().collect();
+        assert_eq!(filed, [(1, 1), (1, 2), (1, 3), (2, 5)]);
+        assert!(filed_episodes(root, 10).is_empty());
     }
 
     #[test]

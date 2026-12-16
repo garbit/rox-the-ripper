@@ -31,16 +31,17 @@ use super::store;
 use crate::classify::{DiscKind, TitleFacts, classify};
 use crate::fsutil::{Access, write_atomic};
 use crate::identify::discdb::{DiscDatabase, DiscDb};
+use crate::identify::tv_set::{SetDisc, arrange};
 use crate::identify::{
     EpisodeTitle, Metadata, MetadataError, MovieDetails, MovieEvidence, MovieSummary, Season,
-    SeriesDetails, SeriesSummary, Tmdb, TvEvidence, TvMetadata, best_label, identify_movie,
-    identify_tv,
+    SeriesDetails, SeriesSummary, Tmdb, TvDoubt, TvEvidence, TvIdentification, TvMetadata,
+    best_label, identify_movie, identify_tv,
 };
 use crate::library::join;
 use crate::library::refile::RefileReport;
 use crate::library::{
     MoveError, MoveOutcome, MovieName, SeriesName, already_filed, check_library_root,
-    last_filed_episode, mark_library_root, move_into_library_unless,
+    filed_episodes, last_filed_episode, mark_library_root, move_into_library_unless,
 };
 use crate::makemkv::{self, Drive, DriveState, MakeMkv, ProgressEvent, codes, config_file};
 use crate::outbound;
@@ -1148,7 +1149,9 @@ impl Engine {
                             Err(CommandError::WrongState)
                         }
                     }
-                    None => Ok(false),
+                    // Not placed on its own: try it with the other discs
+                    // of the series that are waiting.
+                    None => Ok(self.settle_set_of(host, job_id).await),
                 }
             }
             Some(JobKind::Movie) => {
@@ -1349,11 +1352,189 @@ impl Engine {
             job.target = None;
             job.note = Some(note);
         });
-        if filed {
-            Ok(())
-        } else {
-            Err(CommandError::WrongState)
+        if !filed {
+            return Err(CommandError::WrongState);
         }
+        // Knowing where this disc sits may place the series' other discs
+        // that are waiting. They stay as they are if it does not.
+        if let Some(said) = SaidDisc::from_answers(&job, season, episodes) {
+            let _ = self.settle_set(host, series_id, Some(&said)).await;
+        }
+        Ok(())
+    }
+
+    /// [`Engine::settle_set`] for the series a job in review is thought to
+    /// be. True when that job was filed by it.
+    async fn settle_set_of<H: Host>(&self, host: &H, job_id: &str) -> bool {
+        let series = self
+            .job(job_id)
+            .filter(in_a_set)
+            .and_then(|job| job.tv.as_ref()?.series().map(|series| series.id));
+        match series {
+            Some(series) => self
+                .settle_set(host, series, None)
+                .await
+                .is_ok_and(|filed| filed.iter().any(|id| id == job_id)),
+            None => false,
+        }
+    }
+
+    /// Place the TV rips waiting in review for one series together, as the
+    /// discs of a season laid end to end (see [`crate::identify::tv_set`]).
+    /// If they fit the series' listing in exactly one way they are all
+    /// filed, and their ids returned. Otherwise each keeps the closest fit
+    /// as its best guess, for a person to confirm.
+    ///
+    /// `said` is a disc of the same series a person has just placed, which
+    /// the others must run on from or up to.
+    async fn settle_set<H: Host>(
+        &self,
+        host: &H,
+        series_id: u64,
+        said: Option<&SaidDisc>,
+    ) -> Result<Vec<String>, CommandError> {
+        let settings = self.settings();
+        let mut members: Vec<Job> = self
+            .lock()
+            .jobs
+            .iter()
+            .filter(|job| {
+                in_a_set(job)
+                    && job
+                        .tv
+                        .as_ref()
+                        .and_then(TvIdentification::series)
+                        .map(|s| s.id)
+                        == Some(series_id)
+            })
+            .cloned()
+            .collect();
+        members.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+        // The same disc ripped twice is placed once; the second copy stays.
+        let mut seen = BTreeSet::new();
+        members.retain(|job| {
+            job.disc_hash
+                .as_ref()
+                .is_none_or(|hash| seen.insert(hash.clone()))
+        });
+        if members.len() + usize::from(said.is_some()) < 2 {
+            return Ok(Vec::new());
+        }
+
+        let lookup = |e: MetadataError| CommandError::Lookup(e.to_string());
+        let meta = host.metadata(&settings).map_err(lookup)?;
+        let details = meta.series(series_id).await.map_err(lookup)?;
+        let mut seasons = Vec::new();
+        for season in details.seasons.iter().filter(|s| s.number > 0) {
+            seasons.push(
+                meta.season(series_id, season.number)
+                    .await
+                    .map_err(lookup)?,
+            );
+        }
+        let filed = filed_episodes(&settings.shows_dir, series_id);
+
+        let titles: Vec<Vec<EpisodeTitle>> = members
+            .iter()
+            .map(|job| {
+                let mut ripped: Vec<&RippedTitle> =
+                    job.titles.iter().filter(|t| t.file.is_some()).collect();
+                ripped.sort_by_key(|t| t.title_id);
+                episode_titles(&ripped)
+            })
+            .collect();
+        let mut discs: Vec<SetDisc<'_>> = members
+            .iter()
+            .zip(&titles)
+            .map(|(job, titles)| SetDisc {
+                titles,
+                frame_rate: None,
+                season: best_label([job.disc_name.as_deref().unwrap_or(""), job.label.as_str()])
+                    .season,
+                first_episode: None,
+            })
+            .collect();
+        if let Some(said) = said {
+            discs.push(SetDisc {
+                titles: &said.titles,
+                frame_rate: None,
+                season: Some(said.season),
+                first_episode: Some(said.first_episode),
+            });
+        }
+        let found = arrange(&seasons, &discs, &|season, episode| {
+            filed.contains(&(season, episode))
+        });
+
+        let series = details.summary();
+        let Some(only) = found.only() else {
+            // Not settled: show the closest fit as each disc's best guess.
+            if let Some(best) = found.found.first() {
+                for (job, assignments) in members.iter().zip(&best.discs) {
+                    self.update_job(&job.id, |job| {
+                        if job.state == JobState::NeedsReview
+                            && let Some(tv) = &mut job.tv
+                        {
+                            tv.season = Some(best.season);
+                            tv.assignments.clone_from(assignments);
+                        }
+                    });
+                }
+            }
+            return Ok(Vec::new());
+        };
+
+        let name = SeriesName {
+            title: &series.name,
+            year: series.year,
+            tmdb_id: series.id,
+            server: settings.media_server,
+        };
+        let targets: Vec<Vec<(u32, PathBuf)>> = only
+            .discs
+            .iter()
+            .take(members.len())
+            .map(|assignments| {
+                assignments
+                    .iter()
+                    .map(|a| {
+                        let path = name.episode_path(
+                            &settings.shows_dir,
+                            only.season,
+                            a.episode,
+                            a.last_episode,
+                            a.episode_name.as_deref(),
+                            "mkv",
+                        );
+                        (a.title_id, path)
+                    })
+                    .collect()
+            })
+            .collect();
+        // Something already there is a question for a person.
+        if targets
+            .iter()
+            .flatten()
+            .any(|(_, path)| already_filed(path).is_some())
+        {
+            return Ok(Vec::new());
+        }
+        let note = season_note(&series, only.season);
+        let mut settled = Vec::new();
+        for ((job, assignments), targets) in members.iter().zip(&only.discs).zip(&targets) {
+            let filed = self.file_as(&job.id, &settings.shows_dir, targets, |job| {
+                if let Some(tv) = &mut job.tv {
+                    tv.season = Some(only.season);
+                    tv.assignments.clone_from(assignments);
+                    tv.doubts.clear();
+                }
+                job.note = Some(note.clone());
+            });
+            if filed {
+                settled.push(job.id.clone());
+            }
+        }
+        Ok(settled)
     }
 
     /// Send a job in review to be filed: each title in `targets` goes where
@@ -2356,7 +2537,10 @@ impl Engine {
                     job.state = JobState::NeedsReview;
                     job.review = Some(reason);
                 });
-                notice = self.job(&id).map(|job| Notice {
+                // A TV disc that could not be placed alone may complete a
+                // set with the series' other discs waiting in review.
+                let placed = reason == ReviewReason::Tv && self.settle_set_of(host, &id).await;
+                notice = self.job(&id).filter(|_| !placed).map(|job| Notice {
                     kind: NoticeKind::NeedsReview,
                     title: format!("Needs review: {}", job.display_name()),
                     body: "It is ripped and waiting for you to say what it is.".to_owned(),
@@ -3735,6 +3919,59 @@ fn can_choose_during_rip(job: &Job) -> bool {
 
 /// True when a job's files go into the shows library: TV episodes whose
 /// destinations were decided before the rip.
+/// True for a TV rip waiting in review whose series is known, so it can be
+/// placed together with the series' other discs.
+fn in_a_set(job: &Job) -> bool {
+    job.state == JobState::NeedsReview
+        && job.review == Some(ReviewReason::Tv)
+        && job.kind == Some(JobKind::Tv)
+        && job.titles.iter().any(|t| t.file.is_some())
+        && job.tv.as_ref().is_some_and(|tv| {
+            tv.series().is_some()
+                && !tv
+                    .doubts
+                    .iter()
+                    .any(|d| matches!(d, TvDoubt::NoSeries | TvDoubt::SeriesUnclear))
+        })
+}
+
+/// A disc as a person placed it: its titles in order, and where they start.
+struct SaidDisc {
+    titles: Vec<EpisodeTitle>,
+    season: u32,
+    first_episode: u32,
+}
+
+impl SaidDisc {
+    /// `None` unless the answers run on from one another in disc order, as
+    /// the titles of a disc laid over a season do.
+    fn from_answers(job: &Job, season: u32, answers: &[EpisodeAnswer]) -> Option<Self> {
+        let mut answers: Vec<&EpisodeAnswer> = answers.iter().collect();
+        answers.sort_by_key(|a| a.title_id);
+        let first_episode = answers.first()?.episode;
+        let mut next = first_episode;
+        let mut titles = Vec::with_capacity(answers.len());
+        for answer in answers {
+            let last = answer.last_episode.unwrap_or(answer.episode);
+            if answer.episode != next || last > answer.episode + 1 {
+                return None;
+            }
+            let ripped = job.titles.iter().find(|t| t.title_id == answer.title_id)?;
+            titles.push(EpisodeTitle {
+                id: answer.title_id,
+                duration_secs: ripped.duration_secs?,
+                double: last > answer.episode,
+            });
+            next = last + 1;
+        }
+        Some(Self {
+            titles,
+            season,
+            first_episode,
+        })
+    }
+}
+
 /// A review job's ripped titles as episodes, with the ones running about
 /// twice as long as the rest taken to hold two.
 fn episode_titles(ripped: &[&RippedTitle]) -> Vec<EpisodeTitle> {
@@ -5213,6 +5450,241 @@ fi
                     format!("episode {}", episode - 1)
                 );
             }
+            bench.engine.shutdown();
+        }
+
+        /// Mr. Robot as TMDB lists it.
+        fn mr_robot() -> FakeTv {
+            FakeTv::default()
+                .series(62560, "Mr. Robot", 2015)
+                .season(
+                    62560,
+                    1,
+                    &[65, 48, 46, 46, 45, 45, 45, 46, 45, 54].map(Some),
+                )
+                .season(
+                    62560,
+                    2,
+                    &[41, 42, 64, 66, 52, 50, 49, 47, 49, 43, 48, 48].map(Some),
+                )
+                .season(
+                    62560,
+                    3,
+                    &[54, 48, 50, 47, 45, 46, 48, 47, 49, 58].map(Some),
+                )
+                .season(
+                    62560,
+                    4,
+                    &[61, 48, 48, 50, 50, 47, 57, 45, 47, 46, 53, 45, 51].map(Some),
+                )
+        }
+
+        /// A disc of Mr. Robot waiting in review, labelled only `MR_ROBOT`,
+        /// with a title of each given length. Each file holds its own name.
+        fn mr_robot_disc(staging: &Path, id: &str, created_at: u64, secs: &[u32]) -> Job {
+            let dir = staging.join(id);
+            let mut job = Job::new(id.into(), "MR_ROBOT".into(), dir.clone(), created_at);
+            job.state = JobState::NeedsReview;
+            job.review = Some(ReviewReason::Tv);
+            job.kind = Some(JobKind::Tv);
+            job.disc_hash = Some(format!("hash of {id}"));
+            job.tv = Some(TvIdentification {
+                candidates: vec![crate::identify::SeriesCandidate {
+                    series: SeriesSummary {
+                        id: 62560,
+                        name: "Mr. Robot".into(),
+                        original_name: None,
+                        year: Some(2015),
+                        popularity: 50.0,
+                        vote_count: 0,
+                        poster_path: None,
+                        original_language: Some("en".into()),
+                    },
+                    title_score: 1.0,
+                }],
+                season: None,
+                assignments: Vec::new(),
+                doubts: vec![TvDoubt::SeasonUnknown],
+            });
+            job.titles = secs
+                .iter()
+                .enumerate()
+                .map(|(i, secs)| {
+                    let folder = dir.join(format!("t{i:02}"));
+                    fs::create_dir_all(&folder).unwrap();
+                    let file = folder.join(format!("title_t{i:02}.mkv"));
+                    fs::write(&file, format!("{id} title {i}")).unwrap();
+                    RippedTitle {
+                        title_id: i as u32,
+                        duration_secs: Some(*secs),
+                        size_bytes: None,
+                        file: Some(file),
+                        target: None,
+                    }
+                })
+                .collect();
+            job
+        }
+
+        fn mr_robot_host() -> FakeHost {
+            FakeHost {
+                tools: PathBuf::new(),
+                films: Vec::new(),
+                shows: mr_robot,
+                record: None,
+                ejects: Arc::default(),
+                leftover: Arc::default(),
+                stuck_tray: Arc::default(),
+            }
+        }
+
+        /// What each filed episode of Mr. Robot's first season holds, once
+        /// every job but those in `waiting` is done.
+        async fn mr_robot_season_one(bench: &Bench, waiting: &[&str]) -> Vec<(u32, String)> {
+            let all_filed = async {
+                loop {
+                    let jobs = bench.engine.snapshot().jobs;
+                    if jobs.iter().all(|job| {
+                        job.state == JobState::Done || waiting.contains(&job.id.as_str())
+                    }) {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), all_filed)
+                .await
+                .unwrap_or_else(|_| panic!("not filed: {:#?}", bench.engine.snapshot().jobs));
+            let season = bench
+                .shows
+                .join("Mr. Robot (2015) [tmdbid-62560]/Season 01");
+            let mut episodes: Vec<(u32, String)> = fs::read_dir(season)
+                .unwrap()
+                .flatten()
+                .map(|file| {
+                    let name = file.file_name().to_string_lossy().into_owned();
+                    let code = crate::library::find_episode_code(&name).unwrap();
+                    assert_eq!(code.season, 1);
+                    (code.episode, fs::read_to_string(file.path()).unwrap())
+                })
+                .collect();
+            episodes.sort();
+            episodes
+        }
+
+        // The three season 1 DVDs as read on a UK drive.
+        const ROBOT_ONE: [u32; 3] = [3734, 2706, 2591];
+        const ROBOT_TWO: [u32; 4] = [2590, 2572, 2562, 2582];
+        const ROBOT_THREE: [u32; 3] = [2589, 2821, 3105];
+
+        #[tokio::test]
+        async fn discs_no_label_can_place_are_filed_together_when_they_fit_one_way() {
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, staging| {
+                    let mut again = mr_robot_disc(staging, "4-again", 4, &ROBOT_ONE);
+                    again.disc_hash = Some("hash of 1-first".into());
+                    vec![
+                        // Ripped out of order, and the first disc twice.
+                        mr_robot_disc(staging, "3-third", 1, &ROBOT_THREE),
+                        mr_robot_disc(staging, "1-first", 2, &ROBOT_ONE),
+                        mr_robot_disc(staging, "2-second", 3, &ROBOT_TWO),
+                        again,
+                    ]
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let host = mr_robot_host();
+
+            let filed = bench
+                .engine
+                .identify_again(&host, "2-second")
+                .await
+                .unwrap();
+            assert!(filed);
+            let episodes = mr_robot_season_one(&bench, &["4-again"]).await;
+            let expected: Vec<(u32, String)> = [
+                (1, "1-first title 0"),
+                (2, "1-first title 1"),
+                (3, "1-first title 2"),
+                (4, "2-second title 0"),
+                (5, "2-second title 1"),
+                (6, "2-second title 2"),
+                (7, "2-second title 3"),
+                (8, "3-third title 0"),
+                (9, "3-third title 1"),
+                (10, "3-third title 2"),
+            ]
+            .map(|(n, holds)| (n, holds.to_owned()))
+            .into();
+            assert_eq!(episodes, expected);
+            // The second copy of the first disc is left for a person.
+            let again = bench.engine.job("4-again").unwrap();
+            assert_eq!(again.state, JobState::NeedsReview);
+            assert!(
+                again
+                    .titles
+                    .iter()
+                    .all(|t| t.file.as_ref().unwrap().exists())
+            );
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn discs_that_fit_several_ways_wait_until_a_person_places_one() {
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, staging| {
+                    vec![
+                        // The first disc without its long pilot.
+                        mr_robot_disc(staging, "1-first", 1, &ROBOT_ONE[1..]),
+                        mr_robot_disc(staging, "2-second", 2, &ROBOT_TWO),
+                        mr_robot_disc(staging, "3-third", 3, &ROBOT_THREE),
+                    ]
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let host = mr_robot_host();
+
+            let filed = bench.engine.identify_again(&host, "3-third").await.unwrap();
+            assert!(!filed);
+            // Nothing moved, and each disc now shows the closest fit.
+            let guess = |id: &str| {
+                let job = bench.engine.job(id).unwrap();
+                assert_eq!(job.state, JobState::NeedsReview);
+                let tv = job.tv.unwrap();
+                assert!(!tv.doubts.is_empty());
+                (
+                    tv.season,
+                    tv.assignments.iter().map(|a| a.episode).collect::<Vec<_>>(),
+                )
+            };
+            assert_eq!(guess("1-first"), (Some(1), vec![2, 3]));
+            assert_eq!(guess("2-second"), (Some(1), vec![4, 5, 6, 7]));
+            assert_eq!(guess("3-third"), (Some(1), vec![8, 9, 10]));
+
+            // Confirming one disc places the other two.
+            let episodes = [(0, 2), (1, 3)].map(|(title_id, episode)| EpisodeAnswer {
+                title_id,
+                episode,
+                last_episode: None,
+            });
+            bench
+                .engine
+                .resolve_review_tv(&host, "1-first", 62560, 1, &episodes)
+                .await
+                .unwrap();
+            let episodes = mr_robot_season_one(&bench, &[]).await;
+            assert_eq!(
+                episodes.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+                (2..=10).collect::<Vec<_>>()
+            );
+            assert_eq!(episodes[2], (4, "2-second title 0".to_owned()));
+            assert_eq!(episodes[8], (10, "3-third title 2".to_owned()));
             bench.engine.shutdown();
         }
 

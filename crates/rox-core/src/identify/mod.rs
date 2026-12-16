@@ -8,6 +8,7 @@ pub mod movie;
 pub(crate) mod testing;
 pub mod tmdb;
 pub mod tv;
+pub mod tv_set;
 
 pub use label::{LabelInfo, best_label, parse_label};
 pub use movie::{MovieCandidate, MovieEvidence, MovieIdentification, identify_movie};

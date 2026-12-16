@@ -514,7 +514,35 @@ fn assign(
     delta.is_some()
 }
 
-fn episodes_in(title: &EpisodeTitle) -> u32 {
+/// The titles laid over a season from episode `start` on, if every one of
+/// them falls on a listed episode whose running time is known and matches.
+pub(super) fn place_titles(
+    season: &Season,
+    titles: &[EpisodeTitle],
+    frame_rate: Option<f64>,
+    start: u32,
+) -> Option<Vec<EpisodeAssignment>> {
+    let mut placed = Evaluation::default();
+    let mut next = start;
+    for title in titles {
+        let last = next + episodes_in(title) - 1;
+        let checked = assign(
+            &mut placed,
+            season,
+            title.id,
+            next..=last,
+            Some(title.duration_secs),
+            frame_rate,
+        );
+        if !checked || !placed.doubts.is_empty() {
+            return None;
+        }
+        next = last + 1;
+    }
+    (!placed.assignments.is_empty()).then_some(placed.assignments)
+}
+
+pub(super) fn episodes_in(title: &EpisodeTitle) -> u32 {
     if title.double { 2 } else { 1 }
 }
 
