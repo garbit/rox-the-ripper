@@ -3247,3 +3247,62 @@ a.demo-download__btn {
   gap: 4px;
   font-size: 11.5px;
 }
+
+/* Working a disc's episodes out from its subtitles: the button, then its progress in the same place. */
+.subsearch {
+  display: grid;
+  gap: 10px;
+}
+
+.subsearch--working {
+  padding: 14px;
+  border: 1px solid var(--accent);
+  border-radius: 9px;
+  background: var(--accent-soft);
+}
+
+.subsearch__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.subsearch__spinner {
+  width: 16px;
+  height: 16px;
+  border-width: 2px;
+  flex: none;
+}
+
+.subsearch__steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.subsearch__steps li {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.subsearch__step--done {
+  color: var(--ok);
+}
+
+.subsearch__step--now {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.subsearch__doing {
+  min-height: 1.4em;
+  color: var(--text-2);
+  font-size: 12px;
+}

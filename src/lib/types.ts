@@ -285,7 +285,21 @@ export type AppEvent =
   | { type: "status"; data: Status }
   | { type: "job"; data: Job }
   | { type: "progress"; data: Progress }
-  | { type: "notice"; data: Notice };
+  | { type: "notice"; data: Notice }
+  | { type: "subtitles"; data: SubtitleSearch };
+
+/** How far working out a disc's episodes from its subtitles has got. */
+export type SubtitleStep =
+  | { kind: "reading"; title: number }
+  | { kind: "comparing"; season: number; episode: number; checked: number; of: number }
+  | { kind: "checking"; season: number; episode: number }
+  | { kind: "filing"; season: number; first_episode: number; last_episode: number }
+  | { kind: "failed"; message: string };
+
+export interface SubtitleSearch {
+  job_id: string;
+  step: SubtitleStep;
+}
 
 export type AudioPolicy = "preferred_plus_original" | "preferred_only" | "all";
 export type SubtitlePolicy = "preferred_only" | "same_as_audio" | "all" | "none";

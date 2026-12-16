@@ -510,6 +510,40 @@ pub enum Event {
     Job(Box<Job>),
     Progress(Progress),
     Notice(Notice),
+    /// How far working out a disc's episodes from its subtitles has got.
+    Subtitles(SubtitleSearch),
+}
+
+/// Working out one disc's episodes from its subtitles, as it goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubtitleSearch {
+    pub job_id: String,
+    pub step: SubtitleStep,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum SubtitleStep {
+    /// Reading the subtitles off one of the disc's titles, counted from 1.
+    Reading { title: u32 },
+    /// Comparing the first title with one episode's published subtitles:
+    /// the `checked`th of at most `of`.
+    Comparing {
+        season: u32,
+        episode: u32,
+        checked: u32,
+        of: u32,
+    },
+    /// The first title is known; making sure the last is `episode`.
+    Checking { season: u32, episode: u32 },
+    /// Found: the episodes are being filed.
+    Filing {
+        season: u32,
+        first_episode: u32,
+        last_episode: u32,
+    },
+    /// It stopped without filing anything.
+    Failed { message: String },
 }
 
 #[cfg(test)]

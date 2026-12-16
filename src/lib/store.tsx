@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { errorText, loadBackend, type Backend } from "./backend";
-import type { AppEvent, Job, Preflight, Progress, Settings, Status } from "./types";
+import type { AppEvent, Job, Preflight, Progress, Settings, Status, SubtitleStep } from "./types";
 
 export type View = "rip" | "review" | "history" | "organise" | "library" | "setup" | "settings" | "about";
 
@@ -20,6 +20,8 @@ interface State {
   jobs: Job[];
   /** Latest progress per job id. */
   progress: Record<string, Progress>;
+  /** Where working out a disc's episodes from its subtitles has got to, per job id. */
+  subtitles: Record<string, SubtitleStep>;
   settings: Settings;
   preflight: Preflight | null;
 }
@@ -58,8 +60,16 @@ function reduce(state: State, action: Action): State {
             progress = { ...progress };
             delete progress[job.id];
           }
-          return { ...state, jobs: withJob(state.jobs, job), progress };
+          let subtitles = state.subtitles;
+          // Filed or gone: the search for its episodes is over.
+          if (subtitles[job.id] && job.state !== "needs_review") {
+            subtitles = { ...subtitles };
+            delete subtitles[job.id];
+          }
+          return { ...state, jobs: withJob(state.jobs, job), progress, subtitles };
         }
+        case "subtitles":
+          return { ...state, subtitles: { ...state.subtitles, [event.data.job_id]: event.data.step } };
         case "progress":
           return {
             ...state,
@@ -130,7 +140,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setBoot({
         phase: "ready",
         backend,
-        initial: { ...snapshot, progress: {}, settings, preflight },
+        initial: { ...snapshot, progress: {}, subtitles: {}, settings, preflight },
       });
     })().catch((error) => {
       if (live) setBoot({ phase: "failed", message: errorText(error) });

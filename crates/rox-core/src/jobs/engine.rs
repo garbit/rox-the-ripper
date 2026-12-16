@@ -21,7 +21,7 @@ use super::from_discdb;
 use super::model::{
     Activity, Blocker, DriveInfo, DriveStatus, Event, Job, JobKind, JobState, JoinOffer,
     MovieChoice, Notice, NoticeKind, OnTheBox, Progress, ReviewReason, RippedTitle, Snapshot,
-    Stage, Status, season_note,
+    Stage, Status, SubtitleSearch, SubtitleStep, season_note,
 };
 use super::pipeline::{
     self, DiscReader, FileProbe, FilingPlan, FromBackup, HeldFilm, Library, Pipeline,
@@ -1425,13 +1425,45 @@ impl Engine {
     /// (`season` first, or the season the disc is thought to be) until one
     /// says the same. The disc's other titles are taken to follow in order,
     /// which the last title is checked against before anything is filed.
+    ///
+    /// Each step is told to the user interface as it starts, and so is the
+    /// reason if it stops short. The result is where the disc was placed:
+    /// its season, and its first and last episodes.
     pub async fn place_by_subtitles<H: Host>(
         &self,
         host: &H,
         job_id: &str,
         series_id: Option<u64>,
         season: Option<u32>,
-    ) -> Result<(), CommandError> {
+    ) -> Result<(u32, u32, u32), CommandError> {
+        let placed = self
+            .place_by_subtitles_quietly(host, job_id, series_id, season)
+            .await;
+        if let Err(error) = &placed {
+            self.subtitle_step(
+                job_id,
+                SubtitleStep::Failed {
+                    message: error.to_string(),
+                },
+            );
+        }
+        placed
+    }
+
+    fn subtitle_step(&self, job_id: &str, step: SubtitleStep) {
+        self.emit(Event::Subtitles(SubtitleSearch {
+            job_id: job_id.to_owned(),
+            step,
+        }));
+    }
+
+    async fn place_by_subtitles_quietly<H: Host>(
+        &self,
+        host: &H,
+        job_id: &str,
+        series_id: Option<u64>,
+        season: Option<u32>,
+    ) -> Result<(u32, u32, u32), CommandError> {
         let job = self.job(job_id).ok_or(CommandError::UnknownJob)?;
         if job.state != JobState::NeedsReview || job.review == Some(ReviewReason::Conflict) {
             return Err(CommandError::WrongState);
@@ -1479,6 +1511,7 @@ impl Engine {
         candidates.retain(|c| !filed.contains(c) && seen.insert(*c));
 
         let said = |e: SpokenError| CommandError::Subtitles(e.to_string());
+        self.subtitle_step(job_id, SubtitleStep::Reading { title: 1 });
         let heard = Spoken::from_lines(
             host.spoken(&file_of(first), &settings.language)
                 .await
@@ -1494,7 +1527,17 @@ impl Engine {
 
         let mut fetches = 0;
         let mut start = None;
-        for (in_season, episode) in candidates {
+        let of = candidates.len() as u32;
+        for (checked, (in_season, episode)) in candidates.into_iter().enumerate() {
+            self.subtitle_step(
+                job_id,
+                SubtitleStep::Comparing {
+                    season: in_season,
+                    episode,
+                    checked: checked as u32 + 1,
+                    of,
+                },
+            );
             let published = self
                 .published(&source, &mut fetches, series_id, in_season, episode)
                 .await?;
@@ -1527,13 +1570,29 @@ impl Engine {
                 answer
             })
             .collect();
+        let last_episode = answers
+            .last()
+            .map_or(first_episode, |a| a.last_episode.unwrap_or(a.episode));
         if let Some(end) = answers.last().filter(|_| answers.len() > 1) {
+            self.subtitle_step(
+                job_id,
+                SubtitleStep::Reading {
+                    title: answers.len() as u32,
+                },
+            );
             let heard = Spoken::from_lines(
                 host.spoken(&file_of(last), &settings.language)
                     .await
                     .map_err(said)?
                     .iter()
                     .map(String::as_str),
+            );
+            self.subtitle_step(
+                job_id,
+                SubtitleStep::Checking {
+                    season: in_season,
+                    episode: end.episode,
+                },
             );
             let published = self
                 .published(&source, &mut fetches, series_id, in_season, end.episode)
@@ -1546,8 +1605,17 @@ impl Engine {
                 )));
             }
         }
+        self.subtitle_step(
+            job_id,
+            SubtitleStep::Filing {
+                season: in_season,
+                first_episode,
+                last_episode,
+            },
+        );
         self.resolve_review_tv(host, job_id, series_id, in_season, &answers)
-            .await
+            .await?;
+        Ok((in_season, first_episode, last_episode))
     }
 
     fn subtitle_allowance_file(&self) -> PathBuf {
@@ -6207,7 +6275,7 @@ fi
             let still_waiting = |id: &str| {
                 assert_eq!(bench.engine.job(id).unwrap().state, JobState::NeedsReview);
             };
-            let problem = |result: Result<(), CommandError>| match result {
+            let problem = |result: Result<(u32, u32, u32), CommandError>| match result {
                 Err(CommandError::Subtitles(problem)) => problem,
                 other => panic!("{other:?}"),
             };
@@ -6249,11 +6317,43 @@ fi
                 .as_ref()
                 .unwrap()
                 .store(100, Ordering::SeqCst);
-            bench
+            let (_, mut events) = bench.engine.subscribe();
+            let placed = bench
                 .engine
                 .place_by_subtitles(&host, "1-dvd-video", Some(500), Some(2))
                 .await
                 .unwrap();
+            assert_eq!(placed, (2, 9, 16));
+            // Each step was told as it started.
+            let mut steps = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                if let Event::Subtitles(search) = event {
+                    assert_eq!(search.job_id, "1-dvd-video");
+                    steps.push(search.step);
+                }
+            }
+            assert_eq!(steps.first(), Some(&SubtitleStep::Reading { title: 1 }));
+            assert!(steps.contains(&SubtitleStep::Comparing {
+                season: 2,
+                episode: 9,
+                checked: 9,
+                of: 48,
+            }));
+            assert_eq!(
+                steps[steps.len() - 3..],
+                [
+                    SubtitleStep::Reading { title: 8 },
+                    SubtitleStep::Checking {
+                        season: 2,
+                        episode: 16
+                    },
+                    SubtitleStep::Filing {
+                        season: 2,
+                        first_episode: 9,
+                        last_episode: 16
+                    },
+                ]
+            );
             let mut expected: Vec<(u32, u32)> = (1..=9).map(|e| (2, e)).collect();
             expected.push((2, 16));
             assert_eq!(*subtitles.asked.lock().unwrap(), expected);

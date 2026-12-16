@@ -591,7 +591,7 @@ async fn place_by_subtitles(
     job_id: String,
     series_id: Option<u64>,
     season: Option<u32>,
-) -> CommandResult<()> {
+) -> CommandResult<(u32, u32, u32)> {
     app.engine
         .place_by_subtitles(&app.host, &job_id, series_id, season)
         .await

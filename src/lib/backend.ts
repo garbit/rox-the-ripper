@@ -113,9 +113,14 @@ export interface Backend {
   sayWhatTheBoxSays(jobId: string, said: OnTheBox): Promise<boolean>;
   /**
    * Work out a TV disc's episodes from what is said in them and file it. Only when asked: it takes a while
-   * and uses the day's few OpenSubtitles downloads. `season` is tried first.
+   * and uses the day's few OpenSubtitles downloads. `season` is tried first. Each step arrives as a
+   * `subtitles` event; resolves with where the disc was placed.
    */
-  placeBySubtitles(jobId: string, seriesId: number | null, season: number | null): Promise<void>;
+  placeBySubtitles(
+    jobId: string,
+    seriesId: number | null,
+    season: number | null,
+  ): Promise<[season: number, firstEpisode: number, lastEpisode: number]>;
   /** What is left of today's subtitle downloads; null when the service hasn't been asked since its count restarted. */
   subtitleAllowance(): Promise<SubtitleAllowance | null>;
   /** Sign in to OpenSubtitles with the saved account to check it; resolves with what is left today. */

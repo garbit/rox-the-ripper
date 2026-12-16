@@ -45,6 +45,7 @@ import type {
   Settings,
   Status,
   SubtitleAllowance,
+  SubtitleStep,
 } from "./types";
 
 const HOME = "/Users/sam";
@@ -1171,22 +1172,41 @@ export function mockBackend(): Backend {
     checkSubtitleAccount() {
       return this.subtitleAllowance();
     },
+    // `?subtitles=fail` shows it stopping short.
     placeBySubtitles(jobId, _seriesId, season) {
       const job = jobs.find((j) => j.id === jobId);
       if (!job) return Promise.reject("that disc is no longer in the list");
       const series = job.tv?.candidates[0]?.series;
-      return new Promise<void>((resolve) =>
+      const fails = new URLSearchParams(window.location.search).get("subtitles") === "fail";
+      const in_season = season ?? 1;
+      const count = job.titles.filter((t) => t.file != null).length;
+      const steps: SubtitleStep[] = [
+        { kind: "reading", title: 1 },
+        ...[1, 2, 3, 4].map(
+          (episode): SubtitleStep => ({ kind: "comparing", season: in_season, episode, checked: episode, of: 24 }),
+        ),
+        { kind: "reading", title: count },
+        { kind: "checking", season: in_season, episode: 3 + count },
+        fails
+          ? { kind: "failed", message: `the first title is season ${in_season} episode 4, but the last is not episode ${3 + count}, so the disc is not in order; give each title its episode` }
+          : { kind: "filing", season: in_season, first_episode: 4, last_episode: 3 + count },
+      ];
+      return new Promise<[number, number, number]>((resolve, reject) => {
+        steps.forEach((step, index) =>
+          setTimeout(() => emit({ type: "subtitles", data: { job_id: jobId, step } }), index * 1100),
+        );
         setTimeout(() => {
+          if (fails) return reject("the disc is not in order");
           patchJob(jobId, {
             state: "moving",
             review: null,
             kind: "tv",
-            note: `${series?.name ?? "Series"}${series?.year ? ` (${series.year})` : ""}, season ${season ?? 1}`,
+            note: `${series?.name ?? "Series"}${series?.year ? ` (${series.year})` : ""}, season ${in_season}`,
           });
           setTimeout(() => patchJob(jobId, { state: "done", finished_at: Math.round(Date.now() / 1000) }), 1200);
-          resolve();
-        }, 2500),
-      );
+          resolve([in_season, 4, 3 + count]);
+        }, steps.length * 1100);
+      });
     },
     resolveReview(jobId, titleId, picked) {
       const current = jobs.find((j) => j.id === jobId);

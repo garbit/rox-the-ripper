@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { FilmPicker, toChoice } from "../components/FilmPicker";
 import { SeriesPicker, type SeriesPick } from "../components/SeriesPicker";
-import { Banner, ConfirmButton, Empty, Page, PathText, RevealButton, useAction } from "../components/ui";
+import { Icon } from "../components/Icon";
+import { Banner, ConfirmButton, Empty, Page, PathText, ProgressBar, RevealButton, useAction } from "../components/ui";
 import { reviewExplanation, reviewHeadline, tvDoubtCopy } from "../lib/copy";
 import { dayLabel, filmName, jobName, plural, runtime, size, timeAhead, timeOfDay } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
-import type { DiscDbFinding, Job, JoinOffer, MovieChoice, SubtitleAllowance } from "../lib/types";
+import type { DiscDbFinding, Job, JoinOffer, MovieChoice, SubtitleAllowance, SubtitleStep } from "../lib/types";
 
 const DISCDB_CONTRIBUTE = "https://thediscdb.com/contribute";
 
@@ -17,6 +18,8 @@ interface Settled {
   id: string;
   name: string;
   how: "filed" | "held" | "discarded" | "joined";
+  /** What was worked out about it on the way, such as `season 1, episodes 4–7`. */
+  found?: string;
 }
 
 export function Review() {
@@ -102,9 +105,11 @@ function Outcome({ settled, onClose }: { settled: Settled; onClose: () => void }
     text = `${name} is named, and will be copied as soon as the library folder is back.`;
     tone = "info";
   } else if (job?.state === "done") {
-    text = `${name} is in your library.`;
+    text = settled.found ? `${name}, ${settled.found}, is in your library.` : `${name} is in your library.`;
   } else {
-    text = `${name} is being copied into your library.`;
+    text = settled.found
+      ? `The subtitles say this is ${name}, ${settled.found}. It is being copied into your library.`
+      : `${name} is being copied into your library.`;
     tone = "info";
   }
   return (
@@ -535,6 +540,11 @@ function episodeRange(text: string): { episode: number; last_episode: number | n
 function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settled) => void }) {
   const { backend, state } = useApp();
   const filing = useAction();
+  // Working the episodes out from the subtitles: its steps come from the app, so they survive leaving this page.
+  const search = state.subtitles[job.id] ?? null;
+  const [starting, setStarting] = useState(false);
+  const searching = starting || (search != null && search.kind !== "failed");
+  const busy = filing.busy || searching;
   const ripped = job.titles.filter((t) => t.file != null).sort((a, b) => a.title_id - b.title_id);
   const guess = job.tv ?? null;
 
@@ -585,7 +595,7 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
             : episodes.length === 0
               ? "Give at least one title its episode number."
               : null;
-  const canFile = problem == null && !filing.busy;
+  const canFile = problem == null && !busy;
 
   const name = series ? `${series.name}${series.year ? ` (${series.year})` : ""}` : null;
   const numbersUsed = [...taken].sort((a, b) => a - b);
@@ -614,7 +624,6 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
   };
   // Only on offer once there is a key for the subtitle service, and only run when pressed.
   const canReadSubtitles = Boolean(state.settings.opensubtitles_api_key);
-  const [reading, setReading] = useState(false);
   // What is left of the day's downloads, asked for again after each try.
   const [allowance, setAllowance] = useState<SubtitleAllowance | null>(null);
   const [tries, setTries] = useState(0);
@@ -631,17 +640,31 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
   }, [backend, canReadSubtitles, tries]);
   const spent = allowance != null && allowance.remaining === 0;
   const moreAt = allowance?.resets_at != null ? timeAhead(allowance.resets_at) : null;
+  const searchPanel = useRef<HTMLDivElement>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const placeBySubtitles = () => {
-    if (series == null) return;
-    setReading(true);
-    void filing
-      .run(() => backend.placeBySubtitles(job.id, series.id, seasonNo))
-      .then((ok) => {
-        setReading(false);
+    if (series == null || searching) return;
+    setStarting(true);
+    setSearchError(null);
+    requestAnimationFrame(() => searchPanel.current?.scrollIntoView({ block: "center", behavior: "smooth" }));
+    backend
+      .placeBySubtitles(job.id, series.id, seasonNo)
+      .then(
+        ([inSeason, first, last]) =>
+          onSettled({
+            id: job.id,
+            name: name ?? jobName(job),
+            how: "filed",
+            found: `season ${inSeason}, ${first === last ? `episode ${first}` : `episodes ${first}–${last}`}`,
+          }),
+        (error) => setSearchError(String(error)),
+      )
+      .finally(() => {
+        setStarting(false);
         setTries((n) => n + 1);
-        if (ok) onSettled({ id: job.id, name: name ?? jobName(job), how: "filed" });
       });
   };
+  const searchFailed = searching ? null : search?.kind === "failed" ? search.message : searchError;
   // Given, and the disc is still here: it wasn't enough on its own.
   const saidDisc = job.on_the_box?.disc != null ? job.on_the_box : null;
 
@@ -692,7 +715,7 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
           picked={series}
           onPick={setSeries}
           initialQuery={job.disc_name ?? ""}
-          disabled={filing.busy}
+          disabled={busy}
         />
       </section>
 
@@ -733,7 +756,7 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
           <button
             type="button"
             className="btn btn--sm"
-            disabled={series == null || seasonNo == null || discNo == null || filing.busy}
+            disabled={series == null || seasonNo == null || discNo == null || busy}
             onClick={placeByDisc}
             title="Disc 1 starts the season; a later disc follows the one before it"
           >
@@ -741,7 +764,7 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
           </button>
           <span className="muted">The season and disc number printed on the disc are enough, if you have them.</span>
         </div>
-        {saidDisc && !filing.busy && (
+        {saidDisc && !busy && (
           <p className="muted">
             Season {saidDisc.season}, disc {saidDisc.disc} wasn't enough to place it yet: the disc before it isn't in
             the library or waiting here. Once that one is ripped and given its disc number, both are filed. Or number
@@ -749,29 +772,39 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
           </p>
         )}
         {canReadSubtitles && (
-          <div className="review__season">
-            <button
-              type="button"
-              className="btn btn--sm"
-              disabled={series == null || filing.busy}
-              onClick={placeBySubtitles}
-              title="Reads the subtitles off the disc's first and last titles and finds the episodes that say the same"
-            >
-              {reading ? "Reading the subtitles…" : "Work it out from the subtitles"}
-            </button>
-            {reading ? (
-              <span className="muted">This takes up to a minute.</span>
-            ) : spent ? (
-              <span className="review__error">
-                Today's OpenSubtitles downloads are used up{moreAt ? `; more at ${moreAt}` : ""}. Until then this only
-                works for episodes already fetched, so use the disc number or number the titles instead.
-              </span>
+          <div className={`subsearch${searching ? " subsearch--working" : ""}`} ref={searchPanel}>
+            {searching ? (
+              <SubtitleSearchProgress step={search?.kind === "failed" ? null : search} titles={ripped.length} />
             ) : (
-              <span className="muted">
-                Compares what's said on the disc with published subtitles. Uses a few of the day's OpenSubtitles
-                downloads
-                {allowance ? ` (${allowance.remaining} left today)` : ""}.
-              </span>
+              <>
+                {searchFailed && (
+                  <Banner tone="err">
+                    <strong>The subtitles didn't settle it.</strong> {sentence(searchFailed)} Nothing was filed.
+                  </Banner>
+                )}
+                <div className="review__season">
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    disabled={series == null || busy}
+                    onClick={placeBySubtitles}
+                    title="Reads the subtitles off the disc's first and last titles and finds the episodes that say the same"
+                  >
+                    {searchFailed ? "Try the subtitles again" : "Work it out from the subtitles"}
+                  </button>
+                  {spent ? (
+                    <span className="review__error">
+                      Today's OpenSubtitles downloads are used up{moreAt ? `; more at ${moreAt}` : ""}. Until then this
+                      only works for episodes already fetched, so use the disc number or number the titles instead.
+                    </span>
+                  ) : (
+                    <span className="muted">
+                      Compares what's said on the disc with published subtitles. Takes about a minute and uses a few
+                      of the day's OpenSubtitles downloads{allowance ? ` (${allowance.remaining} left today)` : ""}.
+                    </span>
+                  )}
+                </div>
+              </>
             )}
           </div>
         )}
@@ -829,12 +862,12 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
             label="Discard rip"
             icon="trash"
             confirmLabel={`Delete ${plural(ripped.length, "file")}`}
-            disabled={filing.busy}
+            disabled={busy}
             onConfirm={() => settle("discarded", () => backend.discardJob(job.id))}
           />
           {skipped > 0 ? (
             <ConfirmButton
-              label={filing.busy ? "Working…" : `File ${plural(episodes.length, "episode")}…`}
+              label={busy ? "Working…" : `File ${plural(episodes.length, "episode")}…`}
               confirmLabel={`File them, delete ${plural(skipped, "title")}`}
               cancelLabel="Not yet"
               primary
@@ -843,7 +876,7 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
             />
           ) : (
             <button type="button" className="btn btn--primary" disabled={!canFile} onClick={file}>
-              {filing.busy ? "Working…" : `File ${plural(episodes.length, "episode")}`}
+              {busy ? "Working…" : `File ${plural(episodes.length, "episode")}`}
             </button>
           )}
         </div>
@@ -853,6 +886,72 @@ function EpisodesForm({ job, onSettled }: { job: Job; onSettled: (settled: Settl
 }
 
 /** Numbers as runs: `1–6`, `1–3, 5`. */
+/** `Like this.`: a message from the app as a sentence. */
+function sentence(text: string): string {
+  const trimmed = text.trim().replace(/\.$/, "");
+  return `${trimmed.charAt(0).toUpperCase()}${trimmed.slice(1)}.`;
+}
+
+const SEARCH_STEPS = ["Read the first title", "Find its episode", "Check the last title", "File"];
+
+/** What working out a disc's episodes from its subtitles is doing now, and what is still to come. */
+function SubtitleSearchProgress({ step, titles }: { step: SubtitleStep | null; titles: number }) {
+  // Before the first word from the app, it is about to read the first title.
+  const now = step ?? { kind: "reading", title: 1 };
+  let at = 0;
+  let doing: string;
+  switch (now.kind) {
+    case "reading":
+      at = now.title > 1 ? 2 : 0;
+      doing = `Reading the subtitles on title ${now.title}${titles > 1 ? ` of ${titles}` : ""}. This takes a few seconds.`;
+      break;
+    case "comparing":
+      at = 1;
+      doing = `Comparing with season ${now.season}, episode ${now.episode}. ${
+        now.checked > 1 ? `${plural(now.checked - 1, "episode")} ruled out so far.` : ""
+      }`;
+      break;
+    case "checking":
+      at = 2;
+      doing = `Making sure the last title is season ${now.season}, episode ${now.episode}.`;
+      break;
+    case "filing":
+      at = 3;
+      doing = `Found it: season ${now.season}, ${
+        now.first_episode === now.last_episode
+          ? `episode ${now.first_episode}`
+          : `episodes ${now.first_episode}–${now.last_episode}`
+      }. Filing.`;
+      break;
+    default:
+      doing = "";
+  }
+  return (
+    <>
+      <div className="subsearch__head">
+        <span className="spinner subsearch__spinner" aria-hidden="true" />
+        <strong>Working it out from the subtitles</strong>
+      </div>
+      <ol className="subsearch__steps">
+        {SEARCH_STEPS.map((label, index) => (
+          <li
+            key={label}
+            className={index < at ? "subsearch__step--done" : index === at ? "subsearch__step--now" : undefined}
+            aria-current={index === at ? "step" : undefined}
+          >
+            {index < at && <Icon name="check" size={12} />}
+            {label}
+          </li>
+        ))}
+      </ol>
+      <p className="subsearch__doing" aria-live="polite">
+        {doing}
+      </p>
+      <ProgressBar fraction={null} />
+    </>
+  );
+}
+
 function spans(numbers: number[]): string {
   const runs: string[] = [];
   let start: number | null = null;
