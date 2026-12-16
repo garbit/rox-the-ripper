@@ -14,7 +14,7 @@ use crate::classify::{DiscKind, DropReason, TitleFacts, classify};
 use crate::identify::{
     EpisodeFileEvidence, EpisodeTitle, LabelInfo, Metadata, MetadataError, MovieCandidate,
     MovieEvidence, MovieSummary, SeriesSummary, TvDoubt, TvEvidence, TvIdentification, TvMetadata,
-    identify_episode_file, identify_movie, identify_tv, parse_label,
+    identify_episode_file, identify_movie, identify_tv_with_long, parse_label,
 };
 use crate::jobs::MovieChoice;
 use crate::library::{
@@ -271,7 +271,11 @@ impl<M: Metadata + TvMetadata> Planner<'_, M> {
                 }
                 proposals.push(proposal);
             }
-            DiscKind::Tv { episodes, doubles } => {
+            DiscKind::Tv {
+                episodes,
+                doubles,
+                long,
+            } => {
                 let label = folder_label(folder, file(episodes[0]));
                 let titles: Vec<EpisodeTitle> = episodes
                     .iter()
@@ -281,7 +285,7 @@ impl<M: Metadata + TvMetadata> Planner<'_, M> {
                         double: doubles.contains(id),
                     })
                     .collect();
-                let identification = identify_tv(
+                let (identification, long_are_extras) = identify_tv_with_long(
                     self.meta,
                     &TvEvidence {
                         label: &label,
@@ -289,9 +293,21 @@ impl<M: Metadata + TvMetadata> Planner<'_, M> {
                         frame_rate: frame_rate_of(file(episodes[0])),
                         last_filed: &|series, season| self.last_filed(series, season),
                     },
+                    long,
                 )
                 .await?;
-                proposals.extend(self.episodes(files, episodes, &label, &identification));
+                let mut episodes = episodes.clone();
+                if long_are_extras {
+                    episodes.retain(|id| !long.contains(id));
+                    for id in long {
+                        proposals.push(Proposal::plain(
+                            &file(*id).path,
+                            ProposalStatus::Skipped,
+                            "bonus material; left in place",
+                        ));
+                    }
+                }
+                proposals.extend(self.episodes(files, &episodes, &label, &identification));
             }
             DiscKind::Unknown => {
                 let listed: Vec<u32> = classification.dropped.iter().map(|(id, _)| *id).collect();

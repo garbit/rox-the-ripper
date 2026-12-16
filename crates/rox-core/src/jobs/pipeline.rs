@@ -20,7 +20,7 @@ use crate::classify::{Classification, DiscKind, DropReason, classify};
 use crate::identify::discdb::{self, DiscDatabase};
 use crate::identify::{
     EpisodeTitle, Metadata, MovieEvidence, MovieIdentification, TvDoubt, TvEvidence,
-    TvIdentification, TvMetadata, best_label, identify_movie, identify_tv,
+    TvIdentification, TvMetadata, best_label, identify_movie, identify_tv_with_long,
     movie::runtime_delta_mins,
 };
 use crate::library::{
@@ -882,7 +882,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                     }
                 }
             }
-            DiscKind::Tv { doubles, .. } => {
+            DiscKind::Tv { doubles, long, .. } => {
                 let episodes: Vec<EpisodeTitle> = titles
                     .iter()
                     .map(|t| EpisodeTitle {
@@ -899,8 +899,11 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                     // The shows library is the record of what is already filed.
                     last_filed: &|series, season| last_filed_episode(shows, series, season),
                 };
-                match identify_tv(self.meta, &evidence).await {
-                    Ok(found) => {
+                match identify_tv_with_long(self.meta, &evidence, long).await {
+                    Ok((found, long_are_extras)) => {
+                        if long_are_extras {
+                            titles.retain(|t| !long.contains(&t.id));
+                        }
                         on_event(PipelineEvent::IdentifiedTv {
                             identification: found.clone(),
                         });

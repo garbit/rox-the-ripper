@@ -17,5 +17,5 @@ pub use tmdb::{
 };
 pub use tv::{
     EpisodeAssignment, EpisodeFileEvidence, EpisodeTitle, SeriesCandidate, TvDoubt, TvEvidence,
-    TvIdentification, identify_episode_file, identify_tv,
+    TvIdentification, identify_episode_file, identify_tv, identify_tv_with_long,
 };

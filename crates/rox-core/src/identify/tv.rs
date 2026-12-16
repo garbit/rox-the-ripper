@@ -139,6 +139,45 @@ pub async fn identify_tv(
     Ok(plain)
 }
 
+/// Identify a disc some of whose titles (`long`) run longer than the rest
+/// and may be episodes or bonus features.
+///
+/// They are taken as episodes first, so a long pilot or finale is kept. If
+/// that does not settle the disc but leaving them out does, they were bonus
+/// features: the second value is then true and the mapping has no entry for
+/// them.
+pub async fn identify_tv_with_long(
+    meta: &impl TvMetadata,
+    evidence: &TvEvidence<'_>,
+    long: &[u32],
+) -> Result<(TvIdentification, bool), MetadataError> {
+    let all = identify_tv(meta, evidence).await?;
+    if all.confident() || long.is_empty() {
+        return Ok((all, false));
+    }
+    let rest: Vec<EpisodeTitle> = evidence
+        .titles
+        .iter()
+        .filter(|t| !long.contains(&t.id))
+        .copied()
+        .collect();
+    if rest.is_empty() {
+        return Ok((all, false));
+    }
+    let without = TvEvidence {
+        label: evidence.label,
+        titles: &rest,
+        frame_rate: evidence.frame_rate,
+        last_filed: evidence.last_filed,
+    };
+    let found = identify_tv(meta, &without).await?;
+    if found.confident() {
+        Ok((found, true))
+    } else {
+        Ok((all, false))
+    }
+}
+
 /// What is known about a single file whose name already states its episode,
 /// such as `Friends S02E03.mkv`.
 pub struct EpisodeFileEvidence<'a> {
@@ -953,5 +992,42 @@ mod tests {
         // And a name that matches nothing.
         let id = identify_file(&friends(), "Zzzz", 1, 1, 1, Some(21.0)).await;
         assert_eq!(id.doubts, [TvDoubt::NoSeries]);
+    }
+
+    #[tokio::test]
+    async fn a_longer_title_is_an_episode_if_it_fits_and_a_bonus_feature_if_only_the_rest_do() {
+        let with_long = |titles: Vec<EpisodeTitle>, long: Vec<u32>, meta: FakeTv| async move {
+            let label = parse_label("SHOW_S1_D1");
+            let evidence = TvEvidence {
+                label: &label,
+                titles: &titles,
+                frame_rate: Some(25.0),
+                last_filed: &|_, _| None,
+            };
+            identify_tv_with_long(&meta, &evidence, &long)
+                .await
+                .unwrap()
+        };
+
+        // A 65-minute pilot runs about 62 minutes at PAL speed.
+        let pilot = FakeTv::default().series(1, "Show", 2015).season(
+            1,
+            1,
+            &[Some(65), Some(48), Some(46), Some(46)],
+        );
+        let (found, long_are_extras) = with_long(titles(&[62.2, 45.1, 43.2]), vec![0], pilot).await;
+        assert!(found.confident(), "{:?}", found.doubts);
+        assert!(!long_are_extras);
+        assert_eq!(numbers(&found), [(1, None), (2, None), (3, None)]);
+
+        // An hour-long documentary after three 45-minute episodes.
+        let plain = FakeTv::default()
+            .series(1, "Show", 2015)
+            .season(1, 1, &[Some(45); 6]);
+        let (found, long_are_extras) =
+            with_long(titles(&[43.0, 43.3, 43.1, 60.0]), vec![3], plain).await;
+        assert!(found.confident(), "{:?}", found.doubts);
+        assert!(long_are_extras);
+        assert_eq!(numbers(&found), [(1, None), (2, None), (3, None)]);
     }
 }

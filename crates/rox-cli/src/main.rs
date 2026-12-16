@@ -1397,7 +1397,9 @@ fn print_classification(scan: &DiscScan, classification: &Classification) {
                 println!("       also feature-length: title {id} ({})", length(*id));
             }
         }
-        DiscKind::Tv { episodes, doubles } => {
+        DiscKind::Tv {
+            episodes, doubles, ..
+        } => {
             println!("Kind:  TV, {} episode title(s)", episodes.len());
             for id in episodes {
                 let double = if doubles.contains(id) {

@@ -433,6 +433,7 @@ async fn plan_series(
         kind: DiscKind::Tv {
             episodes: main.iter().map(|(id, _)| *id).collect(),
             doubles: Vec::new(),
+            long: Vec::new(),
         },
         identification: None,
         tv: Some(TvIdentification {

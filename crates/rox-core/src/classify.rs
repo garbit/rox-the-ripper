@@ -25,10 +25,15 @@ pub enum DiscKind {
     /// fullscreen version); when present the choice of `main` is a guess.
     Movie { main: u32, alternates: Vec<u32> },
     /// TV episodes in disc order. `doubles` are ids from `episodes` that run
-    /// about twice the usual length and probably hold two episodes.
+    /// about twice the usual length and probably hold two episodes. `long`
+    /// are ids from `episodes` that run longer than the rest without being
+    /// double: a long pilot or finale, or else a bonus feature, which only
+    /// the series' listing can tell apart.
     Tv {
         episodes: Vec<u32>,
         doubles: Vec<u32>,
+        #[serde(default)]
+        long: Vec<u32>,
     },
     /// Not clear enough to act on without a person.
     Unknown,
@@ -200,16 +205,36 @@ fn decide(live: &[&TitleFacts], dropped: &mut Vec<(u32, DropReason)>) -> DiscKin
             .filter(|t| (lo..=hi).contains(&t.duration_secs))
             .map(|t| t.id)
             .collect();
+        // Longer than the episodes but not twice as long: a series' first
+        // or last episode often is, so it is kept rather than set aside.
+        let longest_member = live
+            .iter()
+            .filter(|t| cluster.members.contains(&t.id))
+            .map(|t| t.duration_secs)
+            .max()
+            .unwrap_or(cluster.median);
+        let long: Vec<u32> = live
+            .iter()
+            .filter(|t| !cluster.members.contains(&t.id))
+            .filter(|t| t.duration_secs > longest_member && t.duration_secs < lo)
+            .map(|t| t.id)
+            .collect();
 
         let mut episodes: Vec<&TitleFacts> = live
             .iter()
-            .filter(|t| cluster.members.contains(&t.id) || doubles.contains(&t.id))
+            .filter(|t| {
+                cluster.members.contains(&t.id) || doubles.contains(&t.id) || long.contains(&t.id)
+            })
             .copied()
             .collect();
         episodes.sort_by_key(|t| (t.order, t.id));
         let episodes: Vec<u32> = episodes.iter().map(|t| t.id).collect();
         drop_rest(live, &episodes, dropped);
-        return DiscKind::Tv { episodes, doubles };
+        return DiscKind::Tv {
+            episodes,
+            doubles,
+            long,
+        };
     }
 
     // No dominant feature and no episode cluster: several feature-length titles
@@ -342,7 +367,8 @@ mod tests {
             c.kind,
             DiscKind::Tv {
                 episodes: vec![0, 1, 2, 3],
-                doubles: vec![]
+                doubles: vec![],
+                long: vec![],
             }
         );
     }
@@ -357,7 +383,8 @@ mod tests {
             c.kind,
             DiscKind::Tv {
                 episodes: vec![1, 2, 3, 4],
-                doubles: vec![]
+                doubles: vec![],
+                long: vec![],
             }
         );
         assert_eq!(c.dropped, vec![(0, DropReason::PlayAll)]);
@@ -374,7 +401,8 @@ mod tests {
             c.kind,
             DiscKind::Tv {
                 episodes: vec![1, 2, 0],
-                doubles: vec![]
+                doubles: vec![],
+                long: vec![],
             }
         );
     }
@@ -394,7 +422,8 @@ mod tests {
             c.kind,
             DiscKind::Tv {
                 episodes: vec![0, 1, 2, 3],
-                doubles: vec![0]
+                doubles: vec![0],
+                long: vec![],
             }
         );
         let c = classify(&titles(&[88.0, 44.0, 43.2, 45.5]));
@@ -402,7 +431,8 @@ mod tests {
             c.kind,
             DiscKind::Tv {
                 episodes: vec![0, 1, 2, 3],
-                doubles: vec![0]
+                doubles: vec![0],
+                long: vec![],
             }
         );
     }
@@ -414,7 +444,8 @@ mod tests {
             c.kind,
             DiscKind::Tv {
                 episodes: vec![0, 1, 2],
-                doubles: vec![]
+                doubles: vec![],
+                long: vec![],
             }
         );
         assert_eq!(
@@ -516,5 +547,24 @@ mod tests {
             c.kind
         );
         assert!(c.dropped.iter().all(|(_, r)| *r != DropReason::PlayAll));
+    }
+
+    #[test]
+    fn a_long_pilot_beside_episodes_is_kept_as_an_episode() {
+        // The first disc of a series: a 62-minute pilot, two 45-minute
+        // episodes and two short bonus features.
+        let c = classify(&titles(&[62.2, 45.1, 43.2, 12.2, 5.0]));
+        assert_eq!(
+            c.kind,
+            DiscKind::Tv {
+                episodes: vec![0, 1, 2],
+                doubles: vec![],
+                long: vec![0],
+            }
+        );
+        assert_eq!(
+            c.dropped,
+            vec![(3, DropReason::Extra), (4, DropReason::Extra)]
+        );
     }
 }
