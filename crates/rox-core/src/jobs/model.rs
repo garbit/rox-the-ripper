@@ -126,6 +126,20 @@ pub fn season_note(series: &SeriesSummary, season: u32) -> String {
     }
 }
 
+/// What a person read off a disc or its box: enough to place a disc whose
+/// label and episode lengths cannot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnTheBox {
+    /// The series, when the person chose one; otherwise the app's own guess
+    /// stands.
+    #[serde(default)]
+    pub series_id: Option<u64>,
+    pub season: u32,
+    /// Which disc of the season it is.
+    #[serde(default)]
+    pub disc: Option<u32>,
+}
+
 /// A title chosen for ripping. `file` is set once it is on disk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RippedTitle {
@@ -233,6 +247,10 @@ pub struct Job {
     /// what makes it uncertain.
     #[serde(default)]
     pub tv: Option<TvIdentification>,
+    /// For TV episodes: the season and disc number a person read off the
+    /// disc, which place it when nothing else can.
+    #[serde(default)]
+    pub on_the_box: Option<OnTheBox>,
     /// TheDiscDB's fingerprint of the disc, kept even with the lookup off,
     /// so the rip can be looked up later.
     #[serde(default)]
@@ -279,6 +297,7 @@ impl Job {
             drive_since: None,
             drive_disc: None,
             tv: None,
+            on_the_box: None,
             disc_hash: None,
             library_root: None,
         }

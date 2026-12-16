@@ -20,8 +20,8 @@ use tokio_util::sync::CancellationToken;
 use super::from_discdb;
 use super::model::{
     Activity, Blocker, DriveInfo, DriveStatus, Event, Job, JobKind, JobState, JoinOffer,
-    MovieChoice, Notice, NoticeKind, Progress, ReviewReason, RippedTitle, Snapshot, Stage, Status,
-    season_note,
+    MovieChoice, Notice, NoticeKind, OnTheBox, Progress, ReviewReason, RippedTitle, Snapshot,
+    Stage, Status, season_note,
 };
 use super::pipeline::{
     self, DiscReader, FileProbe, FilingPlan, FromBackup, HeldFilm, Library, Pipeline,
@@ -30,6 +30,7 @@ use super::pipeline::{
 use super::store;
 use crate::classify::{DiscKind, TitleFacts, classify};
 use crate::fsutil::{Access, write_atomic};
+use crate::identify::SeriesCandidate;
 use crate::identify::discdb::{DiscDatabase, DiscDb};
 use crate::identify::tv_set::{SetDisc, arrange};
 use crate::identify::{
@@ -210,6 +211,8 @@ pub enum CommandError {
     WrongState,
     #[error("that title was not ripped")]
     UnknownTitle,
+    #[error("choose the series first")]
+    NoSeries,
     #[error("a disc is being read; stop it first")]
     Busy,
     #[error("could not look it up: {0}")]
@@ -1097,6 +1100,10 @@ impl Engine {
         let lookup = |e: MetadataError| CommandError::Lookup(e.to_string());
 
         match job.kind {
+            // What a person read off the disc is used by the set, below.
+            Some(JobKind::Tv) if job.on_the_box.is_some() => {
+                Ok(self.settle_set_of(host, job_id).await)
+            }
             Some(JobKind::Tv) => {
                 let titles = episode_titles(&ripped);
                 let shows = settings.shows_dir.clone();
@@ -1357,10 +1364,61 @@ impl Engine {
         }
         // Knowing where this disc sits may place the series' other discs
         // that are waiting. They stay as they are if it does not.
-        if let Some(said) = SaidDisc::from_answers(&job, season, episodes) {
-            let _ = self.settle_set(host, series_id, Some(&said)).await;
+        if let Some(by_hand) = PlacedByHand::from_answers(&job, season, episodes) {
+            let _ = self.settle_set(host, series_id, Some(&by_hand)).await;
         }
         Ok(())
+    }
+
+    /// Record the season and disc number a person read off a TV disc (and
+    /// the series, if they chose one). For a disc still being ripped it is
+    /// used when the rip ends. For one waiting in review it is used now, and
+    /// the result says whether the disc could be filed with it.
+    pub async fn say_what_the_box_says<H: Host>(
+        &self,
+        host: &H,
+        job_id: &str,
+        said: OnTheBox,
+    ) -> Result<bool, CommandError> {
+        let waiting = {
+            let mut shared = self.lock();
+            let job = find_job(&mut shared.jobs, job_id)?;
+            let waiting = job.state == JobState::NeedsReview
+                && !matches!(
+                    job.review,
+                    Some(ReviewReason::Conflict | ReviewReason::NextPart)
+                );
+            let ripping = job.state == JobState::Ripping
+                && job.titles.iter().all(|t| t.target.is_none())
+                && job.kind != Some(JobKind::Movie);
+            if !waiting && !ripping {
+                return Err(CommandError::WrongState);
+            }
+            if said.series_id.is_none() && guessed_series(job).is_none() {
+                return Err(CommandError::NoSeries);
+            }
+            job.on_the_box = Some(said);
+            if waiting {
+                job.kind = Some(JobKind::Tv);
+                job.review = Some(ReviewReason::Tv);
+                job.main_title = None;
+            }
+            waiting
+        };
+        self.persist();
+        if let Some(job) = self.job(job_id) {
+            self.emit(Event::Job(Box::new(job)));
+        }
+        if !waiting {
+            return Ok(false);
+        }
+        let series = self
+            .job(job_id)
+            .as_ref()
+            .and_then(series_of)
+            .ok_or(CommandError::NoSeries)?;
+        let filed = self.settle_set(host, series, None).await?;
+        Ok(filed.iter().any(|id| id == job_id))
     }
 
     /// [`Engine::settle_set`] for the series a job in review is thought to
@@ -1369,7 +1427,8 @@ impl Engine {
         let series = self
             .job(job_id)
             .filter(in_a_set)
-            .and_then(|job| job.tv.as_ref()?.series().map(|series| series.id));
+            .as_ref()
+            .and_then(series_of);
         match series {
             Some(series) => self
                 .settle_set(host, series, None)
@@ -1379,34 +1438,26 @@ impl Engine {
         }
     }
 
-    /// Place the TV rips waiting in review for one series together, as the
-    /// discs of a season laid end to end (see [`crate::identify::tv_set`]).
+    /// Place the TV rips waiting in review for one series together, as discs
+    /// laid end to end over the series (see [`crate::identify::tv_set`]).
     /// If they fit the series' listing in exactly one way they are all
     /// filed, and their ids returned. Otherwise each keeps the closest fit
     /// as its best guess, for a person to confirm.
     ///
-    /// `said` is a disc of the same series a person has just placed, which
-    /// the others must run on from or up to.
+    /// `by_hand` is a disc of the same series a person has just placed,
+    /// which the others must run on from or up to.
     async fn settle_set<H: Host>(
         &self,
         host: &H,
         series_id: u64,
-        said: Option<&SaidDisc>,
+        by_hand: Option<&PlacedByHand>,
     ) -> Result<Vec<String>, CommandError> {
         let settings = self.settings();
         let mut members: Vec<Job> = self
             .lock()
             .jobs
             .iter()
-            .filter(|job| {
-                in_a_set(job)
-                    && job
-                        .tv
-                        .as_ref()
-                        .and_then(TvIdentification::series)
-                        .map(|s| s.id)
-                        == Some(series_id)
-            })
+            .filter(|job| in_a_set(job) && series_of(job) == Some(series_id))
             .cloned()
             .collect();
         members.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
@@ -1417,7 +1468,22 @@ impl Engine {
                 .as_ref()
                 .is_none_or(|hash| seen.insert(hash.clone()))
         });
-        if members.len() + usize::from(said.is_some()) < 2 {
+        // What each disc says of itself: a person's word over the label's.
+        let stated: Vec<(Option<u32>, Option<u32>)> = members
+            .iter()
+            .map(|job| match job.on_the_box {
+                Some(said) => (Some(said.season), said.disc),
+                None => {
+                    let label =
+                        best_label([job.disc_name.as_deref().unwrap_or(""), job.label.as_str()]);
+                    (label.season, label.disc)
+                }
+            })
+            .collect();
+        // One disc alone is only worth trying when it says where it belongs:
+        // otherwise it has already been tried by itself.
+        let alone = members.len() + usize::from(by_hand.is_some()) < 2;
+        if members.is_empty() || (alone && stated[0].0.is_none()) {
             return Ok(Vec::new());
         }
 
@@ -1443,23 +1509,34 @@ impl Engine {
                 episode_titles(&ripped)
             })
             .collect();
-        let mut discs: Vec<SetDisc<'_>> = members
+        let mut discs: Vec<SetDisc<'_>> = titles
             .iter()
-            .zip(&titles)
-            .map(|(job, titles)| SetDisc {
-                titles,
-                frame_rate: None,
-                season: best_label([job.disc_name.as_deref().unwrap_or(""), job.label.as_str()])
-                    .season,
-                first_episode: None,
+            .zip(&stated)
+            .map(|(titles, (season, number))| {
+                // A later disc whose earlier one is not waiting here carries
+                // on from the season's last episode in the library.
+                let follows_library =
+                    number.is_some_and(|n| n > 1 && !stated.contains(&(*season, Some(n - 1))));
+                let first_episode = season.filter(|_| follows_library).and_then(|season| {
+                    let last = filed.range((season, 0)..=(season, u32::MAX)).next_back()?;
+                    Some(last.1 + 1)
+                });
+                SetDisc {
+                    titles,
+                    frame_rate: None,
+                    season: *season,
+                    number: *number,
+                    first_episode,
+                }
             })
             .collect();
-        if let Some(said) = said {
+        if let Some(by_hand) = by_hand {
             discs.push(SetDisc {
-                titles: &said.titles,
+                titles: &by_hand.titles,
                 frame_rate: None,
-                season: Some(said.season),
-                first_episode: Some(said.first_episode),
+                season: Some(by_hand.season),
+                number: None,
+                first_episode: Some(by_hand.first_episode),
             });
         }
         let found = arrange(&seasons, &discs, &|season, episode| {
@@ -1467,16 +1544,33 @@ impl Engine {
         });
 
         let series = details.summary();
+        // The series a disc is filed or guessed under leads its candidates.
+        let lead_with_series = |tv: &mut TvIdentification| {
+            tv.candidates.retain(|c| c.series.id != series.id);
+            tv.candidates.insert(
+                0,
+                SeriesCandidate {
+                    series: series.clone(),
+                    title_score: 1.0,
+                },
+            );
+        };
         let Some(only) = found.only() else {
             // Not settled: show the closest fit as each disc's best guess.
             if let Some(best) = found.found.first() {
-                for (job, assignments) in members.iter().zip(&best.discs) {
+                for (job, placed) in members.iter().zip(&best.discs) {
                     self.update_job(&job.id, |job| {
-                        if job.state == JobState::NeedsReview
-                            && let Some(tv) = &mut job.tv
-                        {
-                            tv.season = Some(best.season);
-                            tv.assignments.clone_from(assignments);
+                        if job.state != JobState::NeedsReview {
+                            return;
+                        }
+                        let tv = job.tv.get_or_insert_with(TvIdentification::default);
+                        lead_with_series(tv);
+                        tv.season = Some(placed.season);
+                        tv.assignments.clone_from(&placed.assignments);
+                        tv.doubts
+                            .retain(|d| !matches!(d, TvDoubt::NoSeries | TvDoubt::SeriesUnclear));
+                        if tv.doubts.is_empty() {
+                            tv.doubts.push(TvDoubt::StartUnknown);
                         }
                     });
                 }
@@ -1494,13 +1588,14 @@ impl Engine {
             .discs
             .iter()
             .take(members.len())
-            .map(|assignments| {
-                assignments
+            .map(|placed| {
+                placed
+                    .assignments
                     .iter()
                     .map(|a| {
                         let path = name.episode_path(
                             &settings.shows_dir,
-                            only.season,
+                            placed.season,
                             a.episode,
                             a.last_episode,
                             a.episode_name.as_deref(),
@@ -1519,16 +1614,16 @@ impl Engine {
         {
             return Ok(Vec::new());
         }
-        let note = season_note(&series, only.season);
         let mut settled = Vec::new();
-        for ((job, assignments), targets) in members.iter().zip(&only.discs).zip(&targets) {
+        for ((job, placed), targets) in members.iter().zip(&only.discs).zip(&targets) {
+            let note = season_note(&series, placed.season);
             let filed = self.file_as(&job.id, &settings.shows_dir, targets, |job| {
-                if let Some(tv) = &mut job.tv {
-                    tv.season = Some(only.season);
-                    tv.assignments.clone_from(assignments);
-                    tv.doubts.clear();
-                }
-                job.note = Some(note.clone());
+                let tv = job.tv.get_or_insert_with(TvIdentification::default);
+                lead_with_series(tv);
+                tv.season = Some(placed.season);
+                tv.assignments.clone_from(&placed.assignments);
+                tv.doubts.clear();
+                job.note = Some(note);
             });
             if filed {
                 settled.push(job.id.clone());
@@ -2533,12 +2628,21 @@ impl Engine {
                 }
             }
             Ok(Decision::Review(reason)) => {
+                // A person who gave the season and disc number during the
+                // rip has said it is TV, whatever the app made of it.
+                let said = self.job(&id).is_some_and(|job| job.on_the_box.is_some());
+                let reason = if said { ReviewReason::Tv } else { reason };
                 self.update_job(&id, |job| {
                     job.state = JobState::NeedsReview;
                     job.review = Some(reason);
+                    if said {
+                        job.kind = Some(JobKind::Tv);
+                        job.main_title = None;
+                    }
                 });
-                // A TV disc that could not be placed alone may complete a
-                // set with the series' other discs waiting in review.
+                // A TV disc that could not be placed alone may be placed by
+                // what the person said, or with the series' other discs
+                // waiting in review.
                 let placed = reason == ReviewReason::Tv && self.settle_set_of(host, &id).await;
                 notice = self.job(&id).filter(|_| !placed).map(|job| Notice {
                     kind: NoticeKind::NeedsReview,
@@ -3919,6 +4023,25 @@ fn can_choose_during_rip(job: &Job) -> bool {
 
 /// True when a job's files go into the shows library: TV episodes whose
 /// destinations were decided before the rip.
+/// The series the app takes a TV rip to be, when it is sure enough of it to
+/// place the rip with others.
+fn guessed_series(job: &Job) -> Option<u64> {
+    let tv = job.tv.as_ref()?;
+    let unsure = tv
+        .doubts
+        .iter()
+        .any(|d| matches!(d, TvDoubt::NoSeries | TvDoubt::SeriesUnclear));
+    tv.series().filter(|_| !unsure).map(|series| series.id)
+}
+
+/// The series a TV rip belongs to: the one a person chose, or the app's own
+/// guess.
+fn series_of(job: &Job) -> Option<u64> {
+    job.on_the_box
+        .and_then(|said| said.series_id)
+        .or_else(|| guessed_series(job))
+}
+
 /// True for a TV rip waiting in review whose series is known, so it can be
 /// placed together with the series' other discs.
 fn in_a_set(job: &Job) -> bool {
@@ -3926,23 +4049,17 @@ fn in_a_set(job: &Job) -> bool {
         && job.review == Some(ReviewReason::Tv)
         && job.kind == Some(JobKind::Tv)
         && job.titles.iter().any(|t| t.file.is_some())
-        && job.tv.as_ref().is_some_and(|tv| {
-            tv.series().is_some()
-                && !tv
-                    .doubts
-                    .iter()
-                    .any(|d| matches!(d, TvDoubt::NoSeries | TvDoubt::SeriesUnclear))
-        })
+        && series_of(job).is_some()
 }
 
 /// A disc as a person placed it: its titles in order, and where they start.
-struct SaidDisc {
+struct PlacedByHand {
     titles: Vec<EpisodeTitle>,
     season: u32,
     first_episode: u32,
 }
 
-impl SaidDisc {
+impl PlacedByHand {
     /// `None` unless the answers run on from one another in disc order, as
     /// the titles of a disc laid over a season do.
     fn from_answers(job: &Job, season: u32, answers: &[EpisodeAnswer]) -> Option<Self> {
@@ -5685,6 +5802,121 @@ fi
             );
             assert_eq!(episodes[2], (4, "2-second title 0".to_owned()));
             assert_eq!(episodes[8], (10, "3-third title 2".to_owned()));
+            bench.engine.shutdown();
+        }
+
+        /// A sitcom: two seasons of 24 episodes, every one 22 minutes.
+        fn sitcom() -> FakeTv {
+            FakeTv::default()
+                .series(500, "Flatmates", 1994)
+                .season(500, 1, &[Some(22); 24])
+                .season(500, 2, &[Some(22); 24])
+        }
+
+        /// A disc of eight Flatmates episodes waiting in review under a
+        /// label that says nothing, so the app has no idea what it is.
+        fn sitcom_disc(staging: &Path, id: &str, created_at: u64) -> Job {
+            let mut job = mr_robot_disc(staging, id, created_at, &[1270; 8]);
+            job.label = "DVD_VIDEO".into();
+            job.tv = None;
+            job
+        }
+
+        /// The episode numbers filed in one season of Flatmates once every
+        /// job but those in `waiting` is done.
+        async fn sitcom_season(bench: &Bench, season: u32, waiting: &[&str]) -> Vec<u32> {
+            let all_filed = async {
+                loop {
+                    let jobs = bench.engine.snapshot().jobs;
+                    if jobs.iter().all(|job| {
+                        job.state == JobState::Done || waiting.contains(&job.id.as_str())
+                    }) {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), all_filed)
+                .await
+                .unwrap_or_else(|_| panic!("not filed: {:#?}", bench.engine.snapshot().jobs));
+            let folder = bench
+                .shows
+                .join(format!("Flatmates (1994) [tmdbid-500]/Season {season:02}"));
+            let mut episodes: Vec<u32> = fs::read_dir(folder)
+                .map(|files| {
+                    files
+                        .flatten()
+                        .map(|file| {
+                            let name = file.file_name().to_string_lossy().into_owned();
+                            crate::library::find_episode_code(&name).unwrap().episode
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            episodes.sort_unstable();
+            episodes
+        }
+
+        #[tokio::test]
+        async fn the_season_and_disc_number_off_the_box_place_same_length_episodes() {
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, staging| {
+                    vec![
+                        sitcom_disc(staging, "1-dvd-video", 1),
+                        sitcom_disc(staging, "2-dvd-video", 2),
+                        sitcom_disc(staging, "3-dvd-video", 3),
+                    ]
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let host = FakeHost {
+                shows: sitcom,
+                ..mr_robot_host()
+            };
+            let say = |id: &'static str, series_id, disc| {
+                let (engine, host) = (bench.engine.clone(), &host);
+                async move {
+                    let said = OnTheBox {
+                        series_id,
+                        season: 2,
+                        disc: Some(disc),
+                    };
+                    engine.say_what_the_box_says(host, id, said).await
+                }
+            };
+
+            // With no idea of the series, the person has to choose one.
+            assert!(matches!(
+                say("2-dvd-video", None, 2).await,
+                Err(CommandError::NoSeries)
+            ));
+            // Disc 2 with nothing before it cannot be placed: it waits,
+            // with a guess.
+            assert!(!say("2-dvd-video", Some(500), 2).await.unwrap());
+            let waiting = bench.engine.job("2-dvd-video").unwrap();
+            assert_eq!(waiting.state, JobState::NeedsReview);
+            assert_eq!(
+                waiting.tv.as_ref().and_then(|tv| tv.series()).map(|s| s.id),
+                Some(500)
+            );
+
+            // Disc 1 starts the season, and disc 2 was waiting to follow it.
+            assert!(say("1-dvd-video", Some(500), 1).await.unwrap());
+            assert_eq!(
+                sitcom_season(&bench, 2, &["3-dvd-video"]).await,
+                (1..=16).collect::<Vec<_>>()
+            );
+
+            // Disc 3 comes later and carries on from what is in the library.
+            assert!(say("3-dvd-video", Some(500), 3).await.unwrap());
+            assert_eq!(
+                sitcom_season(&bench, 2, &[]).await,
+                (1..=24).collect::<Vec<_>>()
+            );
+            assert!(sitcom_season(&bench, 1, &[]).await.is_empty());
             bench.engine.shutdown();
         }
 

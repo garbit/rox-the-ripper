@@ -5,9 +5,18 @@
 //! often fit in one way only: they run back to back in some order, and a
 //! long first episode or a short last one fixes where.
 //!
-//! Every way the discs can be laid end to end over one season is found, each
-//! title falling on an episode whose listed running time matches. One way
-//! found means the discs are placed; several means a person must say.
+//! Every way the discs can be laid end to end over the series is found, each
+//! title falling on an episode whose listed running time matches. A run of
+//! discs that starts a season may carry on from its end into the next, as a
+//! box set does; one that starts part-way through a season stays within it,
+//! or three discs of one season could as well be the tail of another and
+//! the head of the next. One way found means the discs are placed; several
+//! means a person must say.
+//!
+//! Episodes all of one length fit everywhere, so lengths never place those.
+//! What does is the season and disc number printed on each disc, when a
+//! label or a person gives them: disc 1 starts its season, and disc 3
+//! follows disc 2.
 
 use super::tmdb::Season;
 use super::tv::{EpisodeAssignment, EpisodeTitle, episodes_in, place_titles};
@@ -26,17 +35,26 @@ pub struct SetDisc<'a> {
     pub frame_rate: Option<f64>,
     /// The season, when the label or a person has said.
     pub season: Option<u32>,
-    /// The disc's first episode, when a person has said.
+    /// Which disc of its season it is, when the label or a person has said.
+    pub number: Option<u32>,
+    /// The disc's first episode, when that is known.
     pub first_episode: Option<u32>,
 }
 
-/// One way of laying the discs over a season.
+/// Where one disc sits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedDisc {
+    pub season: u32,
+    /// The disc's titles and their episodes.
+    pub assignments: Vec<EpisodeAssignment>,
+}
+
+/// One way of laying the discs over the series.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arrangement {
-    pub season: u32,
-    /// Each disc's titles and their episodes, in the order the discs were
-    /// given (not the order they fall in the season).
-    pub discs: Vec<Vec<EpisodeAssignment>>,
+    /// Each disc's place, in the order the discs were given (not the order
+    /// they fall in the series).
+    pub discs: Vec<PlacedDisc>,
     /// How far the titles' lengths are from the listing, all told: smaller
     /// is a closer fit.
     pub error: f32,
@@ -60,19 +78,23 @@ impl Arrangements {
     }
 }
 
-/// Every way to lay `discs` end to end over one of `seasons`. `taken` says
-/// whether an episode (season, number) is already in the library; no title
-/// is placed on one that is.
+/// Every way to lay `discs` end to end over `seasons` (specials are left
+/// out). `taken` says whether an episode (season, number) is already in the
+/// library; no title is placed on one that is.
 pub fn arrange(
     seasons: &[Season],
     discs: &[SetDisc<'_>],
     taken: &(dyn Fn(u32, u32) -> bool + Sync),
 ) -> Arrangements {
+    let mut regular: Vec<&Season> = seasons.iter().filter(|s| s.number > 0).collect();
+    regular.sort_by_key(|s| s.number);
     let mut search = Search {
+        seasons: &regular,
         discs,
         taken,
         found: Vec::new(),
         steps: 0,
+        from_the_start: false,
     };
     if discs.is_empty() || discs.iter().any(|d| d.titles.is_empty()) {
         return Arrangements {
@@ -80,21 +102,11 @@ pub fn arrange(
             complete: true,
         };
     }
-    let wanted: u32 = discs
-        .iter()
-        .map(|d| d.titles.iter().map(episodes_in).sum::<u32>())
-        .sum();
-    for season in seasons.iter().filter(|s| s.number > 0) {
-        if discs
-            .iter()
-            .any(|d| d.season.is_some_and(|n| n != season.number))
-        {
-            continue;
-        }
-        let last = season.episodes.iter().map(|e| e.number).max().unwrap_or(0);
-        for start in 1..=(last + 1).saturating_sub(wanted) {
+    for (index, season) in regular.iter().enumerate() {
+        for start in 1..=last_episode(season) {
             let mut placed = vec![None; discs.len()];
-            search.extend(season, start, &mut placed);
+            search.from_the_start = start == 1;
+            search.extend(index, start, None, &mut placed);
         }
     }
     let complete = search.found.len() < MAX_ARRANGEMENTS && search.steps < MAX_STEPS;
@@ -103,43 +115,64 @@ pub fn arrange(
     Arrangements { found, complete }
 }
 
+fn last_episode(season: &Season) -> u32 {
+    season.episodes.iter().map(|e| e.number).max().unwrap_or(0)
+}
+
 struct Search<'a> {
+    /// Regular seasons in order.
+    seasons: &'a [&'a Season],
     discs: &'a [SetDisc<'a>],
     taken: &'a (dyn Fn(u32, u32) -> bool + Sync),
     found: Vec<Arrangement>,
     steps: u32,
+    /// Whether the run being built began at a season's first episode.
+    from_the_start: bool,
 }
 
 impl Search<'_> {
-    /// Put each disc not yet placed at episode `next` in turn, and carry on
-    /// from where it ends.
+    /// Put each disc not yet placed at episode `next` of season `at` in
+    /// turn, and carry on from where it ends. `before` is the disc number of
+    /// the disc just placed (`None` at the start of the run, `Some(None)`
+    /// for a disc with no number).
     fn extend(
         &mut self,
-        season: &Season,
-        next: u32,
-        placed: &mut Vec<Option<Vec<EpisodeAssignment>>>,
+        mut at: usize,
+        mut next: u32,
+        before: Option<Option<u32>>,
+        placed: &mut Vec<Option<PlacedDisc>>,
     ) {
         if placed.iter().all(Option::is_some) {
-            let discs: Vec<Vec<EpisodeAssignment>> = placed.iter().flatten().cloned().collect();
+            let discs: Vec<PlacedDisc> = placed.iter().flatten().cloned().collect();
             let error = discs
                 .iter()
-                .flatten()
+                .flat_map(|d| &d.assignments)
                 .filter_map(|a| a.runtime_delta_mins)
                 .map(|delta| delta * delta)
                 .sum();
-            self.found.push(Arrangement {
-                season: season.number,
-                discs,
-                error,
-            });
+            self.found.push(Arrangement { discs, error });
             return;
         }
+        // A run that began a season and ends it exactly carries on into the
+        // next.
+        if next > last_episode(self.seasons[at]) {
+            at += 1;
+            next = 1;
+            if !self.from_the_start || at >= self.seasons.len() {
+                return;
+            }
+        }
+        let season = self.seasons[at];
         for index in 0..self.discs.len() {
             if self.found.len() >= MAX_ARRANGEMENTS || self.steps >= MAX_STEPS {
                 return;
             }
             let disc = &self.discs[index];
-            if placed[index].is_some() || disc.first_episode.is_some_and(|first| first != next) {
+            if placed[index].is_some()
+                || disc.first_episode.is_some_and(|first| first != next)
+                || disc.season.is_some_and(|stated| stated != season.number)
+                || !number_allows(disc.number, next, before)
+            {
                 continue;
             }
             self.steps += 1;
@@ -154,10 +187,24 @@ impl Search<'_> {
                 continue;
             }
             let end = next + disc.titles.iter().map(episodes_in).sum::<u32>();
-            placed[index] = Some(assignments);
-            self.extend(season, end, placed);
+            placed[index] = Some(PlacedDisc {
+                season: season.number,
+                assignments,
+            });
+            self.extend(at, end, Some(disc.number), placed);
             placed[index] = None;
         }
+    }
+}
+
+/// Whether a disc with this number may start at episode `next`, after a disc
+/// numbered `before`. Disc 1 starts its season and no other disc does; a
+/// numbered disc straight after another follows it in number.
+fn number_allows(number: Option<u32>, next: u32, before: Option<Option<u32>>) -> bool {
+    match number {
+        None => true,
+        Some(1) => next == 1,
+        Some(number) => next != 1 && before.flatten().is_none_or(|b| number == b + 1),
     }
 }
 
@@ -207,12 +254,24 @@ mod tests {
             titles,
             frame_rate: Some(25.0),
             season: None,
+            number: None,
             first_episode: None,
         }
     }
 
     fn firsts(arrangement: &Arrangement) -> Vec<u32> {
-        arrangement.discs.iter().map(|d| d[0].episode).collect()
+        arrangement
+            .discs
+            .iter()
+            .map(|d| d.assignments[0].episode)
+            .collect()
+    }
+
+    /// The season every disc of an arrangement is in, which must be one.
+    fn season_of(arrangement: &Arrangement) -> u32 {
+        let season = arrangement.discs[0].season;
+        assert!(arrangement.discs.iter().all(|d| d.season == season));
+        season
     }
 
     // The three season 1 DVDs as a UK drive read them, all labelled MR_ROBOT.
@@ -229,10 +288,14 @@ mod tests {
             &|_, _| false,
         );
         let only = found.only().expect("one arrangement");
-        assert_eq!(only.season, 1);
+        assert_eq!(season_of(only), 1);
         assert_eq!(firsts(only), [8, 1, 4]);
         assert_eq!(
-            only.discs[2].iter().map(|a| a.episode).collect::<Vec<_>>(),
+            only.discs[2]
+                .assignments
+                .iter()
+                .map(|a| a.episode)
+                .collect::<Vec<_>>(),
             [4, 5, 6, 7]
         );
     }
@@ -254,7 +317,7 @@ mod tests {
         assert!(found.found.len() > 1);
         assert!(found.only().is_none());
         // The closest fit is still the right one, for a person to confirm.
-        assert_eq!(found.found[0].season, 1);
+        assert_eq!(season_of(&found.found[0]), 1);
         assert_eq!(firsts(&found.found[0]), [2, 4, 8]);
     }
 
@@ -272,14 +335,18 @@ mod tests {
             &|_, _| false,
         );
         let only = found.only().expect("one arrangement");
-        assert_eq!((only.season, firsts(only)), (1, vec![2, 4, 8]));
+        assert_eq!((season_of(only), firsts(only)), (1, vec![2, 4, 8]));
     }
 
     #[test]
     fn episodes_already_in_the_library_are_not_used_again() {
         let second = titles(&SECOND);
         let free = arrange(&mr_robot(), &[disc(&second)], &|_, _| false);
-        assert!(free.found.iter().any(|a| a.season == 1 && firsts(a) == [2]));
+        assert!(
+            free.found
+                .iter()
+                .any(|a| season_of(a) == 1 && firsts(a) == [2])
+        );
         // With season 1's first three episodes filed, nothing lands on them.
         let found = arrange(&mr_robot(), &[disc(&second)], &|season, episode| {
             season == 1 && episode <= 3
@@ -288,13 +355,13 @@ mod tests {
             found
                 .found
                 .iter()
-                .any(|a| a.season == 1 && firsts(a) == [4])
+                .any(|a| season_of(a) == 1 && firsts(a) == [4])
         );
         assert!(
             found
                 .found
                 .iter()
-                .all(|a| a.season != 1 || firsts(a)[0] >= 4)
+                .all(|a| season_of(a) != 1 || firsts(a)[0] >= 4)
         );
     }
 
@@ -318,15 +385,81 @@ mod tests {
             ..disc(&two)
         };
         let found = arrange(&show, &[stated, disc(&one)], &|_, _| false);
-        assert!(found.found.iter().all(|a| a.season == 2));
-        // Either disc can come first, so it is not settled.
+        assert!(found.found.iter().all(|a| a.discs[0].season == 2));
+        // The other disc can come before it or after, so it is not settled.
         assert_eq!(found.found.len(), 2);
         let double = &found
             .found
             .iter()
-            .find(|a| a.discs[0][0].episode == 1)
+            .find(|a| a.discs[0].assignments[0].episode == 1 && a.discs[1].season == 2)
             .unwrap()
-            .discs[0];
+            .discs[0]
+            .assignments;
         assert_eq!((double[0].last_episode, double[1].episode), (Some(2), 3));
+    }
+
+    /// A sitcom: two seasons of 24 episodes, all 22 minutes.
+    fn sitcom() -> Vec<Season> {
+        vec![season(1, &[22; 24]), season(2, &[22; 24])]
+    }
+
+    fn numbered<'a>(titles: &'a [EpisodeTitle], season: u32, number: u32) -> SetDisc<'a> {
+        SetDisc {
+            season: Some(season),
+            number: Some(number),
+            ..disc(titles)
+        }
+    }
+
+    #[test]
+    fn the_season_and_disc_number_place_discs_whose_episodes_are_all_one_length() {
+        let (a, b, c) = (titles(&[1270; 8]), titles(&[1265; 8]), titles(&[1268; 8]));
+        // Given out of order; disc 1 starts the season and the rest follow.
+        let found = arrange(
+            &sitcom(),
+            &[numbered(&c, 2, 3), numbered(&a, 2, 1), numbered(&b, 2, 2)],
+            &|_, _| false,
+        );
+        let only = found.only().expect("one arrangement");
+        assert_eq!((season_of(only), firsts(only)), (2, vec![17, 1, 9]));
+
+        // Disc 1 alone is placed; disc 2 alone is not, with nothing to
+        // follow on from.
+        let found = arrange(&sitcom(), &[numbered(&a, 1, 1)], &|_, _| false);
+        let only = found.only().expect("one arrangement");
+        assert_eq!((season_of(only), firsts(only)), (1, vec![1]));
+        let found = arrange(&sitcom(), &[numbered(&b, 1, 2)], &|_, _| false);
+        assert!(found.found.len() > 1);
+        assert!(found.found.iter().all(|a| firsts(a)[0] > 1));
+    }
+
+    #[test]
+    fn a_box_set_runs_on_from_one_season_into_the_next() {
+        let show = vec![
+            season(1, &[60, 45, 45, 45, 45, 52]),
+            season(2, &[45, 45, 45, 45, 45, 70]),
+        ];
+        // Four discs of three, all with the same label.
+        let discs = [
+            titles(&[2700, 2700, 4200]),
+            titles(&[3600, 2700, 2700]),
+            titles(&[2700, 2700, 2700]),
+            titles(&[2700, 2700, 3120]),
+        ];
+        let set: Vec<SetDisc<'_>> = discs
+            .iter()
+            .map(|titles| SetDisc {
+                frame_rate: Some(24.0),
+                ..disc(titles)
+            })
+            .collect();
+        let found = arrange(&show, &set, &|_, _| false);
+        let only = found.only().expect("one arrangement");
+        let places: Vec<(u32, u32)> = only
+            .discs
+            .iter()
+            .map(|d| (d.season, d.assignments[0].episode))
+            .collect();
+        assert_eq!(places, [(2, 4), (1, 1), (2, 1), (1, 4)]);
     }
 }

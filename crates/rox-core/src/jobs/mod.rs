@@ -14,6 +14,7 @@ pub use engine::{AppPaths, CommandError, Engine, EpisodeAnswer, Host, Options, S
 pub use from_discdb::{DiscDbFinding, DiscDbSkip, RecordSummary};
 pub use model::{
     Activity, Blocker, DriveInfo, DriveStatus, Event, Job, JobKind, JobState, JoinOffer,
-    MovieChoice, Notice, NoticeKind, Progress, ReviewReason, RippedTitle, Snapshot, Stage, Status,
+    MovieChoice, Notice, NoticeKind, OnTheBox, Progress, ReviewReason, RippedTitle, Snapshot,
+    Stage, Status,
 };
 pub use preflight::{Check, CheckId, CheckStatus, Preflight, ignore_dvd_autoplay, preflight};
