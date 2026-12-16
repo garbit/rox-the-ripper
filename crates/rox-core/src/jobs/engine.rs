@@ -1804,7 +1804,13 @@ impl Engine {
             .collect();
         members.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         // The same disc ripped twice is placed once; the second copy stays.
-        let mut seen = BTreeSet::new();
+        // That goes for another rip of the disc a person has just placed,
+        // too: its episodes are taken, so it would fit nowhere and hold the
+        // other discs back.
+        let mut seen: BTreeSet<String> = by_hand
+            .and_then(|placed| placed.disc_hash.clone())
+            .into_iter()
+            .collect();
         members.retain(|job| {
             job.disc_hash
                 .as_ref()
@@ -4399,6 +4405,8 @@ struct PlacedByHand {
     titles: Vec<EpisodeTitle>,
     season: u32,
     first_episode: u32,
+    /// Which disc it was, so another rip of it is not placed as well.
+    disc_hash: Option<String>,
 }
 
 impl PlacedByHand {
@@ -4427,6 +4435,7 @@ impl PlacedByHand {
             titles,
             season,
             first_episode,
+            disc_hash: job.disc_hash.clone(),
         })
     }
 }
@@ -6188,6 +6197,13 @@ fi
                         mr_robot_disc(staging, "1-first", 1, &ROBOT_ONE[1..]),
                         mr_robot_disc(staging, "2-second", 2, &ROBOT_TWO),
                         mr_robot_disc(staging, "3-third", 3, &ROBOT_THREE),
+                        // The first disc, ripped a second time.
+                        {
+                            let mut again =
+                                mr_robot_disc(staging, "4-first-again", 4, &ROBOT_ONE[1..]);
+                            again.disc_hash = Some("hash of 1-first".into());
+                            again
+                        },
                     ]
                 },
                 |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
@@ -6222,10 +6238,15 @@ fi
                 .resolve_review_tv(&host, "1-first", 62560, 1, &episodes)
                 .await
                 .unwrap();
-            let episodes = mr_robot_season_one(&bench, &[]).await;
+            // The second rip of the first disc does not get in their way.
+            let episodes = mr_robot_season_one(&bench, &["4-first-again"]).await;
             assert_eq!(
                 episodes.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
                 (2..=10).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                bench.engine.job("4-first-again").unwrap().state,
+                JobState::NeedsReview
             );
             assert_eq!(episodes[2], (4, "2-second title 0".to_owned()));
             assert_eq!(episodes[8], (10, "3-third title 2".to_owned()));
