@@ -605,6 +605,15 @@ fn subtitle_allowance(app: State<'_, App>) -> Option<Allowance> {
     app.engine.subtitle_allowance()
 }
 
+/// Sign in to the subtitle service to check the account in the settings.
+#[tauri::command]
+async fn check_subtitle_account(app: State<'_, App>) -> CommandResult<Option<Allowance>> {
+    app.engine
+        .check_subtitle_account(&app.host)
+        .await
+        .map_err(text)
+}
+
 /// What joining a rip in review onto the film in its way would involve.
 #[tauri::command]
 async fn join_offer(app: State<'_, App>, job_id: String) -> CommandResult<Option<JoinOffer>> {
@@ -1495,6 +1504,7 @@ pub fn run() {
             say_what_the_box_says,
             place_by_subtitles,
             subtitle_allowance,
+            check_subtitle_account,
             join_offer,
             join_part,
             hold_for_next_disc,

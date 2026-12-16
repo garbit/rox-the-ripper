@@ -93,6 +93,18 @@ pub trait Host: Send + Sync + 'static {
             .filter(|key| !key.is_empty())
             // A client that cannot be built is the same as no key.
             .and_then(|key| OpenSubtitles::new(key).ok())
+            .map(|client| {
+                client.with_account(
+                    settings
+                        .opensubtitles_username
+                        .as_deref()
+                        .unwrap_or_default(),
+                    settings
+                        .opensubtitles_password
+                        .as_deref()
+                        .unwrap_or_default(),
+                )
+            })
     }
 
     /// What is said near the start of a ripped title, read off its subtitle
@@ -1550,8 +1562,10 @@ impl Engine {
     /// downloads. When it did not say when its count starts again, a day
     /// from now is assumed.
     fn note_subtitle_allowance(&self, allowance: Allowance) {
+        // The time last heard still stands if it has not come yet.
+        let known = self.subtitle_allowance().and_then(|kept| kept.resets_at);
         let kept = Allowance {
-            resets_at: Some(allowance.resets_at.unwrap_or(unix_now() + 86_400)),
+            resets_at: allowance.resets_at.or(known).or(Some(unix_now() + 86_400)),
             ..allowance
         };
         let file = self.subtitle_allowance_file();
@@ -1559,6 +1573,24 @@ impl Engine {
             let _ = fs::create_dir_all(dir);
             let _ = write_atomic(&file, &json, Access::Normal);
         }
+    }
+
+    /// Sign in to the subtitle service with the account in the settings, to
+    /// check it works, and say what is left of the day's downloads.
+    pub async fn check_subtitle_account<H: Host>(
+        &self,
+        host: &H,
+    ) -> Result<Option<Allowance>, CommandError> {
+        let settings = self.settings();
+        let source = host
+            .dialogue(&settings)
+            .ok_or(CommandError::NoSubtitleKey)?;
+        let signed_in = source.sign_in().await;
+        if let Some(allowance) = source.allowance() {
+            self.note_subtitle_allowance(allowance);
+        }
+        signed_in.map_err(|e| CommandError::Subtitles(e.to_string()))?;
+        Ok(self.subtitle_allowance())
     }
 
     /// What is left of today's subtitle downloads, as the service last

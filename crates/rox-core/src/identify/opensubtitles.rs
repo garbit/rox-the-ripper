@@ -21,6 +21,12 @@ pub enum DialogueError {
     Network(String),
     #[error("OpenSubtitles did not accept the API key; check it in Settings")]
     KeyRefused,
+    #[error(
+        "OpenSubtitles only hands out files to a signed-in account; add your OpenSubtitles username and password in Settings"
+    )]
+    SignInNeeded,
+    #[error("OpenSubtitles did not accept the username and password; check them in Settings")]
+    SignInRefused,
     /// The day's downloads are used up. Holds when more are allowed, as
     /// OpenSubtitles words it, when it says.
     #[error("{}", spent(.0.as_deref()))]
@@ -69,6 +75,12 @@ pub trait DialogueSource: Send + Sync {
     fn allowance(&self) -> Option<Allowance> {
         None
     }
+
+    /// Sign in to the service's account, which also tells the allowance.
+    /// Fetching a file signs in by itself; this is to check the account.
+    fn sign_in(&self) -> impl Future<Output = Result<(), DialogueError>> + Send {
+        std::future::ready(Ok(()))
+    }
 }
 
 /// OpenSubtitles's REST API, with a person's own API key.
@@ -77,8 +89,21 @@ pub struct OpenSubtitles {
     http: reqwest::Client,
     base_url: String,
     key: String,
+    /// The account's username and password, when files are fetched as it.
+    account: Option<(String, String)>,
+    /// Proof of having signed in, kept for as long as this client lives.
+    token: Arc<tokio::sync::Mutex<Option<String>>>,
     /// The allowance as the service last gave it.
     seen: Arc<Mutex<Option<Allowance>>>,
+}
+
+/// Which request a reply answers: a refusal means something different for
+/// each.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asking {
+    Search,
+    SignIn,
+    File,
 }
 
 impl OpenSubtitles {
@@ -97,6 +122,8 @@ impl OpenSubtitles {
             http,
             base_url: Self::DEFAULT_BASE_URL.to_owned(),
             key: key.trim().to_owned(),
+            account: None,
+            token: Arc::default(),
             seen: Arc::default(),
         })
     }
@@ -107,9 +134,42 @@ impl OpenSubtitles {
         self
     }
 
+    /// Fetch files as this OpenSubtitles account. Most keys are given no
+    /// files without one.
+    #[must_use]
+    pub fn with_account(mut self, username: &str, password: &str) -> Self {
+        let username = username.trim();
+        if !username.is_empty() && !password.is_empty() {
+            self.account = Some((username.to_owned(), password.to_owned()));
+        }
+        self
+    }
+
+    /// Proof of having signed in, signing in first if that is still to do.
+    /// `None` without an account.
+    async fn token(&self) -> Result<Option<String>, DialogueError> {
+        let Some((username, password)) = &self.account else {
+            return Ok(None);
+        };
+        let mut token = self.token.lock().await;
+        if token.is_none() {
+            let signed: SignedInDto = self
+                .reply(
+                    self.http
+                        .post(format!("{}/login", self.base_url))
+                        .json(&serde_json::json!({ "username": username, "password": password })),
+                    Asking::SignIn,
+                )
+                .await?;
+            *token = Some(signed.token);
+        }
+        Ok(token.clone())
+    }
+
     async fn reply<T: serde::de::DeserializeOwned>(
         &self,
         request: reqwest::RequestBuilder,
+        asking: Asking,
     ) -> Result<T, DialogueError> {
         let response = request
             .header("Api-Key", &self.key)
@@ -122,7 +182,20 @@ impl OpenSubtitles {
                 .json()
                 .await
                 .map_err(|e| DialogueError::Decode(e.without_url().to_string())),
-            401 | 403 => Err(DialogueError::KeyRefused),
+            401 | 403 => {
+                let told: Option<RefusalDto> = response.json().await.ok();
+                let wants_token = told
+                    .and_then(|t| t.message)
+                    .is_some_and(|m| m.to_lowercase().contains("token"));
+                Err(match asking {
+                    Asking::SignIn => DialogueError::SignInRefused,
+                    Asking::File if wants_token && self.account.is_none() => {
+                        DialogueError::SignInNeeded
+                    }
+                    Asking::File if wants_token => DialogueError::SignInRefused,
+                    _ => DialogueError::KeyRefused,
+                })
+            }
             // "Not acceptable": the day's downloads are spent.
             406 => {
                 let told: Option<DownloadDto> = response.json().await.ok();
@@ -174,6 +247,28 @@ impl DialogueSource for OpenSubtitles {
         *self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    async fn sign_in(&self) -> Result<(), DialogueError> {
+        let Some(token) = self.token().await? else {
+            return Err(DialogueError::SignInNeeded);
+        };
+        // The account's own page says what is left of the day's downloads.
+        let told: Result<AccountDto, _> = self
+            .reply(
+                self.http
+                    .get(format!("{}/infos/user", self.base_url))
+                    .bearer_auth(token),
+                Asking::Search,
+            )
+            .await;
+        if let Ok(told) = told {
+            self.note(&DownloadDto {
+                remaining: told.data.remaining_downloads,
+                ..DownloadDto::default()
+            });
+        }
+        Ok(())
+    }
+
     async fn episode(
         &self,
         series_tmdb: u64,
@@ -193,18 +288,20 @@ impl DialogueSource for OpenSubtitles {
                         ("parent_tmdb_id", series_tmdb.to_string()),
                         ("season_number", season.to_string()),
                     ]),
+                Asking::Search,
             )
             .await?;
         let Some(file_id) = best_file(&found) else {
             return Ok(None);
         };
-        let download: DownloadDto = self
-            .reply(
-                self.http
-                    .post(format!("{}/download", self.base_url))
-                    .json(&serde_json::json!({ "file_id": file_id, "sub_format": "srt" })),
-            )
-            .await?;
+        let mut request = self
+            .http
+            .post(format!("{}/download", self.base_url))
+            .json(&serde_json::json!({ "file_id": file_id, "sub_format": "srt" }));
+        if let Some(token) = self.token().await? {
+            request = request.bearer_auth(token);
+        }
+        let download: DownloadDto = self.reply(request, Asking::File).await?;
         self.note(&download);
         let Some(link) = download.link else {
             return Err(DialogueError::Decode("no link to the file".to_owned()));
@@ -280,6 +377,28 @@ struct AttributesDto {
 #[derive(Debug, Deserialize)]
 struct FileDto {
     file_id: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct RefusalDto {
+    #[serde(default)]
+    message: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SignedInDto {
+    token: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AccountDto {
+    data: AccountDataDto,
+}
+
+#[derive(Debug, Deserialize)]
+struct AccountDataDto {
+    #[serde(default)]
+    remaining_downloads: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

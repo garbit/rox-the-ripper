@@ -583,16 +583,42 @@ function OpenSubtitles() {
     };
   }, [backend, settings.opensubtitles_api_key]);
   const again = allowance?.resets_at != null ? timeAhead(allowance.resets_at) : null;
+  const [username, setUsername, usernameValue] = useDraft(settings.opensubtitles_username ?? null);
+  const [password, setPassword, passwordValue] = useDraft(settings.opensubtitles_password ?? null);
+  const [tested, setTested] = useState<Tested>(null);
+  const testing = useAction();
   const commit = () => {
-    if (keyValue !== (settings.opensubtitles_api_key ?? null)) {
-      void saving.run(() => saveSettings({ opensubtitles_api_key: keyValue }));
+    setTested(null);
+    if (
+      keyValue !== (settings.opensubtitles_api_key ?? null) ||
+      usernameValue !== (settings.opensubtitles_username ?? null) ||
+      passwordValue !== (settings.opensubtitles_password ?? null)
+    ) {
+      void saving.run(() =>
+        saveSettings({
+          opensubtitles_api_key: keyValue,
+          opensubtitles_username: usernameValue,
+          opensubtitles_password: passwordValue,
+        }),
+      );
     }
   };
+  const check = () =>
+    void testing.run(async () => {
+      setTested(null);
+      try {
+        setAllowance(await backend.checkSubtitleAccount());
+        setTested({ ok: true, message: "Signed in." });
+      } catch (e) {
+        setTested({ ok: false, message: `${String(e)}.` });
+      }
+    });
+  const complete = Boolean(keyValue && usernameValue && passwordValue);
 
   return (
     <Row
       label="OpenSubtitles key"
-      help="Optional. For TV discs whose episodes can't be told apart any other way. With a key here, a disc waiting for a look gets a button that reads its subtitles and compares them with published ones to find its episodes. Nothing is sent until you press that button. A free key allows a handful of episodes a day."
+      help="Optional. For TV discs whose episodes can't be told apart any other way. With a key here, a disc waiting for a look gets a button that reads its subtitles and compares them with published ones to find its episodes. Nothing is sent until you press that button. OpenSubtitles only hands out files to a signed-in account, so it needs your username and password as well as the key; a free account allows about 20 episodes a day."
       stacked
     >
       <div className="connect">
@@ -608,14 +634,41 @@ function OpenSubtitles() {
           spellCheck={false}
           autoComplete="off"
         />
+        <input
+          className="input"
+          value={username}
+          placeholder="OpenSubtitles username"
+          onChange={(e) => setUsername(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+          aria-label="OpenSubtitles username"
+          spellCheck={false}
+          autoComplete="off"
+        />
+        <input
+          className="input"
+          type="password"
+          value={password}
+          placeholder="OpenSubtitles password"
+          onChange={(e) => setPassword(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+          aria-label="OpenSubtitles password"
+          spellCheck={false}
+          autoComplete="off"
+        />
         <div className="connect__test">
+          <button type="button" className="btn btn--sm" disabled={!complete || testing.busy} onClick={check}>
+            {testing.busy ? "Signing in…" : "Check sign-in"}
+          </button>
           <button type="button" className="link" onClick={() => void backend.openUrl(OPENSUBTITLES_KEYS)}>
             Get a key from OpenSubtitles
           </button>
+          <TestResult tested={tested} />
           {settings.opensubtitles_api_key &&
             allowance !== undefined &&
             (allowance == null ? (
-              <span className="muted">None of today's downloads used yet.</span>
+              <span className="muted">Check sign-in to see how many downloads are left today.</span>
             ) : allowance.remaining > 0 ? (
               <span className="muted">
                 {allowance.remaining} {allowance.remaining === 1 ? "download" : "downloads"} left today

@@ -340,6 +340,9 @@ export interface Settings {
   webhook_url: string | null;
   /** The person's own OpenSubtitles API key; with it, a TV disc can be worked out from its subtitles. */
   opensubtitles_api_key?: string | null;
+  /** The OpenSubtitles account files are fetched as. */
+  opensubtitles_username?: string | null;
+  opensubtitles_password?: string | null;
   setup_done: boolean;
   [other: string]: unknown;
 }

@@ -308,6 +308,8 @@ export function mockBackend(): Backend {
     // `?subtitles=off` shows review as it is without a key.
     opensubtitles_api_key:
       new URLSearchParams(window.location.search).get("subtitles") === "off" ? null : "mock-key",
+    opensubtitles_username: null,
+    opensubtitles_password: null,
     setup_done: true,
   };
   let moviesReady = true;
@@ -1165,6 +1167,9 @@ export function mockBackend(): Backend {
         resets_at: Math.round(Date.now() / 1000) + 5 * 3600,
       };
       return later(allowance);
+    },
+    checkSubtitleAccount() {
+      return this.subtitleAllowance();
     },
     placeBySubtitles(jobId, _seriesId, season) {
       const job = jobs.find((j) => j.id === jobId);

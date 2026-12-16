@@ -83,6 +83,10 @@ pub struct Settings {
     /// The person's own OpenSubtitles API key. With it, a TV disc that
     /// cannot be placed can be worked out from its subtitles, when asked.
     pub opensubtitles_api_key: Option<String>,
+    /// The person's OpenSubtitles account, which the service wants before
+    /// it hands out files.
+    pub opensubtitles_username: Option<String>,
+    pub opensubtitles_password: Option<String>,
     /// Set once first-run setup has been finished in the desktop app. Until
     /// then the app does not touch the drive.
     pub setup_done: bool,
@@ -117,6 +121,8 @@ impl Default for Settings {
             plex_client_id: None,
             webhook_url: None,
             opensubtitles_api_key: None,
+            opensubtitles_username: None,
+            opensubtitles_password: None,
             setup_done: false,
         }
     }
