@@ -284,6 +284,37 @@ pub enum CommandError {
     Io(#[from] std::io::Error),
 }
 
+/// What one attempt to place a disc by its subtitles read and compared,
+/// kept beside the fetched subtitle files.
+#[derive(Debug, Default, serde::Serialize)]
+struct SubtitleRecord {
+    job_id: String,
+    /// When, in seconds since 1970.
+    at: u64,
+    series_id: u64,
+    outcome: String,
+    compared: Vec<SubtitlesCompared>,
+    read: Vec<SubtitlesRead>,
+}
+
+/// One title's subtitles against one episode's published ones.
+#[derive(Debug, serde::Serialize)]
+struct SubtitlesCompared {
+    title_id: u32,
+    season: u32,
+    episode: u32,
+    /// The share of what the title says that the episode also says.
+    share: f32,
+    same: bool,
+}
+
+/// The subtitle lines read off one title.
+#[derive(Debug, serde::Serialize)]
+struct SubtitlesRead {
+    title_id: u32,
+    lines: Vec<String>,
+}
+
 /// Which episode one ripped title is, as a person said: `last_episode` for a
 /// title that holds a run of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -1436,9 +1467,32 @@ impl Engine {
         series_id: Option<u64>,
         season: Option<u32>,
     ) -> Result<(u32, u32, u32), CommandError> {
+        let mut record = SubtitleRecord {
+            job_id: job_id.to_owned(),
+            at: unix_now(),
+            ..SubtitleRecord::default()
+        };
         let placed = self
-            .place_by_subtitles_quietly(host, job_id, series_id, season)
+            .place_by_subtitles_quietly(host, job_id, series_id, season, &mut record)
             .await;
+        record.outcome = match &placed {
+            Ok((season, first, last)) => {
+                format!("filed as season {season}, episodes {first} to {last}")
+            }
+            Err(error) => format!("nothing filed: {error}"),
+        };
+        // Kept so a wrong or failed match can be looked into afterwards.
+        let file = self
+            .inner
+            .paths
+            .jobs
+            .with_file_name("subtitles")
+            .join("runs")
+            .join(format!("{job_id}.json"));
+        if let (Some(dir), Ok(json)) = (file.parent(), serde_json::to_vec_pretty(&record)) {
+            let _ = fs::create_dir_all(dir);
+            let _ = write_atomic(&file, &json, Access::Normal);
+        }
         if let Err(error) = &placed {
             self.subtitle_step(
                 job_id,
@@ -1463,6 +1517,7 @@ impl Engine {
         job_id: &str,
         series_id: Option<u64>,
         season: Option<u32>,
+        record: &mut SubtitleRecord,
     ) -> Result<(u32, u32, u32), CommandError> {
         let job = self.job(job_id).ok_or(CommandError::UnknownJob)?;
         if job.state != JobState::NeedsReview || job.review == Some(ReviewReason::Conflict) {
@@ -1512,13 +1567,16 @@ impl Engine {
 
         let said = |e: SpokenError| CommandError::Subtitles(e.to_string());
         self.subtitle_step(job_id, SubtitleStep::Reading { title: 1 });
-        let heard = Spoken::from_lines(
-            host.spoken(&file_of(first), &settings.language)
-                .await
-                .map_err(said)?
-                .iter()
-                .map(String::as_str),
-        );
+        let lines = host
+            .spoken(&file_of(first), &settings.language)
+            .await
+            .map_err(said)?;
+        let heard = Spoken::from_lines(lines.iter().map(String::as_str));
+        record.series_id = series_id;
+        record.read.push(SubtitlesRead {
+            title_id: first.title_id,
+            lines,
+        });
         if heard.len() < crate::identify::dialogue::MIN_RUNS {
             return Err(CommandError::Subtitles(
                 "too little is said in this disc's subtitles to tell its episodes by".to_owned(),
@@ -1541,7 +1599,18 @@ impl Engine {
             let published = self
                 .published(&source, &mut fetches, series_id, in_season, episode)
                 .await?;
-            if published.is_some_and(|published| heard.is_same_episode(&published)) {
+            let same = published.is_some_and(|published| {
+                let same = heard.is_same_episode(&published);
+                record.compared.push(SubtitlesCompared {
+                    title_id: first.title_id,
+                    season: in_season,
+                    episode,
+                    share: heard.share_in(&published),
+                    same,
+                });
+                same
+            });
+            if same {
                 start = Some((in_season, episode));
                 break;
             }
@@ -1580,13 +1649,15 @@ impl Engine {
                     title: answers.len() as u32,
                 },
             );
-            let heard = Spoken::from_lines(
-                host.spoken(&file_of(last), &settings.language)
-                    .await
-                    .map_err(said)?
-                    .iter()
-                    .map(String::as_str),
-            );
+            let lines = host
+                .spoken(&file_of(last), &settings.language)
+                .await
+                .map_err(said)?;
+            let heard = Spoken::from_lines(lines.iter().map(String::as_str));
+            record.read.push(SubtitlesRead {
+                title_id: last.title_id,
+                lines,
+            });
             self.subtitle_step(
                 job_id,
                 SubtitleStep::Checking {
@@ -1598,7 +1669,18 @@ impl Engine {
                 .published(&source, &mut fetches, series_id, in_season, end.episode)
                 .await?;
             // With nothing published for it there is nothing to check against.
-            if published.is_some_and(|published| !heard.is_same_episode(&published)) {
+            let differs = published.is_some_and(|published| {
+                let same = heard.is_same_episode(&published);
+                record.compared.push(SubtitlesCompared {
+                    title_id: last.title_id,
+                    season: in_season,
+                    episode: end.episode,
+                    share: heard.share_in(&published),
+                    same,
+                });
+                !same
+            });
+            if differs {
                 return Err(CommandError::Subtitles(format!(
                     "the first title is season {in_season} episode {first_episode}, but the last is not episode {}, so the disc is not in order; give each title its episode",
                     end.episode
@@ -6345,6 +6427,25 @@ fi
                 .await
                 .unwrap();
             assert_eq!(placed, (2, 9, 16));
+            // What was read and how it compared is kept to look at later.
+            let record: serde_json::Value = serde_json::from_slice(
+                &fs::read(
+                    bench
+                        .engine
+                        .paths()
+                        .jobs
+                        .with_file_name("subtitles")
+                        .join("runs/1-dvd-video.json"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(record["outcome"], "filed as season 2, episodes 9 to 16");
+            assert_eq!(record["read"].as_array().unwrap().len(), 2);
+            let compared = record["compared"].as_array().unwrap();
+            assert_eq!(compared.len(), 10);
+            assert_eq!(compared[0]["same"], false);
+            assert_eq!(compared[8]["share"], 1.0);
             // Each step was told as it started.
             let mut steps = Vec::new();
             while let Ok(event) = events.try_recv() {
