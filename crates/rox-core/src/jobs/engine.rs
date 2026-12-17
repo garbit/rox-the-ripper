@@ -1923,6 +1923,12 @@ impl Engine {
                 return Err(CommandError::NoSeries);
             }
             job.on_the_box = Some(said);
+            if ripping && job.chosen_during_rip {
+                // The numbers off the box say it is TV after all.
+                job.chosen_during_rip = false;
+                job.keep_for_next_disc = false;
+                job.choice = None;
+            }
             if waiting {
                 job.kind = Some(JobKind::Tv);
                 job.review = Some(ReviewReason::Tv);
@@ -2208,9 +2214,11 @@ impl Engine {
     }
 
     /// Say which film a disc is while it is still ripping, or take that back
-    /// with `None`. Only for a single-title film disc that was not identified
-    /// with confidence; once the rip ends it is filed as this film instead of
-    /// waiting in review.
+    /// with `None`. For a single-title film disc that was not identified
+    /// with confidence, and for a disc read as TV whose episodes were not
+    /// placed, which a person may know to be a film. Once the rip ends it is
+    /// filed as this film instead of waiting in review; of a disc read as
+    /// TV, the longest title is the film and the rest are dropped.
     pub fn choose_during_rip(
         &self,
         job_id: &str,
@@ -2220,8 +2228,14 @@ impl Engine {
         let job = {
             let mut shared = self.lock();
             let job = find_job(&mut shared.jobs, job_id)?;
-            if job.state != JobState::Ripping || !can_choose_during_rip(job) {
+            if job.state != JobState::Ripping
+                || !(can_choose_during_rip(job) || can_say_film_during_rip(job))
+            {
                 return Err(CommandError::WrongState);
+            }
+            if choice.is_some() {
+                // A film has no season or disc number.
+                job.on_the_box = None;
             }
             job.chosen_during_rip = choice.is_some();
             job.keep_for_next_disc = choice.is_some() && keep_for_next_disc;
@@ -2250,6 +2264,42 @@ impl Engine {
         self.persist();
         self.emit(Event::Job(Box::new(job)));
         Ok(())
+    }
+
+    /// Send a finished rip whose film a person named while it was copying
+    /// on its way: to filing, or to wait for the film's next disc, which is
+    /// worth a notice.
+    fn carry_on_as_named(&self, id: &str) -> Option<Notice> {
+        let keep = self.job(id).is_some_and(|job| job.keep_for_next_disc);
+        self.update_job(id, |job| {
+            job.state = after_naming_during_rip(job);
+            job.review = None;
+        });
+        if !keep {
+            self.inner.filing.notify_one();
+            return None;
+        }
+        self.job(id).map(|job| Notice {
+            kind: NoticeKind::Done,
+            title: format!("Waiting for the next disc of {}", job.display_name()),
+            body: "Put the next disc in: it is joined onto this one before the film is filed."
+                .to_owned(),
+            job_id: Some(id.to_owned()),
+        })
+    }
+
+    /// For a finished rip read as TV that a person said is a film: make it
+    /// that film (see [`film_said_during_rip`]). True when it was done.
+    fn made_the_film_said_during_rip(&self, id: &str) -> bool {
+        let mut leftovers = None;
+        self.update_job(id, |job| leftovers = film_said_during_rip(job));
+        let Some(leftovers) = leftovers else {
+            return false;
+        };
+        for file in leftovers {
+            let _ = fs::remove_file(file);
+        }
+        true
     }
 
     /// True when a person named this disc's film during the rip and the
@@ -3141,21 +3191,24 @@ impl Engine {
                 self.inner.filing.notify_one();
             }
             Ok(Decision::Review(reason)) if self.named_during_rip(&id, reason) => {
-                let keep = self.job(&id).is_some_and(|job| job.keep_for_next_disc);
-                self.update_job(&id, |job| {
-                    job.state = after_naming_during_rip(job);
-                    job.review = None;
-                });
-                if keep {
+                notice = self.carry_on_as_named(&id);
+            }
+            Ok(Decision::Review(_)) if self.made_the_film_said_during_rip(&id) => {
+                // Read as TV, and a person said which film it is instead.
+                if self.continues_a_held_film(&id) {
+                    self.update_job(&id, |job| {
+                        job.state = JobState::NeedsReview;
+                        job.review = Some(ReviewReason::NextPart);
+                    });
                     notice = self.job(&id).map(|job| Notice {
-                        kind: NoticeKind::Done,
-                        title: format!("Waiting for the next disc of {}", job.display_name()),
-                        body: "Put the next disc in: it is joined onto this one before the film is filed."
+                        kind: NoticeKind::NeedsReview,
+                        title: format!("Next disc of {}", job.display_name()),
+                        body: "It is ripped and ready to join onto the disc that is waiting."
                             .to_owned(),
                         job_id: Some(id.clone()),
                     });
                 } else {
-                    self.inner.filing.notify_one();
+                    notice = self.carry_on_as_named(&id);
                 }
             }
             Ok(Decision::Review(reason)) => {
@@ -3821,7 +3874,8 @@ impl Engine {
             return;
         };
 
-        let (state, review) = after_pick_up(&job);
+        let mut state = JobState::NeedsReview;
+        let mut leftovers = Vec::new();
         self.update_job(id, |job| {
             for (title_id, file) in files {
                 if let Some(title) = job.titles.iter_mut().find(|t| t.title_id == title_id) {
@@ -3832,10 +3886,17 @@ impl Engine {
                     title.file = Some(file);
                 }
             }
-            job.state = state;
+            // Read as TV, and a person said which film it is instead.
+            leftovers = film_said_during_rip(job).unwrap_or_default();
+            let (next, review) = after_pick_up(job);
+            state = next;
+            job.state = next;
             job.review = review;
             job.note = Some("MakeMKV finished this rip while the app was closed.".to_owned());
         });
+        for file in leftovers {
+            let _ = fs::remove_file(file);
+        }
         if state == JobState::Moving {
             self.inner.filing.notify_one();
         } else if let Some(job) = self.job(id) {
@@ -4586,6 +4647,44 @@ fn can_choose_during_rip(job: &Job) -> bool {
     job.kind == Some(JobKind::Movie)
         && job.titles.len() == 1
         && job.titles.iter().all(|t| t.target.is_none())
+}
+
+/// A disc read as TV whose episodes were not placed: a person may say,
+/// while it rips, that it is a film after all.
+fn can_say_film_during_rip(job: &Job) -> bool {
+    job.kind == Some(JobKind::Tv)
+        && !job.titles.is_empty()
+        && job.titles.iter().all(|t| t.target.is_none())
+}
+
+/// Make a finished rip that was read as TV into the film a person named
+/// while it was copying. The longest title is the film; the others are
+/// dropped from the job and their files returned, to be deleted. `None`,
+/// with the job untouched, when no film was named or the longest title was
+/// not ripped: what is left is then not known to be the film.
+fn film_said_during_rip(job: &mut Job) -> Option<Vec<PathBuf>> {
+    if !(can_say_film_during_rip(job) && job.chosen_during_rip && job.choice.is_some()) {
+        return None;
+    }
+    // Of titles the same length, the first on the disc.
+    let film = job
+        .titles
+        .iter()
+        .rev()
+        .max_by_key(|t| t.duration_secs.unwrap_or(0))
+        .filter(|t| t.file.is_some())?
+        .title_id;
+    let leftovers = job
+        .titles
+        .iter()
+        .filter(|t| t.title_id != film)
+        .filter_map(|t| t.file.clone())
+        .collect();
+    job.titles.retain(|t| t.title_id == film);
+    job.main_title = Some(film);
+    job.kind = Some(JobKind::Movie);
+    job.on_the_box = None;
+    Some(leftovers)
 }
 
 /// True when a job's files go into the shows library: TV episodes whose
@@ -5443,6 +5542,69 @@ mod tests {
         job.titles = vec![title(None)];
         job.kind = Some(JobKind::Tv);
         assert!(!can_choose_during_rip(&job));
+    }
+
+    #[test]
+    fn a_disc_read_as_tv_becomes_the_film_named_during_its_rip() {
+        let title = |title_id: u32, secs: u32, ripped: bool| RippedTitle {
+            replaces: None,
+            title_id,
+            duration_secs: Some(secs),
+            size_bytes: None,
+            file: ripped.then(|| PathBuf::from(format!("/s/1-x/t{title_id:02}/title.mkv"))),
+            target: None,
+        };
+        let matrix = MovieChoice {
+            tmdb_id: 603,
+            title: "The Matrix".into(),
+            year: Some(1999),
+            poster_path: None,
+        };
+        let mut job = Job::new("1-x".into(), "THE_MATRIX".into(), "/s/1-x".into(), 0);
+        job.kind = Some(JobKind::Tv);
+        job.state = JobState::Ripping;
+        job.titles = vec![title(0, 1500, true), title(1, 8170, true)];
+        assert!(can_say_film_during_rip(&job));
+        assert!(!can_choose_during_rip(&job));
+
+        // Nobody said it is a film: it stays as it was read.
+        let before = job.clone();
+        assert_eq!(film_said_during_rip(&mut job), None);
+        assert_eq!(job, before);
+
+        job.choice = Some(matrix.clone());
+        job.chosen_during_rip = true;
+        job.on_the_box = Some(OnTheBox {
+            series_id: None,
+            season: 1,
+            disc: Some(1),
+        });
+        let mut film = job.clone();
+        assert_eq!(
+            film_said_during_rip(&mut film),
+            Some(vec![PathBuf::from("/s/1-x/t00/title.mkv")])
+        );
+        assert_eq!(film.kind, Some(JobKind::Movie));
+        assert_eq!(film.main_title, Some(1));
+        assert_eq!(film.titles.len(), 1);
+        assert_eq!(film.choice, Some(matrix));
+        assert_eq!(film.on_the_box, None);
+        assert!(film.main_file().is_some());
+        // And from there it goes where any film named during its rip goes.
+        assert_eq!(after_pick_up(&film), (JobState::Moving, None));
+
+        // The longest title did not come off the disc: what did is not
+        // known to be the film, so the rip is left for review.
+        job.titles = vec![title(0, 1500, true), title(1, 8170, false)];
+        let before = job.clone();
+        assert_eq!(film_said_during_rip(&mut job), None);
+        assert_eq!(job, before);
+
+        // Episodes that were placed before the rip are not in question.
+        job.titles = vec![title(0, 1500, true)];
+        job.titles[0].target = Some(PathBuf::from("/shows/S01E01.mkv"));
+        assert!(!can_say_film_during_rip(&job));
+        assert_eq!(film_said_during_rip(&mut job), None);
     }
 
     #[test]

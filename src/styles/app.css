@@ -1806,6 +1806,12 @@
   font-size: 12.5px;
 }
 
+.namenow__ways {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
 .namenow__note {
   margin: 0;
   color: var(--text-2);

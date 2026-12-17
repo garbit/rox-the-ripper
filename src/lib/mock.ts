@@ -1080,6 +1080,7 @@ export function mockBackend(): Backend {
         choice: picked,
         chosen_during_rip: picked != null,
         keep_for_next_disc: picked != null && keepForNextDisc,
+        ...(picked ? { on_the_box: null } : {}),
       });
       return later(undefined);
     },
@@ -1153,6 +1154,7 @@ export function mockBackend(): Backend {
       const job = jobs.find((j) => j.id === jobId);
       if (!job) return Promise.reject("that disc is no longer in the list");
       patchJob(jobId, { on_the_box: said });
+      if (job.state === "ripping") patchJob(jobId, { choice: null, chosen_during_rip: false, keep_for_next_disc: false });
       // A disc still ripping is placed when the copy ends; one in review, only as disc 1.
       if (job.state !== "needs_review" || said.disc !== 1) return later(false, 600);
       const series = job.tv?.candidates[0]?.series;

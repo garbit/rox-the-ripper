@@ -177,7 +177,7 @@ export function Rip() {
       )}
 
       {!several && working.filter(canNameNow).map((job) => <NameWhileRipping key={job.id} job={job} bring />)}
-      {!several && working.filter(canSayBoxNow).map((job) => <BoxWhileRipping key={job.id} job={job} bring />)}
+      {!several && working.filter(canSayBoxNow).map((job) => <EpisodesOrFilm key={job.id} job={job} bring />)}
 
       {filing.length > 0 && <FilingNow jobs={filing} progress={progress} />}
 
@@ -332,7 +332,7 @@ function DriveRow({
         done={!held && activity.kind === "disc_finished" ? stepsDone(state.jobs.find((j) => j.id === activity.job_id)) : 0}
       />
       {job && canNameNow(job) && <NameWhileRipping job={job} />}
-      {job && canSayBoxNow(job) && <BoxWhileRipping job={job} />}
+      {job && canSayBoxNow(job) && <EpisodesOrFilm job={job} />}
     </li>
   );
 }
@@ -972,7 +972,16 @@ function RipSteps({ job, done }: { job: Job | undefined; done: number }) {
 }
 
 /** While an unsure disc rips, let the person say which film it is, and whether another disc follows. */
-function NameWhileRipping({ job, bring = false }: { job: Job; bring?: boolean }) {
+function NameWhileRipping({
+  job,
+  bring = false,
+  onTv,
+}: {
+  job: Job;
+  bring?: boolean;
+  /** For a disc the app read as TV: go back to asking which episodes these are. */
+  onTv?: () => void;
+}) {
   const { backend, state } = useApp();
   const action = useAction();
   // Under the big panel the question starts below the fold: show it once, as it appears.
@@ -1023,6 +1032,12 @@ function NameWhileRipping({ job, bring = false }: { job: Job; bring?: boolean })
         limit={6}
         disabled={action.busy}
       />
+      {onTv && job.titles.length > 1 && (
+        <p className="namenow__note">
+          {plural(job.titles.length, "title")} are being copied. The longest is filed as the film and the rest are
+          deleted.
+        </p>
+      )}
       {picked && waiting && (
         <p className="namenow__note">
           The first disc of {picked.title} is waiting. When this copy finishes, you'll be asked to join this disc onto
@@ -1068,7 +1083,36 @@ function NameWhileRipping({ job, bring = false }: { job: Job; bring?: boolean })
           )}
         </div>
       )}
+      {onTv && (
+        <div>
+          <button
+            type="button"
+            className="link"
+            disabled={action.busy}
+            onClick={() => {
+              // The film is taken back first, or the copy would still be filed as it.
+              if (!picked) onTv();
+              else void action.run(() => backend.chooseDuringRip(job.id, null, false)).then((ok) => ok && onTv());
+            }}
+          >
+            It's a TV series, not a film
+          </button>
+        </div>
+      )}
     </section>
+  );
+}
+
+/**
+ * A disc the app read as TV and couldn't place, still ripping: asks for the season and disc number,
+ * with a way to say it is a film instead and pick which.
+ */
+function EpisodesOrFilm({ job, bring = false }: { job: Job; bring?: boolean }) {
+  const [film, setFilm] = useState(job.chosen_during_rip === true && job.choice != null);
+  return film ? (
+    <NameWhileRipping job={job} bring={bring} onTv={() => setFilm(false)} />
+  ) : (
+    <BoxWhileRipping job={job} bring={bring} onFilm={() => setFilm(true)} />
   );
 }
 
@@ -1081,7 +1125,16 @@ function smallNumber(text: string): number | null {
  * While a TV disc the app couldn't place rips, let the person give the season and disc number
  * printed on it, which is the one thing that places episodes all of the same length.
  */
-function BoxWhileRipping({ job, bring = false }: { job: Job; bring?: boolean }) {
+function BoxWhileRipping({
+  job,
+  bring = false,
+  onFilm,
+}: {
+  job: Job;
+  bring?: boolean;
+  /** Ask which film it is instead. */
+  onFilm?: () => void;
+}) {
   const { backend } = useApp();
   const action = useAction();
   const box = useRef<HTMLElement>(null);
@@ -1123,10 +1176,15 @@ function BoxWhileRipping({ job, bring = false }: { job: Job; bring?: boolean }) 
             review.
           </p>
         </div>
-        <div>
+        <div className="namenow__ways">
           <button type="button" className="btn btn--sm" onClick={() => setEditing(true)}>
             Change
           </button>
+          {onFilm && (
+            <button type="button" className="link" onClick={onFilm}>
+              It's a film, not a TV series
+            </button>
+          )}
         </div>
       </section>
     );
@@ -1175,13 +1233,20 @@ function BoxWhileRipping({ job, bring = false }: { job: Job; bring?: boolean }) 
           {action.busy ? "Saving…" : "Use these"}
         </button>
       </div>
+      {onFilm && (
+        <div>
+          <button type="button" className="link" disabled={action.busy} onClick={onFilm}>
+            It's a film, not a TV series
+          </button>
+        </div>
+      )}
     </section>
   );
 }
 
 /** True when the disc's film runs well short of the picked film's running time, when both are known. */
 function isShortOf(job: Job, choice: MovieChoice): boolean {
-  const secs = job.titles[0]?.duration_secs;
+  const secs = Math.max(0, ...job.titles.map((t) => t.duration_secs ?? 0)) || null;
   const mins = job.candidates.find((c) => c.movie.id === choice.tmdb_id)?.runtime_mins;
   return secs != null && mins != null && secs < mins * 60 * 0.8;
 }
