@@ -3552,6 +3552,7 @@ impl Engine {
             job.disc_name.clone_from(&scan.name);
             job.kind = Some(kind);
             job.main_title = main;
+            job.longest_on_disc_secs = scan.titles.iter().filter_map(|t| t.duration_secs).max();
             job.titles = prepared
                 .titles
                 .iter()
@@ -4657,13 +4658,29 @@ fn can_say_film_during_rip(job: &Job) -> bool {
         && job.titles.iter().all(|t| t.target.is_none())
 }
 
+/// True when the disc's longest title runs well beyond every title chosen
+/// for ripping: a film read as TV by its extras, with the film left out.
+fn left_the_longest_behind(job: &Job) -> bool {
+    let chosen = job
+        .titles
+        .iter()
+        .filter_map(|t| t.duration_secs)
+        .max()
+        .unwrap_or(0);
+    job.longest_on_disc_secs
+        .is_some_and(|longest| u64::from(chosen) * 5 < u64::from(longest) * 4)
+}
+
 /// Make a finished rip that was read as TV into the film a person named
 /// while it was copying. The longest title is the film; the others are
 /// dropped from the job and their files returned, to be deleted. `None`,
-/// with the job untouched, when no film was named or the longest title was
-/// not ripped: what is left is then not known to be the film.
+/// with the job untouched, when no film was named, or the longest title was
+/// not ripped, or the disc holds a title much longer than any that was
+/// chosen for ripping: what is left is then not known to be the film.
 fn film_said_during_rip(job: &mut Job) -> Option<Vec<PathBuf>> {
-    if !(can_say_film_during_rip(job) && job.chosen_during_rip && job.choice.is_some()) {
+    if !(can_say_film_during_rip(job) && job.chosen_during_rip && job.choice.is_some())
+        || left_the_longest_behind(job)
+    {
         return None;
     }
     // Of titles the same length, the first on the disc.
@@ -5599,6 +5616,16 @@ mod tests {
         let before = job.clone();
         assert_eq!(film_said_during_rip(&mut job), None);
         assert_eq!(job, before);
+
+        // The disc's film was not among the titles chosen: the longest of
+        // its extras is not filed in its place.
+        job.titles = vec![title(2, 2504, true), title(6, 2578, true)];
+        job.longest_on_disc_secs = Some(8177);
+        let before = job.clone();
+        assert_eq!(film_said_during_rip(&mut job), None);
+        assert_eq!(job, before);
+        job.longest_on_disc_secs = Some(2600);
+        assert!(film_said_during_rip(&mut job.clone()).is_some());
 
         // Episodes that were placed before the rip are not in question.
         job.titles = vec![title(0, 1500, true)];

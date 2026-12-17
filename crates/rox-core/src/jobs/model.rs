@@ -256,6 +256,10 @@ pub struct Job {
     /// disc, which place it when nothing else can.
     #[serde(default)]
     pub on_the_box: Option<OnTheBox>,
+    /// How long the disc's longest title runs, copied or not: a rip whose
+    /// titles all fall well short of it has left the main thing behind.
+    #[serde(default)]
+    pub longest_on_disc_secs: Option<u32>,
     /// TheDiscDB's fingerprint of the disc, kept even with the lookup off,
     /// so the rip can be looked up later.
     #[serde(default)]
@@ -303,6 +307,7 @@ impl Job {
             drive_disc: None,
             tv: None,
             on_the_box: None,
+            longest_on_disc_secs: None,
             disc_hash: None,
             library_root: None,
         }

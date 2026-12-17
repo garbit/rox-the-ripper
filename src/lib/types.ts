@@ -154,6 +154,8 @@ export interface Job {
   tv?: TvIdentification | null;
   /** For TV episodes: the season and disc number a person read off the disc. */
   on_the_box?: OnTheBox | null;
+  /** How long the disc's longest title runs, copied or not. */
+  longest_on_disc_secs?: number | null;
   /** TheDiscDB's fingerprint of the disc, kept even with the lookup off. */
   disc_hash?: string | null;
 }

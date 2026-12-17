@@ -196,6 +196,11 @@ fn decide(live: &[&TitleFacts], dropped: &mut Vec<(u32, DropReason)>) -> DiscKin
         };
     }
 
+    // A film's disc often carries a few featurettes of about the same
+    // length, which look like episodes. They are not, when a feature beside
+    // them holds more than all of them put together.
+    let cluster = cluster.filter(|cluster| !outweighed_by_a_feature(cluster, live));
+
     if let Some(cluster) = cluster {
         let lo = (f64::from(cluster.median) * 2.0 * (1.0 - CLUSTER_TOLERANCE)) as u32;
         let hi = (f64::from(cluster.median) * 2.0 * (1.0 + CLUSTER_TOLERANCE)) as u32;
@@ -244,6 +249,17 @@ fn decide(live: &[&TitleFacts], dropped: &mut Vec<(u32, DropReason)>) -> DiscKin
         .filter(|t| t.duration_secs >= MIN_FEATURE_SECS)
         .copied()
         .collect();
+    // Another cut of a film is about the film's size. A feature-length
+    // title a fraction of it is something else: the film again as a small
+    // picture inside a commentary, say.
+    let largest = features.iter().filter_map(|t| t.size_bytes).max();
+    let features: Vec<&TitleFacts> = features
+        .into_iter()
+        .filter(|t| match (t.size_bytes, largest) {
+            (Some(size), Some(largest)) => size.saturating_mul(ALTERNATE_SIZE_SHARE) >= largest,
+            _ => true,
+        })
+        .collect();
     if features.is_empty() || features.len() > MAX_ALTERNATES + 1 {
         return DiscKind::Unknown;
     }
@@ -253,6 +269,34 @@ fn decide(live: &[&TitleFacts], dropped: &mut Vec<(u32, DropReason)>) -> DiscKin
         main: ids[0],
         alternates: ids[1..].to_vec(),
     }
+}
+
+/// A second cut of a film is at least one part in this many of the size of
+/// the largest feature-length title.
+const ALTERNATE_SIZE_SHARE: u64 = 3;
+
+/// True when a feature-length title, too long to be a double episode, holds
+/// half as much again as every title of the cluster put together. Such a
+/// title is not the episodes played in a row, which would be about their
+/// size, nor a pilot, which is recorded like the episodes: it is a film,
+/// and the cluster is its extras. Nothing is concluded from unknown sizes.
+fn outweighed_by_a_feature(cluster: &Cluster, live: &[&TitleFacts]) -> bool {
+    let members: Option<Vec<u64>> = live
+        .iter()
+        .filter(|t| cluster.members.contains(&t.id))
+        .map(|t| t.size_bytes.filter(|size| *size > 0))
+        .collect();
+    let Some(members) = members else {
+        return false;
+    };
+    let together: u64 = members.iter().sum();
+    let double = f64::from(cluster.median) * 2.0 * (1.0 + CLUSTER_TOLERANCE);
+    live.iter().any(|t| {
+        t.duration_secs >= MIN_FEATURE_SECS
+            && f64::from(t.duration_secs) > double
+            && t.size_bytes
+                .is_some_and(|size| size.saturating_mul(2) > together.saturating_mul(3))
+    })
 }
 
 fn drop_rest(live: &[&TitleFacts], keep: &[u32], dropped: &mut Vec<(u32, DropReason)>) {
@@ -319,6 +363,63 @@ mod tests {
                 order: i as u32,
             })
             .collect()
+    }
+
+    /// The Matrix on Blu-ray (UK), as MakeMKV listed it on 2026-12-17: the
+    /// film, the film again small inside a commentary, and featurettes, two
+    /// of them about 42 minutes long.
+    #[test]
+    fn a_film_with_two_featurettes_of_one_length_is_not_tv() {
+        let listed: &[(u32, u32, u64)] = &[
+            (0, 8177, 28_443_199_488),
+            (1, 8177, 28_443_199_488),
+            (2, 2504, 2_816_772_096),
+            (3, 330, 177_592_320),
+            (4, 7370, 4_192_321_536),
+            (5, 7370, 4_192_321_536),
+            (6, 2578, 2_143_236_096),
+            (7, 2578, 2_143_236_096),
+            (8, 1103, 619_315_200),
+            (9, 1062, 573_616_128),
+            (10, 1062, 573_616_128),
+            (11, 226, 182_304_768),
+            (12, 8177, 28_443_199_488),
+            (13, 348, 285_241_344),
+            (14, 195, 162_834_432),
+            (15, 1550, 1_293_625_344),
+            (16, 199, 163_792_896),
+            (17, 156, 129_982_464),
+            (18, 189, 155_529_216),
+            (19, 147, 119_949_312),
+            (20, 125, 71_122_944),
+            (21, 375, 189_978_624),
+            (22, 687, 383_637_504),
+        ];
+        let titles: Vec<TitleFacts> = listed
+            .iter()
+            .map(|&(id, duration_secs, size)| TitleFacts {
+                id,
+                duration_secs,
+                size_bytes: Some(size),
+                segments_map: None,
+                order: id,
+            })
+            .collect();
+        assert_eq!(
+            classify(&titles).kind,
+            DiscKind::Movie {
+                main: 0,
+                alternates: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn episodes_stay_tv_beside_a_long_title_recorded_like_them() {
+        // Three episodes, and all three in a row twice over with different
+        // recaps, which the sum of their lengths does not give away.
+        let c = classify(&titles(&[44.0, 43.0, 45.0, 140.0, 137.0]));
+        assert!(matches!(c.kind, DiscKind::Tv { ref episodes, .. } if episodes == &[0, 1, 2]));
     }
 
     #[test]

@@ -15,6 +15,7 @@ import {
   jobName,
   percent,
   plural,
+  runtime,
   size,
   sizeOf,
   speed,
@@ -1015,6 +1016,13 @@ function NameWhileRipping({
     ? state.jobs.find((other) => other.state === "awaiting_part" && other.choice?.tmdb_id === picked.tmdb_id)
     : undefined;
 
+  // The disc's longest title, when it runs well beyond anything being copied.
+  const longestCopied = Math.max(0, ...job.titles.map((t) => t.duration_secs ?? 0));
+  const leftBehind =
+    job.longest_on_disc_secs != null && longestCopied * 5 < job.longest_on_disc_secs * 4
+      ? job.longest_on_disc_secs
+      : null;
+
   const heading = !picked ? "Which film is this?" : waiting ? "The next disc of a film that's waiting" : "This disc's film";
 
   return (
@@ -1032,7 +1040,13 @@ function NameWhileRipping({
         limit={6}
         disabled={action.busy}
       />
-      {onTv && job.titles.length > 1 && (
+      {onTv && leftBehind != null && (
+        <Banner tone="warn">
+          The film itself isn't being copied. The disc's longest title runs {runtime(leftBehind)} and was left out, so
+          this copy will wait in Needs review whatever is picked here.
+        </Banner>
+      )}
+      {onTv && leftBehind == null && job.titles.length > 1 && (
         <p className="namenow__note">
           {plural(job.titles.length, "title")} are being copied. The longest is filed as the film and the rest are
           deleted.
