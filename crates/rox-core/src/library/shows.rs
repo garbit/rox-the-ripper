@@ -162,8 +162,9 @@ pub fn filed_episodes(shows_root: &Path, tmdb_id: u64) -> std::collections::BTre
 }
 
 /// What is already in the library where `target` would go: the file
-/// itself, or for an episode, a file for the same episodes in the same
-/// folder under any name (one filed before episode names were added, say).
+/// itself, or for an episode, a file in the same folder holding any of the
+/// same episodes under any name (one filed before episode names were
+/// added, say, or one file for a two-part episode).
 pub fn already_filed(target: &Path) -> Option<std::path::PathBuf> {
     if target.exists() {
         return Some(target.to_owned());
@@ -179,9 +180,12 @@ pub fn already_filed(target: &Path) -> Option<std::path::PathBuf> {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .and_then(find_episode_code)
+                    // Any episode in common: a file holding episodes 1 and 2
+                    // is in the way of either on its own.
                     .is_some_and(|code| {
-                        (code.season, code.episode, code.last_episode)
-                            == (wanted.season, wanted.episode, wanted.last_episode)
+                        code.season == wanted.season
+                            && code.episode <= wanted.last_episode
+                            && wanted.episode <= code.last_episode
                     })
         })
 }
@@ -323,14 +327,27 @@ mod tests {
 
         let named = season.join("Blackadder (1983) S01E02 - Born to Be King.mkv");
         assert_eq!(already_filed(&named), Some(old.clone()));
-        assert_eq!(already_filed(&old), Some(old));
+        assert_eq!(already_filed(&old), Some(old.clone()));
         assert_eq!(
             already_filed(&season.join("Blackadder (1983) S01E03 - The Archbishop.mkv")),
             None
         );
-        // A double episode is not the single one.
+        // A file for two episodes holds one already filed on its own.
         assert_eq!(
             already_filed(&season.join("Blackadder (1983) S01E02-E03.mkv")),
+            Some(old.clone())
+        );
+        // And either half of a two-part file counts as filed.
+        let double = season.join("Blackadder (1983) S01E05-E06.mkv");
+        std::fs::write(&double, b"x").unwrap();
+        for half in ["S01E05 - Witchsmeller Pursuivant", "S01E06"] {
+            assert_eq!(
+                already_filed(&season.join(format!("Blackadder (1983) {half}.mkv"))),
+                Some(double.clone())
+            );
+        }
+        assert_eq!(
+            already_filed(&season.join("Blackadder (1983) S01E04.mkv")),
             None
         );
         // A film has no code: only its own path counts.
