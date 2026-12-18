@@ -257,7 +257,8 @@ mod tests {
         settings.save(&path).unwrap();
 
         assert_eq!(Settings::load(&path).unwrap(), settings);
-        assert!(!path.with_extension("json.tmp").exists());
+        let beside = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(beside, 1, "nothing is left from the writing");
     }
 
     #[cfg(unix)]

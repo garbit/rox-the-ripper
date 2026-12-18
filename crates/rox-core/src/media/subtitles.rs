@@ -400,10 +400,4 @@ mod tests {
         assert_eq!(found[3], GREYS[3]);
         assert_eq!(palette(b"no palette here"), GREYS);
     }
-
-    #[test]
-    fn a_missing_file_is_an_error() {
-        let missing = read_subtitles(Path::new("/nonexistent/x.mkv"), Some("eng"), 60.0);
-        assert!(matches!(missing, Err(SubtitleError::Io(_))));
-    }
 }

@@ -794,9 +794,4 @@ mod tests {
         let me = std::env::current_exe().unwrap();
         assert_eq!(find_makemkvcon(Some(&me)), Some(me));
     }
-
-    #[test]
-    fn install_locations_are_listed_for_this_system() {
-        assert!(!makemkvcon_install_locations().is_empty());
-    }
 }

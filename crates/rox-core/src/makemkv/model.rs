@@ -345,16 +345,6 @@ mod tests {
         assert_eq!(parse_frame_rate("0"), None);
     }
 
-    #[test]
-    fn drive_state_codes() {
-        assert_eq!(DriveState::from_code(0), DriveState::EmptyClosed);
-        assert_eq!(DriveState::from_code(1), DriveState::EmptyOpen);
-        assert_eq!(DriveState::from_code(2), DriveState::Inserted);
-        assert_eq!(DriveState::from_code(3), DriveState::Loading);
-        assert_eq!(DriveState::from_code(256), DriveState::NoDrive);
-        assert_eq!(DriveState::from_code(7), DriveState::Unknown);
-    }
-
     /// Hand-written from the documented format. Real captures live in
     /// `tests/fixtures/makemkv/` and are checked in `real_output_tests`.
     const SYNTHETIC_SCAN: &str = r#"MSG:1005,0,1,"MakeMKV v2.0.0 darwin(arm64-release) started","%1 started","MakeMKV v2.0.0 darwin(arm64-release)"

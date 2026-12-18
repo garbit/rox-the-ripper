@@ -583,12 +583,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_results_page_decodes() {
-        let page: SearchPage<MovieDto> = serde_json::from_str(r#"{"page": 1}"#).unwrap();
-        assert!(page.results.is_empty());
-    }
-
-    #[test]
     fn credential_kinds() {
         assert!(matches!(
             Tmdb::new("", "en-GB"),

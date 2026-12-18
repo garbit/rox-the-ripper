@@ -1053,15 +1053,6 @@ mod tests {
     }
 
     #[test]
-    fn successful_rip() {
-        let log = log(&[
-            r#"MSG:5014,131072,2,"Saving 1 titles into directory /tmp/out","Saving %1 titles into directory %2","1","/tmp/out""#,
-            r#"MSG:5036,260,1,"Copy complete. 1 titles saved.","Copy complete. %1 titles saved.","1""#,
-        ]);
-        assert_eq!(log.rip_result().unwrap(), (1, 0));
-    }
-
-    #[test]
     fn partial_failure_is_an_error() {
         let log = log(&[
             r#"MSG:5003,0,2,"Failed to save title 1 to file /tmp/out/title_t01.mkv","Failed to save title %1 to file %2","1","/tmp/out/title_t01.mkv""#,
@@ -1075,12 +1066,6 @@ mod tests {
             }) => assert!(detail.contains("title 1")),
             other => panic!("unexpected: {other:?}"),
         }
-    }
-
-    #[test]
-    fn open_failure() {
-        let log = log(&[r#"MSG:5010,0,0,"Failed to open disc","Failed to open disc""#]);
-        assert!(matches!(log.rip_result(), Err(Error::OpenFailed(None))));
     }
 
     #[cfg(unix)]

@@ -317,7 +317,8 @@ mod tests {
         file_and_record(&w, &mut journal, "a.mkv", "A/A.mkv");
         let path = journal.save(&w.journals).unwrap();
         assert_eq!(Journal::load(&path).unwrap(), journal);
-        assert!(!path.with_extension("json.tmp").exists());
+        let beside = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(beside, 1, "nothing is left from the writing");
     }
 
     #[test]

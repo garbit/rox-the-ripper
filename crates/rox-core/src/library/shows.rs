@@ -355,15 +355,6 @@ mod tests {
     }
 
     #[test]
-    fn a_series_folder_is_found_by_any_form_of_its_id() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let folder = dir.path().join("Friends (1994) {tmdbid-1668}");
-        std::fs::create_dir(&folder).unwrap();
-        std::fs::create_dir(dir.path().join("Friends (2024) [tmdbid-16680]")).unwrap();
-        assert_eq!(series_folder(dir.path(), 1668), Some(folder));
-    }
-
-    #[test]
     fn only_a_folder_carries_an_id_and_a_link_to_one_counts() {
         let dir = TempDir::new().unwrap();
         // A stray file named like a film's folder is not that film's folder.

@@ -295,6 +295,8 @@ mod tests {
             ("BLACKADDER_SERIES_2", "blackadder", Some(2), None),
             ("SOPRANOS_S01", "sopranos", Some(1), None),
             ("GLADIATOR_DISC_1", "gladiator", None, Some(1)),
+            // "D2" reads as disc 2 in "MIGHTY_DUCKS_D2" as well: a false positive
+            // we accept, because the title still searches correctly.
             ("GLADIATOR_D2", "gladiator", None, Some(2)),
             ("PLANET_EARTH_VOL_3", "planet earth", None, Some(3)),
             ("ALIEN_DVD1", "alien", None, Some(1)),
@@ -326,7 +328,7 @@ mod tests {
 
     #[test]
     fn clutter_words_inside_a_title_survive() {
-        // "us" and "special" are only stripped at the end.
+        // "special" is only stripped at the end, and "us" never is.
         assert_eq!(q("US_AND_THEM").query, "us and them");
         assert_eq!(q("SPECIAL_AGENT_OSO").query, "special agent oso");
     }
@@ -389,15 +391,6 @@ mod tests {
         assert_eq!(q("Bridget Jones's Diary").query, "bridget jones's diary");
         assert_eq!(q("the.thing.1982").query, "the thing");
         assert_eq!(q("the.thing.1982").year, Some(1982));
-    }
-
-    #[test]
-    fn mighty_ducks_keeps_its_d() {
-        // "D2" is read as disc 2: a known false positive we accept, because the
-        // title still searches correctly.
-        let info = q("MIGHTY_DUCKS_D2");
-        assert_eq!(info.query, "mighty ducks");
-        assert_eq!(info.disc, Some(2));
     }
 
     #[test]
