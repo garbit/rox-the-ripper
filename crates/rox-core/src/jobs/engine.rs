@@ -2454,6 +2454,15 @@ impl Engine {
         !shared.joining.is_empty() || shared.jobs.iter().any(|job| job.state == JobState::Moving)
     }
 
+    /// True while a rip's files are being moved into the library: on a
+    /// network share, a copy that keeps everything else asked of it waiting.
+    pub fn is_moving(&self) -> bool {
+        self.lock()
+            .jobs
+            .iter()
+            .any(|job| job.state == JobState::Moving)
+    }
+
     /// True while any disc is being scanned or ripped.
     pub fn is_busy(&self) -> bool {
         !self.lock().busy.is_empty()

@@ -198,6 +198,8 @@ export interface Backend {
 
   /** Everything in the library folders, with cached TMDB details. */
   libraryCatalogue(): Promise<CatalogueView>;
+  /** The library as last read, without reading its folders; null if never read. */
+  libraryRemembered(): Promise<CatalogueView | null>;
   /** Look up a batch of missing details. Resolves to all details and how many are still missing. */
   libraryFillDetails(): Promise<[Record<string, Details>, number]>;
 
@@ -314,6 +316,7 @@ async function tauriBackend(): Promise<Backend> {
     organiseCorrect: (source, correction) => invoke("organise_correct", { source, correction }),
     organiseUndo: () => invoke("organise_undo"),
     libraryCatalogue: () => invoke("library_catalogue"),
+    libraryRemembered: () => invoke("library_remembered"),
     libraryFillDetails: () => invoke("library_fill_details"),
     async pickFolder(title, startAt) {
       const picked = await dialog.open({

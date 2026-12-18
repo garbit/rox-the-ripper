@@ -121,6 +121,15 @@ export function Library() {
       // over: this one stops showing results and filling in posters.
       const mine = ++readGeneration;
       const current = () => mine === readGeneration;
+      // The library as last read goes up at once: the folders can take
+      // minutes to answer when they are on a share that is busy.
+      if (!remembered) {
+        const last = await backend.libraryRemembered().catch(() => null);
+        if (last && current() && !remembered) {
+          remembered = last;
+          setView(last);
+        }
+      }
       let next = await backend.libraryCatalogue();
       if (!current()) return;
       remembered = next;
@@ -153,9 +162,12 @@ export function Library() {
 
   // Read on first visit, and again whenever something lands in (or leaves)
   // the library folders: on opening the page, or while it is open.
+  // A list shown while a rip was being copied in is the one from before,
+  // so it is read again when the copy ends, however it ended.
+  const moving = state.jobs.some((job) => job.state === "moving");
   useEffect(() => {
-    if (!remembered || readAt !== version) load();
-  }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!remembered || readAt !== version || (remembered.behind && !moving)) load();
+  }, [version, moving]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const all = useMemo(() => (view ? itemsOf(view) : []), [view]);
   const needle = normalise(query);
@@ -258,6 +270,12 @@ export function Library() {
         )
       }
     >
+      {view.behind && moving && !loading.busy && (
+        <Banner tone="info">
+          A rip is being copied into your library, so this is the list from before it started. It's read again when
+          the copy is in.
+        </Banner>
+      )}
       {view.unavailable.length > 0 && (
         <Banner
           tone="warn"

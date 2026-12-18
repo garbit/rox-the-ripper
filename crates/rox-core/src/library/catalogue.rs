@@ -35,7 +35,7 @@ const EXTRAS: &[&str] = &[
 
 /// Title, year and TMDB id read from a name such as
 /// `Bridget Jones's Diary (2001) [tmdbid-634]`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NameParts {
     pub title: String,
     pub year: Option<u32>,
@@ -104,7 +104,7 @@ pub fn parse_name(name: &str) -> NameParts {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VideoFile {
     pub path: PathBuf,
     pub size_bytes: u64,
@@ -113,7 +113,7 @@ pub struct VideoFile {
     pub added_unix: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FilmEntry {
     pub folder: PathBuf,
     #[serde(flatten)]
@@ -123,18 +123,18 @@ pub struct FilmEntry {
     pub extras: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EpisodeEntry {
     pub episode: u32,
     pub last_episode: u32,
     pub file: VideoFile,
     /// Other files holding the same episode (a second version, or a copy in
     /// another folder of the same show).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub copies: Vec<VideoFile>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SeasonEntry {
     pub number: u32,
     pub episodes: Vec<EpisodeEntry>,
@@ -142,7 +142,7 @@ pub struct SeasonEntry {
     pub gaps: Vec<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShowEntry {
     /// The show's main folder: the one carrying its TMDB id, if any does.
     pub folder: PathBuf,
@@ -157,7 +157,7 @@ pub struct ShowEntry {
     pub unrecognised: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Catalogue {
     pub films: Vec<FilmEntry>,
     pub shows: Vec<ShowEntry>,
@@ -368,6 +368,39 @@ pub fn save_durations(path: &Path, catalogue: &Catalogue) -> std::io::Result<()>
         .collect();
     let json = serde_json::to_string(&kept).map_err(std::io::Error::other)?;
     crate::fsutil::write_atomic(path, json.as_bytes(), crate::fsutil::Access::Normal)
+}
+
+/// The library as last read, and the folders it was read from.
+#[derive(Serialize, Deserialize)]
+struct Remembered {
+    movies: PathBuf,
+    shows: PathBuf,
+    catalogue: Catalogue,
+}
+
+/// Keep `catalogue` as the last read of these two folders, so the next visit
+/// has something to show before the folders answer: a network share busy
+/// taking a film can keep a read waiting for minutes (2026-12-18).
+pub fn save_remembered(
+    path: &Path,
+    movies: &Path,
+    shows: &Path,
+    catalogue: &Catalogue,
+) -> std::io::Result<()> {
+    let kept = Remembered {
+        movies: movies.to_owned(),
+        shows: shows.to_owned(),
+        catalogue: catalogue.clone(),
+    };
+    let json = serde_json::to_string(&kept).map_err(std::io::Error::other)?;
+    crate::fsutil::write_atomic(path, json.as_bytes(), crate::fsutil::Access::Normal)
+}
+
+/// The last read kept by [`save_remembered`], if it was of these folders.
+pub fn load_remembered(path: &Path, movies: &Path, shows: &Path) -> Option<Catalogue> {
+    let text = fs::read_to_string(path).ok()?;
+    let kept: Remembered = serde_json::from_str(&text).ok()?;
+    (kept.movies == movies && kept.shows == shows).then_some(kept.catalogue)
 }
 
 fn film(folder: &Path) -> Option<FilmEntry> {
@@ -764,6 +797,28 @@ mod tests {
         durations().remove(&file);
         load_durations(&saved);
         assert_eq!(duration_of(&file, 12, 5), Some(90));
+    }
+
+    #[test]
+    fn the_last_read_is_kept_for_the_folders_it_was_of() {
+        let dir = tempfile::tempdir().unwrap();
+        let (movies, shows) = (dir.path().join("Films"), dir.path().join("Shows"));
+        touch(
+            &movies,
+            "Heat (1995) [tmdbid-949]/Heat (1995) [tmdbid-949].mkv",
+        );
+        touch(&shows, "Lost (2004)/Season 01/Lost S01E01.mkv");
+        let read = scan_catalogue(&movies, &shows);
+        let kept = dir.path().join("library.json");
+        save_remembered(&kept, &movies, &shows, &read).unwrap();
+
+        assert_eq!(load_remembered(&kept, &movies, &shows), Some(read));
+        // Another library's folders are not answered with this one's films.
+        assert_eq!(load_remembered(&kept, &shows, &movies), None);
+        assert_eq!(
+            load_remembered(&dir.path().join("none.json"), &movies, &shows),
+            None
+        );
     }
 
     #[test]

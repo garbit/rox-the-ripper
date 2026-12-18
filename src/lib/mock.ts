@@ -1648,6 +1648,9 @@ export function mockBackend(): Backend {
       lastOrganise = null;
       return later({ restored, left: [] }, 800);
     },
+    libraryRemembered() {
+      return later(null, 50);
+    },
     libraryCatalogue() {
       const films = Object.values(FILMS);
       const file = (name: string, mins: number, daysAgo: number) => ({

@@ -1146,6 +1146,53 @@ struct CatalogueView {
     details: DetailsCache,
     /// How many items still have no details.
     missing: usize,
+    /// True when this is the library as last read, not as it is now: the
+    /// folders have not been read since.
+    behind: bool,
+}
+
+/// Where the library as last read is kept between runs.
+fn remembered_catalogue(paths: &AppPaths) -> PathBuf {
+    catalogue_cache(paths).with_file_name("library-last-read.json")
+}
+
+/// The library as last read, without touching the library folders: from this
+/// run if they have been read, else from the last run that read them.
+async fn last_read(app: &App) -> Option<Catalogue> {
+    if let Some(known) = app.catalogue.lock().ok().and_then(|c| c.clone()) {
+        return Some(known);
+    }
+    let settings = app.engine.settings();
+    let path = remembered_catalogue(app.engine.paths());
+    let kept = tauri::async_runtime::spawn_blocking(move || {
+        catalogue::load_remembered(&path, &settings.movies_dir, &settings.shows_dir)
+    })
+    .await
+    .ok()??;
+    if let Ok(mut last) = app.catalogue.lock() {
+        last.get_or_insert_with(|| kept.clone());
+    }
+    Some(kept)
+}
+
+/// The library as last read, to show at once while it is read again. Nothing
+/// when it has never been read.
+#[tauri::command]
+async fn library_remembered(app: State<'_, App>) -> CommandResult<Option<CatalogueView>> {
+    let Some(catalogue) = last_read(&app).await else {
+        return Ok(None);
+    };
+    let cache_path = catalogue_cache(app.engine.paths());
+    let cache = tauri::async_runtime::spawn_blocking(move || catalogue::load_cache(&cache_path))
+        .await
+        .map_err(text)?;
+    let missing = app.missing(&catalogue, &cache).len();
+    Ok(Some(CatalogueView {
+        catalogue,
+        details: cache,
+        missing,
+        behind: true,
+    }))
 }
 
 fn catalogue_cache(paths: &AppPaths) -> PathBuf {
@@ -1158,9 +1205,18 @@ fn catalogue_cache(paths: &AppPaths) -> PathBuf {
 
 #[tauri::command]
 async fn library_catalogue(app: State<'_, App>) -> CommandResult<CatalogueView> {
+    // While a rip is being copied in, a share answers nothing else for
+    // minutes, and a read would slow the copy too: the last read stands, and
+    // the window asks again once the copy is in.
+    if app.engine.is_moving()
+        && let Some(view) = library_remembered(app.clone()).await?
+    {
+        return Ok(view);
+    }
     let settings = app.engine.settings();
     let cache_path = catalogue_cache(app.engine.paths());
     let durations_path = cache_path.with_file_name("durations-cache.json");
+    let remembered_path = remembered_catalogue(app.engine.paths());
     // A read that began after this one was asked for, and has ended by the
     // time it gets its turn, is as fresh as its own would be.
     let asked_at = app.reads_begun.load(Ordering::SeqCst);
@@ -1184,6 +1240,16 @@ async fn library_catalogue(app: State<'_, App>) -> CommandResult<CatalogueView> 
         {
             eprintln!("rox: could not save the library's running times: {error}");
         }
+        if catalogue.unavailable.is_empty()
+            && let Err(error) = catalogue::save_remembered(
+                &remembered_path,
+                &settings.movies_dir,
+                &settings.shows_dir,
+                &catalogue,
+            )
+        {
+            eprintln!("rox: could not keep the library as read: {error}");
+        }
         (catalogue, catalogue::load_cache(&cache_path))
     })
     .await
@@ -1196,6 +1262,7 @@ async fn library_catalogue(app: State<'_, App>) -> CommandResult<CatalogueView> 
         catalogue,
         details: cache,
         missing,
+        behind: false,
     })
 }
 
@@ -1578,6 +1645,7 @@ pub fn run() {
             organise_correct,
             organise_undo,
             library_catalogue,
+            library_remembered,
             library_fill_details,
         ])
         .build(context)

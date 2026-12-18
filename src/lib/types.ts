@@ -582,6 +582,8 @@ export interface CatalogueView {
   details: Record<string, Details>;
   /** How many items still have no details. */
   missing: number;
+  /** True when this is the library as last read, not as it is now. */
+  behind?: boolean;
 }
 
 /** What moving a film or show to a different name did. */
