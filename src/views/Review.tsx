@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { FilmPicker, toChoice } from "../components/FilmPicker";
 import { SeriesPicker, type SeriesPick } from "../components/SeriesPicker";
 import { Icon } from "../components/Icon";
+import { WhichCopy, likelyAnotherPart, useInTheWay } from "../components/WhichCopy";
 import { Banner, ConfirmButton, Empty, Page, PathText, ProgressBar, RevealButton, useAction } from "../components/ui";
 import { reviewExplanation, reviewHeadline, tvDoubtCopy } from "../lib/copy";
 import { dayLabel, filmName, jobName, plural, runtime, size, timeAhead, timeOfDay } from "../lib/format";
@@ -418,10 +419,14 @@ function FilmForm({
   const deleting = others > 0 ? (others === 1 ? "the other title" : `the other ${others} titles`) : null;
 
   const generic = job.review === "generic_label";
+  const way = useInTheWay(job);
 
   return (
     <>
-      <JoinOntoFilm job={job} onSettled={onSettled} />
+      {/* A rip much shorter or longer than the filed film is more likely its next disc than another copy. */}
+      {way && likelyAnotherPart(way) && <JoinOntoFilm job={job} onSettled={onSettled} />}
+      {way && <WhichCopy way={way} job={job} onFiled={() => onSettled({ id: job.id, name: jobName(job), how: "filed" })} />}
+      {!(way && likelyAnotherPart(way)) && <JoinOntoFilm job={job} onSettled={onSettled} />}
       {heldLikely && <JoinOntoHeld job={job} titleId={titleId} picked={picked} onSettled={onSettled} />}
 
       {ripped.length > 1 && (
@@ -479,8 +484,8 @@ function FilmForm({
         <div className="review__target">
           {inTheWay ? (
             <span className="muted">
-              This film is already in your library. If this is its next disc, join it on above. Otherwise change
-              the film, or discard this rip.
+              This film is already in your library. Choose which copy to keep above, or join this one on if
+              it's the film's next disc. Otherwise change the film, or discard this rip.
             </span>
           ) : picked ? (
             <>

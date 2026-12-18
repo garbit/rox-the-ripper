@@ -14,7 +14,9 @@
 //   couldn't place, asking for the season and disc number while they copy),
 //   extras (a film read as TV by two featurettes, with the film left out),
 //   drives (three drives, one ripping), parts (the second disc of a film
-//   waiting in review to be joined on; `&mkvtoolnix=no` for it not installed), demo (the website's demo: a disc goes
+//   waiting in review to be joined on; `&mkvtoolnix=no` for it not installed),
+//   bluray (a Blu-ray of a film the library has from its DVD: one copying and
+//   one in review, each asking which copy to keep), demo (the website's demo: a disc goes
 //   in by itself and is filed in about half a minute)
 // Add `&server=plex` to start with files named for Plex and a Plex server
 // connected; signing in with Plex in the mock always finds two servers.
@@ -35,6 +37,7 @@ import type {
   AppEvent,
   Details,
   DriveInfo,
+  IfFilmFiled,
   Job,
   MovieCandidate,
   MovieChoice,
@@ -124,6 +127,13 @@ function choice(f: Film): MovieChoice {
 function filedAt(f: Film): string {
   const name = `${f.title} (${f.year}) [tmdbid-${f.id}]`;
   return `${MOVIES}/${name}/${name}.mkv`;
+}
+
+/** The note a film is left with once it has been filed over, or beside, another copy. */
+function settledNote(how: IfFilmFiled): string {
+  return how === "replace"
+    ? "Put in the place of the copy that was in the library."
+    : "Filed beside the copy already in the library.";
 }
 
 function job(id: string, ago: number, partial: Partial<Job>): Job {
@@ -364,6 +374,21 @@ export function mockBackend(): Backend {
       ...jobs.filter((j) => j.id !== "h-general"),
     ];
   }
+  if (scene === "bluray") {
+    // The Blu-ray of a film filed from its DVD, ripped and waiting to be told which copy to keep.
+    jobs = [
+      job("r-safety-bd", 25 * 60, {
+        state: "needs_review",
+        review: "conflict",
+        label: "SAFETY_LAST",
+        disc_name: "Safety Last!",
+        choice: choice(FILMS.safety),
+        target: filedAt(FILMS.safety),
+        titles: [{ ...ripped("r-safety-bd", [77.1])[0]!, size_bytes: 19_200_000_000 }],
+      }),
+      ...jobs,
+    ];
+  }
   if (scene === "joined") {
     // A film that came on two discs: the second joined onto the first, then filed.
     jobs = [
@@ -525,6 +550,16 @@ export function mockBackend(): Backend {
         });
         return;
       }
+      // Another copy of the film is filed and nobody said which to keep: it waits to be told.
+      if (done?.in_the_way && !done.if_filed && !done.doubted) {
+        patchJob(id, {
+          state: "needs_review",
+          review: "conflict",
+          target: done.in_the_way.path,
+          titles: [{ title_id: 0, duration_secs: seconds, size_bytes: done.in_the_way.rip.size_bytes, file }],
+        });
+        return;
+      }
       // Nobody said which film it is (or the match was called wrong), so it is kept for review, not guessed.
       if ((unsure && !picked) || done?.doubted) {
         patchJob(id, {
@@ -539,10 +574,12 @@ export function mockBackend(): Backend {
         const name = picked
           ? `${picked.title}${picked.year ? ` (${picked.year})` : ""} [tmdbid-${picked.tmdb_id}]`
           : null;
+        const beside = done?.if_filed === "keep_both" ? " - 1080p" : "";
         patchJob(id, {
           state: "done",
-          target: name ? `${MOVIES}/${name}/${name}.mkv` : filedAt(f),
+          target: name ? `${MOVIES}/${name}/${name}${beside}.mkv` : filedAt(f),
           finished_at: Math.floor(Date.now() / 1000),
+          ...(done?.if_filed ? { note: settledNote(done.if_filed) } : {}),
         });
         emit({
           type: "notice",
@@ -613,6 +650,20 @@ export function mockBackend(): Backend {
     case "scanning":
     case "identifying":
       setTimeout(() => playDisc(scene), 0);
+      break;
+    case "bluray":
+      // The Blu-ray of a film already filed from its DVD, copying while it asks which to keep.
+      setTimeout(() => {
+        playDisc("ripping", false, FILMS.goldrush);
+        patchJob("live-disc", {
+          label: "THE_GOLD_RUSH",
+          in_the_way: {
+            path: filedAt(FILMS.goldrush),
+            filed: { height: 576, size_bytes: 4_600_000_000, duration_secs: 91 * 60 },
+            rip: { height: 1080, size_bytes: 21_400_000_000, duration_secs: 95 * 60 },
+          },
+        });
+      }, 0);
       break;
     case "naming":
       // A disc RoxTheRipper couldn't name, copying while it asks.
@@ -1341,13 +1392,59 @@ export function mockBackend(): Backend {
         }, 2500),
       );
     },
+    inTheWay(jobId) {
+      const held = jobs.find((j) => j.id === jobId);
+      if (!held || held.kind !== "movie") return later(null);
+      if (held.state === "ripping") return later(held.in_the_way ?? null);
+      if (held.review !== "conflict" || !held.target) return later(null);
+      const rip = held.titles[0];
+      // In the `bluray` scene the rip is the sharper copy; elsewhere it is another disc of a DVD set.
+      const sharper = scene === "bluray";
+      return later({
+        path: held.target,
+        filed: {
+          height: 576,
+          size_bytes: sharper ? 4_100_000_000 : 2_500_000_000,
+          duration_secs: sharper ? 74 * 60 : 48 * 60 + 30,
+        },
+        rip: {
+          height: sharper ? 1080 : 576,
+          size_bytes: rip?.size_bytes ?? null,
+          duration_secs: rip?.duration_secs ?? null,
+        },
+      });
+    },
+    setIfFiled(jobId, how) {
+      const held = jobs.find((j) => j.id === jobId);
+      if (!held) return Promise.reject("that disc is no longer in the list");
+      if (held.state === "ripping") {
+        patchJob(jobId, { if_filed: how });
+        return later(undefined);
+      }
+      if (!how) return Promise.reject("say which copy to keep");
+      patchJob(jobId, { state: "moving", review: null, if_filed: how });
+      setTimeout(() => {
+        const target = held.target ?? "";
+        patchJob(jobId, {
+          state: "done",
+          finished_at: Math.round(Date.now() / 1000),
+          titles: held.titles.map((t) => ({ ...t, file: null })),
+          target: how === "keep_both" ? target.replace(/\.mkv$/, " - 1080p.mkv") : target,
+          note: settledNote(how),
+        });
+      }, 2500);
+      return later(undefined);
+    },
+    ripAnyway() {
+      return later(undefined);
+    },
     joinOffer(jobId) {
       const waiting = jobs.find((j) => j.id === jobId);
       if (waiting?.review !== "conflict" || waiting.kind !== "movie" || waiting.titles.length !== 1) {
         return later(null);
       }
       return later({
-        film_secs: 48 * 60 + 30,
+        film_secs: scene === "bluray" ? 74 * 60 : 48 * 60 + 30,
         part_secs: waiting.titles[0]?.duration_secs ?? null,
         mkvmerge: new URLSearchParams(window.location.search).get("mkvtoolnix") !== "no",
       });

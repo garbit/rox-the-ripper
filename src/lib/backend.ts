@@ -8,6 +8,8 @@
 import type {
   FiledEpisode,
   IfFiled,
+  IfFilmFiled,
+  InTheWay,
   JoinOffer,
   OnTheBox,
   AppEvent,
@@ -145,6 +147,19 @@ export interface Backend {
   doubtMatch(jobId: string, doubted: boolean): Promise<void>;
   /** What joining a rip onto the film in its way involves; null when that isn't on offer. */
   joinOffer(jobId: string): Promise<JoinOffer | null>;
+  /**
+   * The copy of a film already in the library that this rip of the same film is held
+   * behind, and the rip, to choose between. Null for any other job.
+   */
+  inTheWay(jobId: string): Promise<InTheWay | null>;
+  /**
+   * Put this rip in the place of the library's copy of its film, or keep both. While the
+   * disc is still copying the answer waits for it to finish (null takes it back); a rip
+   * in review is filed at once.
+   */
+  setIfFiled(jobId: string, how: IfFilmFiled | null): Promise<void>;
+  /** Rip a disc that was passed over because its film is already filed: now, or when it is next put in. */
+  ripAnyway(jobId: string): Promise<void>;
   /** Join a rip in review onto the end of the film already filed under its name. */
   joinPart(jobId: string): Promise<void>;
   discardJob(jobId: string): Promise<void>;
@@ -270,6 +285,9 @@ async function tauriBackend(): Promise<Backend> {
     joinHeld: (jobId, titleId, heldId, fileNow) =>
       invoke("join_held", { jobId, titleId, heldId, fileNow }),
     joinOffer: (jobId) => invoke("join_offer", { jobId }),
+    inTheWay: (jobId) => invoke("in_the_way", { jobId }),
+    setIfFiled: (jobId, how) => invoke("set_if_filed", { jobId, how }),
+    ripAnyway: (jobId) => invoke("rip_anyway", { jobId }),
     joinPart: (jobId) => invoke("join_part", { jobId }),
     discardJob: (jobId) => invoke("discard_job", { jobId }),
     doubtMatch: (jobId, doubted) => invoke("doubt_match", { jobId, doubted }),

@@ -80,10 +80,11 @@ pub fn length_secs(path: &Path) -> Option<u32> {
     probe(path).ok()?.duration_secs
 }
 
-/// True when the film filed at `filed` and a disc whose main title runs
-/// `disc_secs` are clearly different lengths. Unknown lengths say nothing.
-pub fn differs_in_length(filed: &Path, disc_secs: Option<u32>) -> bool {
-    match (length_secs(filed), disc_secs) {
+/// True when a filed film that runs `filed_secs` and a disc whose main
+/// title runs `disc_secs` are clearly different lengths. Unknown lengths
+/// say nothing.
+pub fn differs_in_length(filed_secs: Option<u32>, disc_secs: Option<u32>) -> bool {
+    match (filed_secs, disc_secs) {
         (Some(filed), Some(disc)) => filed.abs_diff(disc) > ANOTHER_PART_SECS,
         _ => false,
     }

@@ -787,6 +787,32 @@
   border-radius: 9px;
 }
 
+/* Two copies of one film, side by side, to choose between. */
+.copies {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+
+.copies > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.copies dt {
+  min-width: 108px;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+.copies dd {
+  margin: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
 .review__doubts {
   margin: 0;
   padding-left: 18px;

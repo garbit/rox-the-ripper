@@ -19,9 +19,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::from_discdb;
 use super::model::{
-    Activity, Blocker, DriveInfo, DriveStatus, Event, Job, JobKind, JobState, JoinOffer,
-    MovieChoice, Notice, NoticeKind, OnTheBox, Progress, ReviewReason, RippedTitle, Snapshot,
-    Stage, Status, SubtitleSearch, SubtitleStep, season_note,
+    Activity, Blocker, CopyFacts, DriveInfo, DriveStatus, Event, IfFilmFiled, InTheWay, Job,
+    JobKind, JobState, JoinOffer, MovieChoice, Notice, NoticeKind, OnTheBox, Progress,
+    ReviewReason, RippedTitle, Snapshot, Stage, Status, SubtitleSearch, SubtitleStep, season_note,
 };
 use super::pipeline::{
     self, DiscReader, FileProbe, FilingPlan, FromBackup, HeldFilm, Library, Pipeline,
@@ -399,6 +399,13 @@ struct Shared {
     /// Per drive, the label of a disc still in it after being dealt with,
     /// so it is not ripped again.
     handled: BTreeMap<u32, Handled>,
+    /// Drives whose disc a person asked to have ripped again: it is ripped
+    /// even if the library is found to hold its film already.
+    insisted: BTreeSet<u32>,
+    /// Labels of discs passed over because their film is in the library
+    /// already, which a person asked for all the same: ripped when next
+    /// put in.
+    wanted_anyway: BTreeSet<String>,
     /// Every drive as last seen, with its device and what it is doing.
     drives: BTreeMap<u32, DriveSlot>,
     /// Drives listed at least once this session.
@@ -655,6 +662,8 @@ impl Engine {
                     status: Status::default(),
                     busy: BTreeMap::new(),
                     handled: BTreeMap::new(),
+                    insisted: BTreeSet::new(),
+                    wanted_anyway: BTreeSet::new(),
                     drives: BTreeMap::new(),
                     seen: BTreeSet::new(),
                     connected: BTreeMap::new(),
@@ -837,19 +846,46 @@ impl Engine {
     }
 
     /// Rip the disc in drive number `drive` again even though it has been
-    /// dealt with, or the discs in every drive.
+    /// dealt with, or the discs in every drive. A disc passed over because
+    /// its film is already in the library is ripped this time: asking again
+    /// is how a person says they want this copy too.
     pub fn rip_again(&self, drive: Option<u32>) {
         let mut shared = self.lock();
-        match drive {
-            Some(index) => {
-                shared.handled.remove(&index);
-            }
-            None => shared.handled.clear(),
+        let asked: Vec<u32> = match drive {
+            Some(index) => vec![index],
+            None => shared.handled.keys().copied().collect(),
+        };
+        for index in asked {
+            shared.handled.remove(&index);
+            shared.insisted.insert(index);
         }
         // The disc has not moved, so the system's view has not changed.
         shared.quiet = None;
         drop(shared);
         self.inner.wake.notify_one();
+    }
+
+    /// Rip the disc of job `job_id` after all: one passed over because its
+    /// film is already in the library. If it is still in its drive it is
+    /// ripped now; otherwise when it is next put in. The rip then waits to
+    /// be told which copy to keep.
+    pub fn rip_anyway(&self, job_id: &str) -> Result<(), CommandError> {
+        let mut shared = self.lock();
+        let job = find_job(&mut shared.jobs, job_id)?;
+        if !passed_over_as_filed(job) {
+            return Err(CommandError::WrongState);
+        }
+        let (label, drive) = (job.label.clone(), job.drive);
+        if let Some(index) = drive
+            && shared.handled.get(&index).is_some_and(|h| h.label == label)
+        {
+            shared.handled.remove(&index);
+            shared.quiet = None;
+        }
+        shared.wanted_anyway.insert(label);
+        drop(shared);
+        self.inner.wake.notify_one();
+        Ok(())
     }
 
     /// Open a drive's tray on request: drive number `drive`, or the one the
@@ -943,6 +979,10 @@ impl Engine {
             job.review = None;
             job.target = None;
             job.error = None;
+            // Named afresh, so whatever was in the way of the old name and
+            // what was said about it no longer apply.
+            job.in_the_way = None;
+            job.if_filed = None;
             job.state = next;
             (job.clone(), leftovers)
         };
@@ -1110,6 +1150,70 @@ impl Engine {
                 && job.state == JobState::AwaitingPart
                 && job.choice.as_ref().is_some_and(|c| c.tmdb_id == film)
         })
+    }
+
+    /// The copy of a film already in the library that a rip of the same
+    /// film is held behind, beside what is known of the rip: for a film
+    /// still copying that was found to be filed already, and for one in
+    /// review because a file is filed under its name. `None` for any other
+    /// job. Reads both files, which can take a moment on a network share.
+    pub fn in_the_way(&self, job_id: &str) -> Option<InTheWay> {
+        let job = self.job(job_id)?;
+        if job.kind != Some(JobKind::Movie) {
+            return None;
+        }
+        match job.state {
+            JobState::Ripping => job.in_the_way,
+            JobState::NeedsReview if job.review == Some(ReviewReason::Conflict) => {
+                let path = job.target.clone()?;
+                Some(InTheWay {
+                    filed: CopyFacts::of_file(&path),
+                    rip: CopyFacts::of_file(job.main_file()?),
+                    path,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Say what to do with a rip of a film that is already in the library
+    /// as a different copy: put this one in its place, or keep both. While
+    /// the disc is still copying the answer is kept for when it is done
+    /// (`None` takes it back, and the rip then waits in review); for a rip
+    /// already in review for that reason, it is filed at once.
+    pub fn set_if_filed(&self, job_id: &str, how: Option<IfFilmFiled>) -> Result<(), CommandError> {
+        let (job, file_now) = {
+            let mut shared = self.lock();
+            if shared.joining.contains(job_id) {
+                return Err(CommandError::Joining);
+            }
+            let job = find_job(&mut shared.jobs, job_id)?;
+            if job.kind != Some(JobKind::Movie) {
+                return Err(CommandError::WrongState);
+            }
+            let file_now = match (job.state, how) {
+                (JobState::Ripping, _) if job.in_the_way.is_some() => false,
+                (JobState::NeedsReview, Some(_))
+                    if job.review == Some(ReviewReason::Conflict) && job.main_file().is_some() =>
+                {
+                    true
+                }
+                _ => return Err(CommandError::WrongState),
+            };
+            job.if_filed = how;
+            if file_now {
+                job.state = JobState::Moving;
+                job.review = None;
+                job.error = None;
+            }
+            (job.clone(), file_now)
+        };
+        self.persist();
+        self.emit(Event::Job(Box::new(job)));
+        if file_now {
+            self.inner.filing.notify_one();
+        }
+        Ok(())
     }
 
     /// What joining a rip onto the film in its way would involve, for a film
@@ -3616,17 +3720,47 @@ impl Engine {
             job.tv.clone_from(&prepared.tv);
         });
 
+        let insisted = {
+            let mut shared = self.lock();
+            let again = shared.insisted.remove(&drive.index);
+            shared.wanted_anyway.remove(&drive.disc_name) || again
+        };
         if let FilingPlan::AlreadyInLibrary { path } = &prepared.plan {
             // The same film at a clearly different length is not this disc
-            // again: it is another disc of the film, or another cut. That
-            // is ripped; filing then finds the file in its way and asks,
-            // and the rip can be joined onto it.
-            let disc_secs = main
-                .and_then(|id| scan.titles.iter().find(|t| t.id == id))
-                .and_then(|title| title.duration_secs);
-            if !(kind == JobKind::Movie && join::differs_in_length(path, disc_secs)) {
+            // again: it is another disc of the film, or another cut. With
+            // a sharper picture it is a better copy of it: the Blu-ray of
+            // a film filed from its DVD. Either is ripped, as is a disc a
+            // person asked for again; filing then finds the file in its
+            // way and asks what to do, unless they have said by then.
+            let title = main.and_then(|id| scan.titles.iter().find(|t| t.id == id));
+            let rip = CopyFacts {
+                height: title.and_then(picture_height),
+                size_bytes: title.and_then(|title| title.size_bytes),
+                duration_secs: title.and_then(|title| title.duration_secs),
+            };
+            let found = if kind == JobKind::Movie {
+                let filed = path.clone();
+                tokio::task::spawn_blocking(move || CopyFacts::of_file(&filed))
+                    .await
+                    .ok()
+            } else {
+                None
+            };
+            let wanted = found.is_some_and(|filed| {
+                insisted
+                    || rip.sharper_than(&filed)
+                    || join::differs_in_length(filed.duration_secs, rip.duration_secs)
+            });
+            let Some(filed) = found.filter(|_| wanted) else {
                 return Ok(Decision::AlreadyInLibrary(path.clone()));
-            }
+            };
+            self.update_job(id, |job| {
+                job.in_the_way = Some(InTheWay {
+                    path: path.clone(),
+                    filed,
+                    rip,
+                });
+            });
         }
 
         // Rip and verify: one `makemkvcon` run per title, or one for the lot.
@@ -4285,7 +4419,7 @@ impl Engine {
             .filter_map(|t| Some((t.title_id, t.file.clone()?, rebase(t.target.clone()?))))
             .collect();
         // Library files these titles take the place of, as a person asked.
-        let replaced: Vec<(u32, PathBuf)> = job
+        let mut replaced: Vec<(u32, PathBuf)> = job
             .titles
             .iter()
             .filter_map(|t| Some((t.title_id, rebase(t.replaces.clone()?))))
@@ -4312,6 +4446,43 @@ impl Engine {
                 job.finished_at = Some(unix_now());
             });
             return;
+        }
+        // A film the library holds another copy of, and a person's word on
+        // which to keep. Without their word the copy in the way stops the
+        // move below, and the rip waits in review.
+        let mut settled = None;
+        let film = moves
+            .iter()
+            .position(|(title_id, ..)| Some(*title_id) == job.main_title)
+            .or((moves.len() == 1).then_some(0));
+        if !into_shows && let (Some(how), Some(index)) = (job.if_filed, film) {
+            let (title_id, source, target) = moves[index].clone();
+            let (there, height) = tokio::task::spawn_blocking({
+                let (source, target) = (source.clone(), target.clone());
+                move || (already_filed(&target), CopyFacts::of_file(&source).height)
+            })
+            .await
+            .unwrap_or((None, None));
+            match (there, how, &job.choice) {
+                (Some(old), IfFilmFiled::Replace, _)
+                    if old.starts_with(&root) && old.parent() != Some(root.as_path()) =>
+                {
+                    replaced.push((title_id, old));
+                    settled = Some("Put in the place of the copy that was in the library.");
+                }
+                (Some(_), IfFilmFiled::KeepBoth, Some(choice)) => {
+                    let extension = source.extension().and_then(|e| e.to_str()).unwrap_or("mkv");
+                    moves[index].2 = MovieName {
+                        title: &choice.title,
+                        year: choice.year,
+                        tmdb_id: choice.tmdb_id,
+                        server: self.settings().media_server,
+                    }
+                    .file_path(&root, Some(&version_label(height)), extension);
+                    settled = Some("Filed beside the copy already in the library.");
+                }
+                _ => {}
+            }
         }
 
         let name = job.display_name();
@@ -4423,6 +4594,8 @@ impl Engine {
                         job.state = JobState::NeedsReview;
                         job.review = Some(ReviewReason::Conflict);
                         job.target = Some(existing);
+                        // Whatever was said did not clear the way: ask again.
+                        job.if_filed = None;
                     });
                     Some(Notice {
                         kind: NoticeKind::NeedsReview,
@@ -4466,6 +4639,8 @@ impl Engine {
             job.finished_at = Some(unix_now());
             if duplicate {
                 job.note = Some("An identical file was already in the library.".to_owned());
+            } else if let Some(settled) = settled {
+                job.note = Some(settled.to_owned());
             } else if job
                 .note
                 .as_deref()
@@ -4690,6 +4865,31 @@ fn can_say_film_during_rip(job: &Job) -> bool {
     job.kind == Some(JobKind::Tv)
         && !job.titles.is_empty()
         && job.titles.iter().all(|t| t.target.is_none())
+}
+
+/// True for a film's disc that was not ripped because the library already
+/// holds the film.
+fn passed_over_as_filed(job: &Job) -> bool {
+    job.state == JobState::Done
+        && job.kind == Some(JobKind::Movie)
+        && job.rip_started_at.is_none()
+        && job.titles.iter().all(|title| title.file.is_none())
+        && !job.joined
+}
+
+/// What a second copy of a film is called beside the first: by its
+/// picture, which is what tells a Blu-ray's copy from a DVD's.
+fn version_label(height: Option<u32>) -> String {
+    height.map_or_else(|| "Other copy".to_owned(), |height| format!("{height}p"))
+}
+
+/// The height in pixels of a title's picture, from MakeMKV's `1920x1080`.
+fn picture_height(title: &makemkv::Title) -> Option<u32> {
+    title
+        .streams
+        .iter()
+        .filter_map(|stream| stream.video_size.as_deref())
+        .find_map(|size| size.split_once('x')?.1.trim().parse().ok())
 }
 
 /// How long the title a rip left behind runs, when it is of a film's
@@ -5533,6 +5733,20 @@ mod tests {
             next_to_file(&jobs, &under(&["4-season"])).as_deref(),
             Some("1-film")
         );
+    }
+
+    #[test]
+    fn a_copy_is_sharper_only_when_both_pictures_are_known() {
+        let copy = |height| CopyFacts {
+            height,
+            ..CopyFacts::default()
+        };
+        assert!(copy(Some(1080)).sharper_than(&copy(Some(576))));
+        assert!(!copy(Some(576)).sharper_than(&copy(Some(576))));
+        assert!(!copy(Some(576)).sharper_than(&copy(Some(1080))));
+        assert!(!copy(Some(1080)).sharper_than(&copy(None)));
+        assert!(!copy(None).sharper_than(&copy(Some(576))));
+        assert_eq!(version_label(Some(1080)), "1080p");
     }
 
     #[test]
@@ -6405,6 +6619,109 @@ fi
             ));
             // Nothing asked for, nothing touched.
             assert!(!bench.engine.is_filing());
+        }
+
+        #[tokio::test]
+        async fn a_film_with_another_copy_filed_replaces_it_or_goes_beside_it_as_asked() {
+            const FILED: &str = "Film (2000) [tmdbid-7]/Film (2000) [tmdbid-7].mkv";
+            const OTHER: &str = "Other (2001) [tmdbid-8]/Other (2001) [tmdbid-8].mkv";
+            let rip = |staging: &Path, id: &str, film: (u64, &str, u32), in_the_way: PathBuf| {
+                let dir = staging.join(id);
+                fs::create_dir_all(&dir).unwrap();
+                let file = dir.join("title_t00.mkv");
+                fs::write(&file, format!("the blu-ray of {}", film.1)).unwrap();
+                fs::create_dir_all(in_the_way.parent().unwrap()).unwrap();
+                fs::write(&in_the_way, "the dvd").unwrap();
+                let mut job = Job::new(id.into(), "FILM".into(), dir, 1);
+                job.state = JobState::NeedsReview;
+                job.review = Some(ReviewReason::Conflict);
+                job.kind = Some(JobKind::Movie);
+                job.main_title = Some(0);
+                job.choice = Some(MovieChoice {
+                    tmdb_id: film.0,
+                    title: film.1.into(),
+                    year: Some(film.2),
+                    poster_path: None,
+                });
+                job.target = Some(in_the_way);
+                job.titles = vec![RippedTitle {
+                    replaces: None,
+                    title_id: 0,
+                    duration_secs: Some(7200),
+                    size_bytes: None,
+                    file: Some(file),
+                    target: None,
+                }];
+                job
+            };
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |movies, staging| {
+                    vec![
+                        rip(staging, "1-replace", (7, "Film", 2000), movies.join(FILED)),
+                        rip(staging, "2-both", (8, "Other", 2001), movies.join(OTHER)),
+                    ]
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let movies = bench.engine.settings().movies_dir;
+            let done = |id: &'static str| {
+                let bench = &bench;
+                async move {
+                    let wait = async {
+                        while job_named(bench, id).state != JobState::Done {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    };
+                    tokio::time::timeout(Duration::from_secs(20), wait)
+                        .await
+                        .unwrap_or_else(|_| panic!("{:?}", job_named(bench, id)));
+                    job_named(bench, id)
+                }
+            };
+
+            // Both copies are described, for a person to choose between.
+            let found = bench.engine.in_the_way("1-replace").unwrap();
+            assert_eq!(found.path, movies.join(FILED));
+            assert_eq!(found.filed.size_bytes, Some(7));
+            // Taking an answer back is only for a disc still copying.
+            assert!(matches!(
+                bench.engine.set_if_filed("1-replace", None),
+                Err(CommandError::WrongState)
+            ));
+
+            bench
+                .engine
+                .set_if_filed("1-replace", Some(IfFilmFiled::Replace))
+                .unwrap();
+            let job = done("1-replace").await;
+            assert_eq!(
+                fs::read_to_string(movies.join(FILED)).unwrap(),
+                "the blu-ray of Film"
+            );
+            assert_eq!(job.target, Some(movies.join(FILED)));
+            assert!(job.note.unwrap().starts_with("Put in the place"));
+            // The old copy is gone, with nothing left where it was put aside.
+            let left: Vec<_> = fs::read_dir(movies.join(FILED).parent().unwrap())
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.file_name())
+                .collect();
+            assert_eq!(left.len(), 1, "{left:?}");
+
+            bench
+                .engine
+                .set_if_filed("2-both", Some(IfFilmFiled::KeepBoth))
+                .unwrap();
+            let job = done("2-both").await;
+            assert_eq!(fs::read_to_string(movies.join(OTHER)).unwrap(), "the dvd");
+            let beside =
+                movies.join("Other (2001) [tmdbid-8]/Other (2001) [tmdbid-8] - Other copy.mkv");
+            assert_eq!(fs::read_to_string(&beside).unwrap(), "the blu-ray of Other");
+            assert_eq!(job.target, Some(beside));
+            bench.engine.shutdown();
         }
 
         #[tokio::test]
@@ -7550,6 +7867,66 @@ fi
             (177, "The Fisher King", 1991, Some(138));
         const FILED_AS: &str =
             "The Fisher King (1991) [tmdbid-177]/The Fisher King (1991) [tmdbid-177].mkv";
+
+        #[tokio::test]
+        async fn a_film_already_filed_is_ripped_when_asked_for_again_and_replaces_it_when_told() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |movies, _| {
+                    let filed = movies.join(FILED_AS);
+                    fs::create_dir_all(filed.parent().unwrap()).unwrap();
+                    fs::write(&filed, b"an earlier rip").unwrap();
+                    Vec::new()
+                },
+                |_| {},
+            );
+            let filed = bench.movies.join(FILED_AS);
+
+            // Left alone to begin with: the film is there, at no known
+            // difference in length or picture.
+            let skipped = bench.job_in(JobState::Done).await;
+            assert!(skipped.note.unwrap().contains("Already in the library"));
+            assert_eq!(fs::read(&filed).unwrap(), b"an earlier rip");
+
+            // Asked for all the same, it is ripped, and waits to be told
+            // which copy to keep.
+            let wait = async {
+                while bench.engine.lock().handled.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), wait)
+                .await
+                .unwrap();
+            // The tray has opened by now, so the asking is remembered for
+            // when the disc goes back in.
+            bench.engine.rip_anyway(&skipped.id).unwrap();
+            fs::write(bench.tools().join("disc-mark"), "second").unwrap();
+            fs::write(bench.tools().join("drives.txt"), DRIVES_INSERTED).unwrap();
+            let held = bench.job_in(JobState::NeedsReview).await;
+            assert_eq!(held.review, Some(ReviewReason::Conflict));
+            let known = held.in_the_way.unwrap();
+            assert_eq!(known.path, filed);
+            assert_eq!(known.rip.height, Some(576));
+            assert_eq!(fs::read(&filed).unwrap(), b"an earlier rip");
+
+            bench
+                .engine
+                .set_if_filed(&held.id, Some(IfFilmFiled::Replace))
+                .unwrap();
+            let wait = async {
+                while job_named(&bench, &held.id).state != JobState::Done {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), wait)
+                .await
+                .unwrap();
+            assert_ne!(fs::read(&filed).unwrap(), b"an earlier rip");
+            bench.engine.shutdown();
+        }
 
         #[tokio::test]
         async fn unlocking_once_reads_the_disc_once_and_rips_from_the_copy() {

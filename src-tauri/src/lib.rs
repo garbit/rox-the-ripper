@@ -13,9 +13,9 @@ use rox_core::identify::forgiving::forgiving_search;
 use rox_core::identify::opensubtitles::Allowance;
 use rox_core::identify::{Metadata, MetadataError, MovieSummary, SeriesSummary, TvMetadata};
 use rox_core::jobs::{
-    AppPaths, Engine, EpisodeAnswer, Event, FiledEpisode, Host, IfFiled, JoinOffer, MovieChoice,
-    Notice, NoticeKind, OnTheBox, Options, Preflight, Snapshot, SystemHost, ignore_dvd_autoplay,
-    preflight,
+    AppPaths, Engine, EpisodeAnswer, Event, FiledEpisode, Host, IfFiled, IfFilmFiled, InTheWay,
+    JoinOffer, MovieChoice, Notice, NoticeKind, OnTheBox, Options, Preflight, Snapshot, SystemHost,
+    ignore_dvd_autoplay, preflight,
 };
 use rox_core::legal;
 use rox_core::library::catalogue::{
@@ -629,6 +629,32 @@ async fn check_subtitle_account(app: State<'_, App>) -> CommandResult<Option<All
         .check_subtitle_account(&app.host)
         .await
         .map_err(text)
+}
+
+/// The copy of a film already in the library that a rip of that film is
+/// held behind, and the rip, for a person to choose between.
+#[tauri::command]
+async fn in_the_way(app: State<'_, App>, job_id: String) -> CommandResult<Option<InTheWay>> {
+    let engine = app.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.in_the_way(&job_id))
+        .await
+        .map_err(text)
+}
+
+/// Replace the library's copy of a film with this rip of it, or keep both.
+#[tauri::command]
+fn set_if_filed(
+    app: State<'_, App>,
+    job_id: String,
+    how: Option<IfFilmFiled>,
+) -> CommandResult<()> {
+    app.engine.set_if_filed(&job_id, how).map_err(text)
+}
+
+/// Rip a disc that was passed over because its film is already filed.
+#[tauri::command]
+fn rip_anyway(app: State<'_, App>, job_id: String) -> CommandResult<()> {
+    app.engine.rip_anyway(&job_id).map_err(text)
 }
 
 /// What joining a rip in review onto the film in its way would involve.
@@ -1524,6 +1550,9 @@ pub fn run() {
             subtitle_allowance,
             check_subtitle_account,
             join_offer,
+            in_the_way,
+            set_if_filed,
+            rip_anyway,
             join_part,
             hold_for_next_disc,
             can_join,

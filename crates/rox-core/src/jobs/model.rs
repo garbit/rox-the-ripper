@@ -1,7 +1,7 @@
 //! What the app is doing and has done: one job per disc, the drive loop's
 //! current activity, and the events sent to a user interface.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -96,6 +96,57 @@ pub struct JoinOffer {
     pub part_secs: Option<u32>,
     /// Whether MKVToolNix's `mkvmerge`, which does the joining, is installed.
     pub mkvmerge: bool,
+}
+
+/// What to do with a rip of a film when another copy of that film is
+/// already in the library: the same film from a DVD, say, when this disc is
+/// the Blu-ray.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IfFilmFiled {
+    /// Put this rip in the place of the library's copy, which goes once
+    /// this one is safely filed.
+    Replace,
+    /// File this rip beside the library's copy, as another version of the
+    /// film.
+    KeepBoth,
+}
+
+/// What can be said of one copy of a film without playing it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyFacts {
+    /// The picture's height in pixels: 576 or 480 for a DVD, 1080 for a
+    /// Blu-ray.
+    pub height: Option<u32>,
+    pub size_bytes: Option<u64>,
+    pub duration_secs: Option<u32>,
+}
+
+impl CopyFacts {
+    /// What a video file says of itself.
+    pub fn of_file(path: &Path) -> Self {
+        let info = crate::media::probe(path).ok();
+        Self {
+            height: info.as_ref().and_then(|info| info.height),
+            size_bytes: std::fs::metadata(path).ok().map(|meta| meta.len()),
+            duration_secs: info.and_then(|info| info.duration_secs),
+        }
+    }
+
+    /// True when this copy's picture is known to be larger than `other`'s.
+    pub fn sharper_than(&self, other: &Self) -> bool {
+        matches!((self.height, other.height), (Some(mine), Some(theirs)) if mine > theirs)
+    }
+}
+
+/// A copy of a film already in the library where a rip of that film would
+/// go, with what is known of each, for a person to choose between.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InTheWay {
+    pub path: PathBuf,
+    pub filed: CopyFacts,
+    /// This rip: as the disc describes it until it is copied.
+    pub rip: CopyFacts,
 }
 
 /// The film a job is filed as.
@@ -269,6 +320,15 @@ pub struct Job {
     /// they follow if that folder is changed before they are filed.
     #[serde(default)]
     pub library_root: Option<PathBuf>,
+    /// For a film found, before it was ripped, to be in the library
+    /// already as a different copy: that copy and this one.
+    #[serde(default)]
+    pub in_the_way: Option<InTheWay>,
+    /// What a person said to do about the copy of this film already in the
+    /// library. Until they say, the rip waits in review and nothing in the
+    /// library is touched.
+    #[serde(default)]
+    pub if_filed: Option<IfFilmFiled>,
 }
 
 impl Job {
@@ -311,6 +371,8 @@ impl Job {
             left_behind_secs: None,
             disc_hash: None,
             library_root: None,
+            in_the_way: None,
+            if_filed: None,
         }
     }
 

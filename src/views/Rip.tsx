@@ -5,6 +5,7 @@ import { SeriesPicker, type SeriesPick } from "../components/SeriesPicker";
 import type { IconName } from "../components/Icon";
 import { Icon } from "../components/Icon";
 import { JobRow, jobStatus } from "../components/JobRow";
+import { CopyWhileRipping, passedOver } from "../components/WhichCopy";
 import { Banner, Chip, ConfirmButton, Page, Poster, ProgressBar, RevealButton, useAction } from "../components/ui";
 import { demo, type Backend } from "../lib/backend";
 import { blockerCopy } from "../lib/copy";
@@ -179,6 +180,7 @@ export function Rip() {
 
       {!several && working.filter(canNameNow).map((job) => <NameWhileRipping key={job.id} job={job} bring />)}
       {!several && working.filter(canSayBoxNow).map((job) => <EpisodesOrFilm key={job.id} job={job} bring />)}
+      {!several && working.filter(asksWhichCopy).map((job) => <CopyWhileRipping key={job.id} job={job} bring />)}
 
       {filing.length > 0 && <FilingNow jobs={filing} progress={progress} />}
 
@@ -334,6 +336,7 @@ function DriveRow({
       />
       {job && canNameNow(job) && <NameWhileRipping job={job} />}
       {job && canSayBoxNow(job) && <EpisodesOrFilm job={job} />}
+      {job && asksWhichCopy(job) && <CopyWhileRipping job={job} />}
     </li>
   );
 }
@@ -578,6 +581,24 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
           ),
         };
       }
+      if (finished && passedOver(finished)) {
+        return {
+          disc: "done",
+          eyebrow: "Not ripped",
+          headline: `${name} is already in your library`,
+          detail: `So this disc wasn't ripped. If it's a better copy, or a different cut, rip it anyway and choose which to keep. ${takeOut}`,
+          brief: "Already in your library, so it wasn't ripped.",
+          wantsYou: true,
+          actions: (
+            <>
+              {tray}
+              <button type="button" className="btn" disabled={busy} onClick={run(() => backend.ripAnyway(finished.id))}>
+                Rip it anyway
+              </button>
+            </>
+          ),
+        };
+      }
       return {
         disc: "done",
         eyebrow: "Finished",
@@ -661,6 +682,11 @@ function canNameNow(job: Job): boolean {
 }
 
 /** Episodes the app couldn't place, still ripping: the season and disc number off the box can be given now. */
+/** A film still copying that the library already has as another copy: which to keep can be said now. */
+function asksWhichCopy(job: Job): boolean {
+  return job.state === "ripping" && job.kind === "movie" && job.in_the_way != null && !job.doubted;
+}
+
 function canSayBoxNow(job: Job): boolean {
   return job.state === "ripping" && job.kind === "tv" && job.titles.every((t) => !t.target);
 }
@@ -819,7 +845,9 @@ function lastDisc(jobs: Job[], drive: number | undefined, several: boolean): Job
 
 /** How the last disc went, in a line: its name, where it stands, and the one thing to do about it. */
 function LastDisc({ job }: { job: Job }) {
-  const { state, go } = useApp();
+  const { state, go, backend } = useApp();
+  const anyway = useAction();
+  const [asked, setAsked] = useState(false);
   const status = jobStatus(job, state.progress[job.id]);
   return (
     <span className="lastdisc">
@@ -831,6 +859,21 @@ function LastDisc({ job }: { job: Job }) {
         {status.label}
       </Chip>
       {job.state === "done" && job.target && <RevealButton path={job.target} label="Show" />}
+      {/* Passed over because the film is filed already: the tray is open by now, so this is for when it goes back in. */}
+      {passedOver(job) &&
+        (asked ? (
+          <span className="muted">Put it back in and it's ripped this time.</span>
+        ) : (
+          <button
+            type="button"
+            className="btn btn--sm"
+            disabled={anyway.busy}
+            title="Rip this disc even though the film is in your library, then choose which copy to keep"
+            onClick={() => void anyway.run(() => backend.ripAnyway(job.id)).then((ok) => ok && setAsked(true))}
+          >
+            Rip it anyway
+          </button>
+        ))}
       {job.state === "needs_review" && (
         <button type="button" className="btn btn--sm" onClick={() => go("review", job.id)}>
           Review

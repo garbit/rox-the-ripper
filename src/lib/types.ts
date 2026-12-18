@@ -58,6 +58,25 @@ export interface MovieCandidate {
 }
 
 /** What joining a rip onto the film already filed under its name involves. */
+/** What to do with a rip of a film when another copy of it is already in the library. */
+export type IfFilmFiled = "replace" | "keep_both";
+
+/** What can be said of one copy of a film without playing it. */
+export interface CopyFacts {
+  /** The picture's height in pixels: 576 or 480 for a DVD, 1080 for a Blu-ray. */
+  height: number | null;
+  size_bytes: number | null;
+  duration_secs: number | null;
+}
+
+/** A copy of a film already in the library where a rip of that film would go. */
+export interface InTheWay {
+  path: string;
+  filed: CopyFacts;
+  /** This rip: as the disc describes it until it is copied. */
+  rip: CopyFacts;
+}
+
 export interface JoinOffer {
   /** How long the film in the library runs now. */
   film_secs: number | null;
@@ -156,6 +175,10 @@ export interface Job {
   on_the_box?: OnTheBox | null;
   /** How long a film-length title left out of the rip runs, when it runs well beyond every title chosen. */
   left_behind_secs?: number | null;
+  /** A film found, before it was ripped, to be in the library already as a different copy. */
+  in_the_way?: InTheWay | null;
+  /** What a person said to do about the copy already in the library. */
+  if_filed?: IfFilmFiled | null;
   /** TheDiscDB's fingerprint of the disc, kept even with the lookup off. */
   disc_hash?: string | null;
 }

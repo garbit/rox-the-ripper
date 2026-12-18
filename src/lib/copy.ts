@@ -57,7 +57,9 @@ export function reviewExplanation(job: Job): string {
     case "next_part":
       return "This disc was named as a film whose earlier disc is waiting here for its next one, so it wasn't filed as a film of its own. Join it on below. If it's really something else, pick the film it is.";
     case "conflict":
-      return "The library already has a file under this film's name, and it isn't the same as this rip. Nothing was replaced. If this is the next disc of the same film, join it on below. Otherwise change the film, or discard this rip.";
+      return job.kind === "movie"
+        ? "The library already has a file under this film's name, and it isn't the same as this rip. Nothing was replaced. If this is a better copy of the same film, put it in the other's place or keep both below. If it's the next disc of a film that came on several, join it on. Otherwise change the film, or discard this rip."
+        : "The library already has a file under this name, and it isn't the same as this rip. Nothing was replaced. Change what it is, or discard this rip.";
     default:
       return "This rip needs you to say what it is.";
   }

@@ -28,6 +28,12 @@ pub struct MediaInfo {
     pub frame_rate: Option<f64>,
     pub audio_tracks: u32,
     pub subtitle_tracks: u32,
+    /// The picture's size in pixels: 576 or 480 high for a DVD, 1080 for a
+    /// Blu-ray.
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
 }
 
 impl MediaInfo {
@@ -74,8 +80,14 @@ fn probe_matroska(path: &Path) -> Result<MediaInfo, ProbeError> {
         .map(|frame| 1.0 / frame.as_secs_f64())
         .filter(|rate| rate.is_finite() && *rate > 0.0)
         .map(|rate| (rate * 1000.0).round() / 1000.0);
+    let picture = parsed.tracks.iter().find_map(|t| match &t.settings {
+        matroska::Settings::Video(video) => Some((video.pixel_width, video.pixel_height)),
+        _ => None,
+    });
 
     Ok(MediaInfo {
+        width: picture.map(|(width, _)| width as u32),
+        height: picture.map(|(_, height)| height as u32),
         duration_secs: parsed
             .info
             .duration
@@ -120,8 +132,15 @@ fn probe_mp4(path: &Path) -> Result<MediaInfo, ProbeError> {
         .map(mp4::Mp4Track::frame_rate)
         .find(|rate| rate.is_finite() && *rate > 0.0)
         .map(|rate| (rate * 1000.0).round() / 1000.0);
+    let picture = parsed
+        .tracks()
+        .values()
+        .find(|t| t.track_type().is_ok_and(|k| k == mp4::TrackType::Video))
+        .map(|t| (u32::from(t.width()), u32::from(t.height())));
 
     Ok(MediaInfo {
+        width: picture.map(|(width, _)| width),
+        height: picture.map(|(_, height)| height),
         duration_secs: Some(parsed.duration().as_secs_f64().round() as u32)
             .filter(|secs| *secs > 0),
         title: parsed
@@ -159,6 +178,7 @@ mod tests {
         assert_eq!(info.chapters, 2);
         assert_eq!(info.frame_rate, Some(25.0));
         assert_eq!(info.audio_tracks, 0);
+        assert_eq!((info.width, info.height), (Some(64), Some(48)));
         assert!(info.is_complete());
     }
 
@@ -190,6 +210,7 @@ mod tests {
         assert_eq!(info.title.as_deref(), Some("Test Film"));
         assert_eq!(info.frame_rate, Some(25.0));
         assert_eq!(info.audio_tracks, 1);
+        assert_eq!((info.width, info.height), (Some(64), Some(48)));
         assert!(info.is_complete());
         // The same reader serves the other MP4-family extensions.
         assert_eq!(extension_of(Path::new("a.M4V")).as_deref(), Some("m4v"));
