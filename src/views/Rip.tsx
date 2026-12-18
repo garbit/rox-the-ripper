@@ -1016,20 +1016,23 @@ function NameWhileRipping({
     ? state.jobs.find((other) => other.state === "awaiting_part" && other.choice?.tmdb_id === picked.tmdb_id)
     : undefined;
 
-  // The disc's longest title, when it runs well beyond anything being copied.
-  const longestCopied = Math.max(0, ...job.titles.map((t) => t.duration_secs ?? 0));
-  const leftBehind =
-    job.longest_on_disc_secs != null && longestCopied * 5 < job.longest_on_disc_secs * 4
-      ? job.longest_on_disc_secs
-      : null;
+  // A film-length title left out of the copy: whatever is picked, this copy is not filed as the film.
+  const leftBehind = onTv ? (job.left_behind_secs ?? null) : null;
 
-  const heading = !picked ? "Which film is this?" : waiting ? "The next disc of a film that's waiting" : "This disc's film";
+  const heading =
+    !picked || leftBehind != null
+      ? "Which film is this?"
+      : waiting
+        ? "The next disc of a film that's waiting"
+        : "This disc's film";
 
   return (
     <section className="namenow" ref={box}>
       <div className="namenow__head">
         <h2>{heading}</h2>
-        {!picked && <p className="muted">Pick it now and RoxTheRipper carries on from there when the copy finishes.</p>}
+        {!picked && leftBehind == null && (
+          <p className="muted">Pick it now and RoxTheRipper carries on from there when the copy finishes.</p>
+        )}
       </div>
       {action.error && <Banner tone="err">{action.error}</Banner>}
       <FilmPicker
@@ -1040,7 +1043,7 @@ function NameWhileRipping({
         limit={6}
         disabled={action.busy}
       />
-      {onTv && leftBehind != null && (
+      {leftBehind != null && (
         <Banner tone="warn">
           The film itself isn't being copied. The disc's longest title runs {runtime(leftBehind)} and was left out, so
           this copy will wait in Needs review whatever is picked here.
@@ -1052,13 +1055,13 @@ function NameWhileRipping({
           deleted.
         </p>
       )}
-      {picked && waiting && (
+      {picked && waiting && leftBehind == null && (
         <p className="namenow__note">
           The first disc of {picked.title} is waiting. When this copy finishes, you'll be asked to join this disc onto
           it.
         </p>
       )}
-      {picked && !waiting && (
+      {picked && !waiting && leftBehind == null && (
         <div className="namenow__then">
           <h3>When the copy finishes</h3>
           <ul className="choices">

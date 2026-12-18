@@ -28,7 +28,7 @@ use super::pipeline::{
     PipelineError, PipelineEvent, Ripped, SCAN_LOG_FILE, Tray, check_running_time,
 };
 use super::store;
-use crate::classify::{DiscKind, TitleFacts, classify};
+use crate::classify::{DiscKind, DropReason, MIN_FEATURE_SECS, TitleFacts, classify};
 use crate::fsutil::{Access, write_atomic};
 use crate::identify::SeriesCandidate;
 use crate::identify::dialogue::Spoken;
@@ -1923,7 +1923,7 @@ impl Engine {
                 return Err(CommandError::NoSeries);
             }
             job.on_the_box = Some(said);
-            if ripping && job.chosen_during_rip {
+            if job.chosen_during_rip {
                 // The numbers off the box say it is TV after all.
                 job.chosen_during_rip = false;
                 job.keep_for_next_disc = false;
@@ -3223,6 +3223,20 @@ impl Engine {
                         job.kind = Some(JobKind::Tv);
                         job.main_title = None;
                     }
+                    // Named as a film, which could not be made of what was
+                    // copied (see [`film_said_during_rip`]).
+                    if let Some(film) = job.choice.clone().filter(|_| said_to_be_a_film(job)) {
+                        job.keep_for_next_disc = false;
+                        let why = if job.left_behind_secs.is_some() {
+                            "the disc's longest title was left out"
+                        } else {
+                            "its longest title did not come off the disc"
+                        };
+                        job.note = Some(format!(
+                            "Named as {} while it copied, but {why}, so it was not filed as that film.",
+                            film.title
+                        ));
+                    }
                 });
                 // A TV disc that could not be placed alone may be placed by
                 // what the person said, or with the series' other discs
@@ -3548,11 +3562,31 @@ impl Engine {
             .filter(|found| found.confident())
             .and_then(|found| Some((found.series()?, found.season?)))
             .map(|(series, season)| season_note(series, season));
+        // A title that is the others played in a row, or one of them over
+        // again, is nothing the rip has missed.
+        let repeats = |id: u32| {
+            prepared
+                .classification
+                .dropped
+                .iter()
+                .any(|(dropped, why)| {
+                    *dropped == id && matches!(why, DropReason::PlayAll | DropReason::Duplicate)
+                })
+        };
+        let longest = |chosen: bool| {
+            scan.titles
+                .iter()
+                .filter(|t| prepared.titles.contains(&t.id) == chosen && !repeats(t.id))
+                .filter_map(|t| t.duration_secs)
+                .max()
+                .unwrap_or(0)
+        };
+        let left_behind = left_behind_secs(longest(true), longest(false));
         self.update_job(id, |job| {
             job.disc_name.clone_from(&scan.name);
             job.kind = Some(kind);
             job.main_title = main;
-            job.longest_on_disc_secs = scan.titles.iter().filter_map(|t| t.duration_secs).max();
+            job.left_behind_secs = left_behind;
             job.titles = prepared
                 .titles
                 .iter()
@@ -4658,28 +4692,32 @@ fn can_say_film_during_rip(job: &Job) -> bool {
         && job.titles.iter().all(|t| t.target.is_none())
 }
 
-/// True when the disc's longest title runs well beyond every title chosen
-/// for ripping: a film read as TV by its extras, with the film left out.
-fn left_the_longest_behind(job: &Job) -> bool {
-    let chosen = job
-        .titles
-        .iter()
-        .filter_map(|t| t.duration_secs)
-        .max()
-        .unwrap_or(0);
-    job.longest_on_disc_secs
-        .is_some_and(|longest| u64::from(chosen) * 5 < u64::from(longest) * 4)
+/// How long the title a rip left behind runs, when it is of a film's
+/// length and well beyond the longest title chosen for ripping: a film read
+/// as TV by its extras, with the film left out. An episode a little longer
+/// than the rest, set aside as an extra, is no film.
+fn left_behind_secs(longest_chosen: u32, longest_left_out: u32) -> Option<u32> {
+    (longest_left_out >= MIN_FEATURE_SECS
+        && u64::from(longest_chosen) * 5 < u64::from(longest_left_out) * 4)
+        .then_some(longest_left_out)
+}
+
+/// True for a disc read as TV that a person has said, while it ripped, is a
+/// film: it is not to be placed as episodes, whatever becomes of it.
+fn said_to_be_a_film(job: &Job) -> bool {
+    job.kind == Some(JobKind::Tv) && job.chosen_during_rip && job.choice.is_some()
 }
 
 /// Make a finished rip that was read as TV into the film a person named
 /// while it was copying. The longest title is the film; the others are
 /// dropped from the job and their files returned, to be deleted. `None`,
 /// with the job untouched, when no film was named, or the longest title was
-/// not ripped, or the disc holds a title much longer than any that was
-/// chosen for ripping: what is left is then not known to be the film.
+/// not ripped, or the disc holds a film-length title much longer than any
+/// that was chosen for ripping: what is left is then not known to be the
+/// film.
 fn film_said_during_rip(job: &mut Job) -> Option<Vec<PathBuf>> {
     if !(can_say_film_during_rip(job) && job.chosen_during_rip && job.choice.is_some())
-        || left_the_longest_behind(job)
+        || job.left_behind_secs.is_some()
     {
         return None;
     }
@@ -4731,6 +4769,7 @@ fn in_a_set(job: &Job) -> bool {
     job.state == JobState::NeedsReview
         && job.review == Some(ReviewReason::Tv)
         && job.kind == Some(JobKind::Tv)
+        && !said_to_be_a_film(job)
         && job.titles.iter().any(|t| t.file.is_some())
         && series_of(job).is_some()
 }
@@ -5620,12 +5659,35 @@ mod tests {
         // The disc's film was not among the titles chosen: the longest of
         // its extras is not filed in its place.
         job.titles = vec![title(2, 2504, true), title(6, 2578, true)];
-        job.longest_on_disc_secs = Some(8177);
+        job.left_behind_secs = left_behind_secs(2578, 8177);
+        assert_eq!(job.left_behind_secs, Some(8177));
         let before = job.clone();
         assert_eq!(film_said_during_rip(&mut job), None);
         assert_eq!(job, before);
-        job.longest_on_disc_secs = Some(2600);
+        // Nor is it placed as episodes with the series' other discs.
+        job.state = JobState::NeedsReview;
+        job.review = Some(ReviewReason::Tv);
+        job.on_the_box = Some(OnTheBox {
+            series_id: Some(1),
+            season: 1,
+            disc: Some(1),
+        });
+        assert!(!in_a_set(&job));
+        job.chosen_during_rip = false;
+        assert!(in_a_set(&job));
+        job.chosen_during_rip = true;
+        job.on_the_box = None;
+        job.state = JobState::Ripping;
+        job.review = None;
+        job.left_behind_secs = None;
         assert!(film_said_during_rip(&mut job.clone()).is_some());
+
+        // A title a little longer than those chosen is no film left behind,
+        // nor is an episode set aside as an extra, short of a film's length.
+        assert_eq!(left_behind_secs(2578, 2600), None);
+        assert_eq!(left_behind_secs(2520, 3300), None);
+        assert_eq!(left_behind_secs(2520, 3600), Some(3600));
+        assert_eq!(left_behind_secs(6000, 7000), None);
 
         // Episodes that were placed before the rip are not in question.
         job.titles = vec![title(0, 1500, true)];

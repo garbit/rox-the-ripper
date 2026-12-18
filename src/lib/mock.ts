@@ -12,6 +12,7 @@
 //   yet accepted), naming (a disc it couldn't name,
 //   asking which film it is while it copies), episodes (TV episodes it
 //   couldn't place, asking for the season and disc number while they copy),
+//   extras (a film read as TV by two featurettes, with the film left out),
 //   drives (three drives, one ripping), parts (the second disc of a film
 //   waiting in review to be joined on; `&mkvtoolnix=no` for it not installed), demo (the website's demo: a disc goes
 //   in by itself and is filed in about half a minute)
@@ -618,21 +619,30 @@ export function mockBackend(): Backend {
       setTimeout(() => playDisc("ripping", true), 0);
       break;
     case "episodes":
+    case "extras": {
       // Episodes it couldn't place, copying: the season and disc number can be given now.
+      // Or what it took for episodes: a film's two featurettes, the film itself left out.
+      const extras = scene === "extras";
       setTimeout(() => {
         putJob({
           ...job("episodes", 0, {
             state: "ripping",
             kind: "tv",
             main_title: null,
-            label: "LONE_RANGER",
-            disc_name: "The Lone Ranger",
-            titles: [0, 1, 2, 3].map((i) => ({ title_id: i, duration_secs: 1500 + i * 7, size_bytes: 1_300_000_000, file: null })),
+            label: extras ? "THE_GENERAL" : "LONE_RANGER",
+            disc_name: extras ? "The General" : "The Lone Ranger",
+            titles: (extras ? [2, 6] : [0, 1, 2, 3]).map((i) => ({
+              title_id: i,
+              duration_secs: (extras ? 2500 : 1500) + i * 7,
+              size_bytes: 1_300_000_000,
+              file: null,
+            })),
+            left_behind_secs: extras ? 79 * 60 : null,
             tv: {
-              candidates: [{ series: { id: 31179, name: "The Lone Ranger", year: 1949 }, title_score: 1 }],
+              candidates: extras ? [] : [{ series: { id: 31179, name: "The Lone Ranger", year: 1949 }, title_score: 1 }],
               season: null,
               assignments: [],
-              doubts: ["season_unknown"],
+              doubts: [extras ? "no_series" : "season_unknown"],
             },
           }),
           created_at: NOW,
@@ -645,8 +655,8 @@ export function mockBackend(): Backend {
             stage: "rip",
             task: "Saving to MKV file",
             fraction: 0.37,
-            title_index: 2,
-            title_count: 4,
+            title_index: extras ? 1 : 2,
+            title_count: extras ? 2 : 4,
             eta_secs: 1100,
             elapsed_secs: 640,
             phase_fraction: 0.37,
@@ -655,6 +665,7 @@ export function mockBackend(): Backend {
         });
       }, 0);
       break;
+    }
     case "unlocking":
       // A disc whose keys take MakeMKV minutes to work out: it stays here.
       setTimeout(() => {

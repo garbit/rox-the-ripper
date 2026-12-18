@@ -57,7 +57,8 @@ pub struct Classification {
     pub dropped: Vec<(u32, DropReason)>,
 }
 
-const MIN_FEATURE_SECS: u32 = 60 * 60;
+/// The shortest a film runs.
+pub(crate) const MIN_FEATURE_SECS: u32 = 60 * 60;
 const TV_MEDIAN_RANGE_SECS: std::ops::RangeInclusive<u32> = (18 * 60)..=(75 * 60);
 const CLUSTER_TOLERANCE: f64 = 0.20;
 const MAX_ALTERNATES: usize = 2;
@@ -183,6 +184,11 @@ fn decide(live: &[&TitleFacts], dropped: &mut Vec<(u32, DropReason)>) -> DiscKin
     let dominant_feature =
         longest.duration_secs >= MIN_FEATURE_SECS && longest.duration_secs >= second * 2;
 
+    // A film's disc often carries a few featurettes of about the same
+    // length, which look like episodes. They are not, when a feature beside
+    // them holds more than all of them put together.
+    let cluster = cluster.filter(|cluster| !outweighed_by_a_feature(cluster, live));
+
     if dominant_feature {
         // A feature plus three or more episode-like titles could be a TV disc
         // with a feature-length pilot. Do not guess.
@@ -195,11 +201,6 @@ fn decide(live: &[&TitleFacts], dropped: &mut Vec<(u32, DropReason)>) -> DiscKin
             alternates: Vec::new(),
         };
     }
-
-    // A film's disc often carries a few featurettes of about the same
-    // length, which look like episodes. They are not, when a feature beside
-    // them holds more than all of them put together.
-    let cluster = cluster.filter(|cluster| !outweighed_by_a_feature(cluster, live));
 
     if let Some(cluster) = cluster {
         let lo = (f64::from(cluster.median) * 2.0 * (1.0 - CLUSTER_TOLERANCE)) as u32;
@@ -252,10 +253,11 @@ fn decide(live: &[&TitleFacts], dropped: &mut Vec<(u32, DropReason)>) -> DiscKin
     // Another cut of a film is about the film's size. A feature-length
     // title a fraction of it is something else: the film again as a small
     // picture inside a commentary, say.
-    let largest = features.iter().filter_map(|t| t.size_bytes).max();
+    // A size of nothing is a size that was not reported.
+    let largest = features.iter().filter_map(|t| known_size(t)).max();
     let features: Vec<&TitleFacts> = features
         .into_iter()
-        .filter(|t| match (t.size_bytes, largest) {
+        .filter(|t| match (known_size(t), largest) {
             (Some(size), Some(largest)) => size.saturating_mul(ALTERNATE_SIZE_SHARE) >= largest,
             _ => true,
         })
@@ -275,27 +277,39 @@ fn decide(live: &[&TitleFacts], dropped: &mut Vec<(u32, DropReason)>) -> DiscKin
 /// the largest feature-length title.
 const ALTERNATE_SIZE_SHARE: u64 = 3;
 
+/// A title's size, when one was reported.
+fn known_size(title: &TitleFacts) -> Option<u64> {
+    title.size_bytes.filter(|size| *size > 0)
+}
+
 /// True when a feature-length title, too long to be a double episode, holds
-/// half as much again as every title of the cluster put together. Such a
-/// title is not the episodes played in a row, which would be about their
-/// size, nor a pilot, which is recorded like the episodes: it is a film,
-/// and the cluster is its extras. Nothing is concluded from unknown sizes.
+/// half as much again as every title of the cluster put together, and half
+/// as much again for each second it runs. Such a title is not the episodes
+/// played in a row, which would be about their size, nor a pilot or a
+/// special, which is recorded like the episodes: it is a film, and the
+/// cluster is its extras. Nothing is concluded from unknown sizes.
 fn outweighed_by_a_feature(cluster: &Cluster, live: &[&TitleFacts]) -> bool {
-    let members: Option<Vec<u64>> = live
+    let members: Option<Vec<(u64, u32)>> = live
         .iter()
         .filter(|t| cluster.members.contains(&t.id))
-        .map(|t| t.size_bytes.filter(|size| *size > 0))
+        .map(|t| Some((known_size(t)?, t.duration_secs)))
         .collect();
     let Some(members) = members else {
         return false;
     };
-    let together: u64 = members.iter().sum();
+    let together: u64 = members.iter().map(|(size, _)| size).sum();
+    let running: u64 = members.iter().map(|(_, secs)| u64::from(*secs)).sum();
     let double = f64::from(cluster.median) * 2.0 * (1.0 + CLUSTER_TOLERANCE);
     live.iter().any(|t| {
         t.duration_secs >= MIN_FEATURE_SECS
             && f64::from(t.duration_secs) > double
-            && t.size_bytes
-                .is_some_and(|size| size.saturating_mul(2) > together.saturating_mul(3))
+            && known_size(t).is_some_and(|size| {
+                let heavier = size.saturating_mul(2) > together.saturating_mul(3);
+                // Bytes for each second, compared without dividing.
+                let denser = u128::from(size) * u128::from(running) * 2
+                    > u128::from(together) * u128::from(t.duration_secs) * 3;
+                heavier && denser
+            })
     })
 }
 
@@ -420,6 +434,55 @@ mod tests {
         // recaps, which the sum of their lengths does not give away.
         let c = classify(&titles(&[44.0, 43.0, 45.0, 140.0, 137.0]));
         assert!(matches!(c.kind, DiscKind::Tv { ref episodes, .. } if episodes == &[0, 1, 2]));
+    }
+
+    #[test]
+    fn two_episodes_stay_tv_beside_long_titles_recorded_like_them() {
+        // Only two episodes, so a long title holds more than both: it is
+        // still recorded as they are, and no film.
+        let c = classify(&titles(&[44.0, 45.0, 140.0, 137.0]));
+        assert!(matches!(c.kind, DiscKind::Tv { ref episodes, .. } if episodes == &[0, 1]));
+        // Two episodes, a double episode and a feature-length special.
+        let c = classify(&titles(&[22.0, 22.5, 44.0, 80.0]));
+        assert_eq!(
+            c.kind,
+            DiscKind::Tv {
+                episodes: vec![0, 1, 2],
+                doubles: vec![2],
+                long: vec![],
+            }
+        );
+    }
+
+    #[test]
+    fn a_film_far_longer_than_its_featurettes_is_a_film_however_many_there_are() {
+        // The film is twice the length of anything else, and three
+        // featurettes of one length sit beside it at a fraction of its size.
+        let mut t = titles(&[136.0, 42.0, 41.0, 43.0]);
+        t[0].size_bytes = Some(28_000_000_000);
+        for featurette in &mut t[1..] {
+            featurette.size_bytes = Some(2_000_000_000);
+        }
+        assert_eq!(
+            classify(&t).kind,
+            DiscKind::Movie {
+                main: 0,
+                alternates: vec![]
+            }
+        );
+    }
+
+    #[test]
+    fn a_cut_whose_size_was_not_reported_is_still_a_cut() {
+        let mut t = titles(&[136.0, 131.0]);
+        t[0].size_bytes = Some(0);
+        assert_eq!(
+            classify(&t).kind,
+            DiscKind::Movie {
+                main: 0,
+                alternates: vec![1]
+            }
+        );
     }
 
     #[test]
