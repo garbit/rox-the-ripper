@@ -78,7 +78,8 @@ pub fn check_library_root(root: &Path) -> Result<(), MoveError> {
 
 /// Move `source` to `dest`, which must be inside `library_root`.
 ///
-/// `on_progress(done, total)` is called with byte counts during a cross-volume copy.
+/// `on_progress(done, total)` says how far a cross-volume copy has got, out of
+/// the file's size: copying is the first half, checking the copy the second.
 pub fn move_into_library(
     source: &Path,
     library_root: &Path,
@@ -249,8 +250,21 @@ fn copy_verify_place(
     let _ = fs::remove_file(&part);
 
     let result = (|| -> Result<(), MoveError> {
-        let source_hash = copy_hashing(source, &part, on_progress, stop)?;
-        if hash_file(&part, stop)? != source_hash {
+        // The copy is half the work: reading it back to check it takes as
+        // long again, and over a network that is many minutes. Reported as
+        // one run, so nothing sits at 100% looking stuck (2026-12-18).
+        let source_hash = copy_hashing(
+            source,
+            &part,
+            &mut |done, total| on_progress(done / 2, total),
+            stop,
+        )?;
+        let total = fs::metadata(source)?.len();
+        let copy_hash = hash_file(&part, stop, &mut |read| {
+            on_progress((total / 2 + read / 2).min(total), total);
+        })?;
+        on_progress(total, total);
+        if copy_hash != source_hash {
             return Err(MoveError::VerifyFailed(dest.to_owned()));
         }
         match place_without_replacing(&part, dest)? {
@@ -306,10 +320,15 @@ fn copy_hashing(
     Ok(hasher.finalize().into())
 }
 
-fn hash_file(path: &Path, stop: &dyn Fn() -> bool) -> Result<Hash, MoveError> {
+fn hash_file(
+    path: &Path,
+    stop: &dyn Fn() -> bool,
+    on_read: &mut dyn FnMut(u64),
+) -> Result<Hash, MoveError> {
     let mut input = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; COPY_BUFFER];
+    let mut read = 0u64;
     loop {
         if stop() {
             return Err(MoveError::Stopped);
@@ -319,6 +338,8 @@ fn hash_file(path: &Path, stop: &dyn Fn() -> bool) -> Result<Hash, MoveError> {
             break;
         }
         hasher.update(&buffer[..n]);
+        read += n as u64;
+        on_read(read);
     }
     Ok(hasher.finalize().into())
 }
@@ -342,7 +363,7 @@ fn same_contents(a: &Path, b: &Path, stop: &dyn Fn() -> bool) -> Result<bool, Mo
     if fs::metadata(a)?.len() != fs::metadata(b)?.len() {
         return Ok(false);
     }
-    Ok(hash_file(a, stop)? == hash_file(b, stop)?)
+    Ok(hash_file(a, stop, &mut |_| {})? == hash_file(b, stop, &mut |_| {})?)
 }
 
 #[cfg(test)]
@@ -556,7 +577,15 @@ mod tests {
         assert!(!part_path(&dest).exists());
         let total = contents.len() as u64;
         assert_eq!(reports.last(), Some(&(total, total)));
-        assert!(reports.len() >= 4);
+        assert!(reports.len() >= 8, "the copy and the check both report");
+        assert!(reports.is_sorted(), "it never goes backwards");
+        // The copy alone is half the work: the check still to come is not
+        // spent at 100%.
+        let copied = reports
+            .iter()
+            .filter(|(done, _)| *done <= total / 2)
+            .count();
+        assert!(copied >= 4 && copied < reports.len() - 3);
     }
 
     #[test]
