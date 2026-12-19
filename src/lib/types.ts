@@ -530,6 +530,8 @@ export interface VideoFile {
   size_bytes: number;
   duration_secs: number | null;
   added_unix: number;
+  /** The picture's height in pixels: 480 or 576 from a DVD, 1080 from a Blu-ray. */
+  height?: number | null;
 }
 
 export interface FilmEntry extends NameParts {

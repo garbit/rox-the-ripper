@@ -19,6 +19,8 @@ import type {
 
 type Tab = "all" | "films" | "shows";
 type Sort = "title" | "added" | "year";
+/** Which discs to show: any, or only what came from one kind. */
+type Disc = "any" | "bluray" | "dvd";
 
 /** A film or a show, with what every list needs about it worked out once. */
 type Item =
@@ -33,6 +35,8 @@ interface Common {
   added: number;
   bytes: number;
   identified: boolean;
+  /** What it was ripped from, told from its sharpest file; null when no file says. */
+  disc: "bluray" | "dvd" | null;
 }
 
 // Kept between visits: reading a big library takes a moment. `readAt` is the
@@ -70,7 +74,11 @@ function ep(n: number): string {
 function itemsOf(view: CatalogueView): Item[] {
   const common = (entry: FilmEntry | ShowEntry, key: string, details?: Details): Common => {
     const files = filesOf(entry);
+    // A DVD's picture is 480 or 576 high and a Blu-ray's 1080 or more. An
+    // item with both counts as the Blu-ray it can be watched as.
+    const height = Math.max(0, ...files.map((f) => f.height ?? 0));
     return {
+      disc: height === 0 ? null : height >= 700 ? "bluray" : "dvd",
       key,
       title: details?.title ?? entry.title,
       year: entry.year ?? details?.year ?? null,
@@ -107,6 +115,7 @@ export function Library() {
   const [filling, setFilling] = useState(false);
   const [tab, setTab] = useState<Tab>("all");
   const [sort, setSort] = useState<Sort>("title");
+  const [disc, setDisc] = useState<Disc>("any");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
 
@@ -182,7 +191,10 @@ export function Library() {
   }, [all, needle]);
   const shown = useMemo(() => {
     const list = all.filter(
-      (item) => (tab === "all" || (tab === "films") === (item.kind === "film")) && scores.has(item.key),
+      (item) =>
+        (tab === "all" || (tab === "films") === (item.kind === "film")) &&
+        (disc === "any" || item.disc === disc) &&
+        scores.has(item.key),
     );
     const order =
       sort === "added"
@@ -192,7 +204,7 @@ export function Library() {
           : (a: Item, b: Item) => titleKey(a.title).localeCompare(titleKey(b.title));
     // While searching, titles as typed come before ones found despite a typo.
     return list.sort((a, b) => (scores.get(a.key) ?? 0) - (scores.get(b.key) ?? 0) || order(a, b));
-  }, [all, tab, scores, sort]);
+  }, [all, tab, disc, scores, sort]);
 
   const current = all.find((item) => item.key === selected);
 
@@ -239,7 +251,7 @@ export function Library() {
   }
 
   // Counts follow the search, so each tab says how many it would show.
-  const matching = all.filter((item) => scores.has(item.key));
+  const matching = all.filter((item) => scores.has(item.key) && (disc === "any" || item.disc === disc));
   const films = matching.filter((i) => i.kind === "film").length;
   const shows = matching.length - films;
 
@@ -347,6 +359,25 @@ export function Library() {
                   </button>
                 ))}
               </div>
+              <div className="segmented" role="group" aria-label="Ripped from">
+                {(
+                  [
+                    ["any", "Any disc"],
+                    ["bluray", "Blu-ray"],
+                    ["dvd", "DVD"],
+                  ] as const
+                ).map(([d, label]) => (
+                  <button
+                    key={d}
+                    type="button"
+                    aria-pressed={disc === d}
+                    className={disc === d ? "segmented--on" : undefined}
+                    onClick={() => setDisc(d)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               <div className="search libbar__search">
                 <Icon name="search" size={15} />
                 <input
@@ -371,7 +402,11 @@ export function Library() {
             </div>
 
             {shown.length === 0 ? (
-              <p className="muted">Nothing matches “{query}”.</p>
+              <p className="muted">
+                {query.trim()
+                  ? `Nothing matches “${query}”${disc === "any" ? "" : ` among what came from ${disc === "dvd" ? "DVD" : "Blu-ray"}`}.`
+                  : `Nothing here came from ${disc === "dvd" ? "a DVD" : "a Blu-ray"}.`}
+              </p>
             ) : (
               <ul className="films library__grid">
                 {shown.map((item) => (

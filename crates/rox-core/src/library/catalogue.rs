@@ -111,6 +111,10 @@ pub struct VideoFile {
     pub duration_secs: Option<u32>,
     /// Seconds since the Unix epoch the file was last written.
     pub added_unix: u64,
+    /// The picture's height in pixels, which says what disc it came from:
+    /// 480 or 576 for a DVD, 1080 for a Blu-ray.
+    #[serde(default)]
+    pub height: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -281,11 +285,13 @@ fn video(path: &Path) -> Option<VideoFile> {
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
+    let known = facts_of(path, size_bytes, added_unix);
     Some(VideoFile {
         path: path.to_owned(),
         size_bytes,
-        duration_secs: duration_of(path, size_bytes, added_unix),
+        duration_secs: known.secs,
         added_unix,
+        height: known.height,
     })
 }
 
@@ -296,6 +302,13 @@ struct KnownDuration {
     size: u64,
     modified: u64,
     secs: Option<u32>,
+    /// The picture's height, read with the running time.
+    #[serde(default)]
+    height: Option<u32>,
+    /// False for a record kept before heights were read: the file is read
+    /// once more to learn its height.
+    #[serde(default)]
+    picture: bool,
 }
 
 /// Running times already read, by file. Reading one means opening the file,
@@ -310,23 +323,24 @@ fn durations() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, KnownDuration
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn duration_of(path: &Path, size: u64, modified: u64) -> Option<u32> {
+fn facts_of(path: &Path, size: u64, modified: u64) -> KnownDuration {
     if let Some(known) = durations().get(path)
         && known.size == size
         && known.modified == modified
+        && known.picture
     {
-        return known.secs;
+        return *known;
     }
-    let secs = probe(path).ok().and_then(|i| i.duration_secs);
-    durations().insert(
-        path.to_owned(),
-        KnownDuration {
-            size,
-            modified,
-            secs,
-        },
-    );
-    secs
+    let read = probe(path).ok();
+    let known = KnownDuration {
+        size,
+        modified,
+        secs: read.as_ref().and_then(|i| i.duration_secs),
+        height: read.as_ref().and_then(|i| i.height),
+        picture: true,
+    };
+    durations().insert(path.to_owned(), known);
+    known
 }
 
 /// Running times saved by [`save_durations`], added to those already known.
@@ -752,7 +766,7 @@ mod tests {
         let file = dir.path().join("Film.mkv");
         // Not a real video, so reading it finds no running time.
         fs::write(&file, b"not a video").unwrap();
-        assert_eq!(duration_of(&file, 11, 5), None);
+        assert_eq!(facts_of(&file, 11, 5).secs, None);
         // Remembered as read: a different answer saved for the same size and
         // time is believed without opening the file.
         durations().insert(
@@ -761,11 +775,20 @@ mod tests {
                 size: 11,
                 modified: 5,
                 secs: Some(60),
+                height: Some(576),
+                picture: true,
             },
         );
-        assert_eq!(duration_of(&file, 11, 5), Some(60));
+        assert_eq!(facts_of(&file, 11, 5).secs, Some(60));
+        assert_eq!(facts_of(&file, 11, 5).height, Some(576));
+        // A record from before heights were kept is read again, once.
+        let before: KnownDuration =
+            serde_json::from_str(r#"{"size":11,"modified":5,"secs":60}"#).unwrap();
+        durations().insert(file.clone(), before);
+        assert_eq!(facts_of(&file, 11, 5).secs, None);
+        assert!(durations()[&file].picture);
         // Changed since: read again.
-        assert_eq!(duration_of(&file, 12, 5), None);
+        assert_eq!(facts_of(&file, 12, 5).secs, None);
 
         // Saved for files still in the library, and loaded back.
         let saved = dir.path().join("durations.json");
@@ -775,6 +798,8 @@ mod tests {
                 size: 12,
                 modified: 5,
                 secs: Some(90),
+                height: Some(1080),
+                picture: true,
             },
         );
         let video = VideoFile {
@@ -782,6 +807,7 @@ mod tests {
             size_bytes: 12,
             duration_secs: Some(90),
             added_unix: 5,
+            height: Some(1080),
         };
         let catalogue = Catalogue {
             films: vec![FilmEntry {
@@ -796,7 +822,7 @@ mod tests {
         save_durations(&saved, &catalogue).unwrap();
         durations().remove(&file);
         load_durations(&saved);
-        assert_eq!(duration_of(&file, 12, 5), Some(90));
+        assert_eq!(facts_of(&file, 12, 5).secs, Some(90));
     }
 
     #[test]

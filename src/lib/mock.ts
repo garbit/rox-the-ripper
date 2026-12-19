@@ -1653,11 +1653,12 @@ export function mockBackend(): Backend {
     },
     libraryCatalogue() {
       const films = Object.values(FILMS);
-      const file = (name: string, mins: number, daysAgo: number) => ({
+      const file = (name: string, mins: number, daysAgo: number, height: number | null = 576) => ({
         path: name,
-        size_bytes: Math.round(mins * 45_000_000),
+        size_bytes: Math.round(mins * (height === 1080 ? 190_000_000 : 45_000_000)),
         duration_secs: Math.round(mins * 60 * 0.96),
         added_unix: NOW - daysAgo * DAY,
+        height,
       });
       const entries = films.map((f, i) => {
         const name = `${f.title} (${f.year}) [tmdbid-${f.id}]`;
@@ -1666,7 +1667,8 @@ export function mockBackend(): Backend {
           title: f.title,
           year: f.year,
           tmdb_id: f.id,
-          files: [file(`${settings.movies_dir}/${name}/${name}.mkv`, f.runtime, i * 3)],
+          // Every third film is from a Blu-ray; the rest are DVDs.
+          files: [file(`${settings.movies_dir}/${name}/${name}.mkv`, f.runtime, i * 3, i % 3 === 0 ? 1080 : 576)],
           extras: i === 1 ? 2 : 0,
         };
       });
