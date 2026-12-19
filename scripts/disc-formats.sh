@@ -32,6 +32,8 @@ for file in */*.mkv */*.mp4 */*.m4v; do
       ;;
   esac
   height=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$file" </dev/null | head -1 || true)
+  # ffprobe adds a comma after the number for some files (`576,`).
+  height="${height%%[!0-9]*}"
   if [ -z "$height" ]; then
     source="unreadable"
   elif [ "$height" -ge 2000 ]; then
