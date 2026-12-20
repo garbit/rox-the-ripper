@@ -3,6 +3,10 @@
 Feed it DVDs; get a tidy [Jellyfin](https://jellyfin.org) or
 [Plex](https://www.plex.tv) library.
 
+**[Website](https://garbit.github.io/rox-the-ripper/)** ·
+**[Try the demo](https://garbit.github.io/rox-the-ripper/demo/)** ·
+**[Download](https://github.com/garbit/rox-the-ripper/releases/latest)**
+
 ![A disc goes in; RoxTheRipper reads it, identifies it as The General (1926), copies it and files it, and the film appears in the Library](docs/img/demo.gif)
 
 RoxTheRipper opens the drive tray, waits for a disc, rips it with your copy
@@ -14,16 +18,37 @@ expects:
 Movies/Heat (1995) [tmdbid-949]/Heat (1995) [tmdbid-949].mkv
 ```
 
-Then the tray opens for the next disc. A disc it cannot name with confidence
-is still ripped and waits in a review list, so a stack of discs never stalls.
+Then the tray opens for the next disc.
 
-Try the [demo in your browser](https://garbit.github.io/rox-the-ripper/demo/):
-it is scripted and touches no drive or files. The recording above is sped up;
-a real DVD takes about half an hour.
+The [demo](https://garbit.github.io/rox-the-ripper/demo/) runs in your
+browser: it is scripted and touches no drive or files. The recording above is
+sped up; a real DVD takes about half an hour.
 
 > **Early development, macOS first.** It is in daily use on a Mac for films on
 > DVD and Blu-ray. Windows and Linux builds are untested. See
 > [what has been tested](docs/usage.md#what-has-been-tested).
+
+## Core features
+
+- **Rips a whole stack, unattended.** Disc after disc, in one drive or
+  several at once; the tray opens when it is ready for the next.
+- **Names and files everything for you.** Films, TV episodes and box sets
+  are looked up on TMDB and filed the way Jellyfin or Plex expect.
+- **Never stalls on a disc it is unsure of.** The disc is still ripped and
+  waits in a review list for you to name later.
+- **Keeps only the tracks you want.** Choose the audio and subtitle
+  languages once.
+- **Knows what you already have.** It skips a disc that is already in the
+  library, offers to replace a DVD copy with a Blu-ray's, and joins a film
+  that came on several discs into one file.
+- **Tidies the rips you already made.** It renames and files existing video
+  files, with a preview first and an undo.
+- **Tells your server, and you.** It asks Jellyfin or Plex to scan after
+  each disc, and can notify Discord, Slack or any webhook.
+- **Works from a terminal too**, as `rox-cli`.
+
+The [website](https://garbit.github.io/rox-the-ripper/) shows each of these
+with screenshots, and the rest of what it does.
 
 ## Install
 
@@ -35,19 +60,6 @@ a real DVD takes about half an hour.
 
 The downloads are not signed yet, so macOS and Windows ask you to approve the
 app the first time: see [Installing](docs/install.md).
-
-## Features
-
-- Rips disc after disc, in one drive or several at once
-- Keeps only the audio and subtitle languages you choose
-- Names films, TV episodes and box sets for Jellyfin or Plex
-- Skips a disc that is already in the library, and offers to replace a DVD
-  copy with a Blu-ray's
-- Joins a film that came on several discs into one file
-- Files rips you already have, with a preview first and an undo
-- Asks your server to scan after each disc, and can notify Discord, Slack or
-  any webhook
-- Does all of it from a terminal too, as `rox-cli`
 
 ## Documentation
 
