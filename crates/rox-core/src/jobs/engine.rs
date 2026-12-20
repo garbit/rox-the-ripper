@@ -8040,9 +8040,26 @@ fi
             assert_eq!(bench.engine.snapshot().jobs.len(), 1, "ripped once");
 
             // Once taken out and put back, it is a new insertion and is ripped.
+            // The engine has to see the drive without the disc in between: it
+            // has, once the disc it finished is no longer noted as handled.
             let tools = bench._dir.path().join("tools");
+            let finished = async {
+                while bench.engine.lock().finished_discs == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), finished)
+                .await
+                .expect("the disc is finished with");
             fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap();
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            let seen_open = async {
+                while !bench.engine.lock().handled.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), seen_open)
+                .await
+                .expect("the open tray is seen");
             fs::write(tools.join("drives.txt"), DRIVES_INSERTED).unwrap();
             let wait = async {
                 while bench.engine.snapshot().jobs.len() < 2 {
@@ -8216,7 +8233,14 @@ fi
             // Once MakeMKV has seen the finished disc still there, it is not
             // asked again while the same disc stays put. (The wait covers the
             // goes at opening a tray that will not open.)
-            tokio::time::sleep(Duration::from_millis(900)).await;
+            let resting = async {
+                while bench.engine.lock().resting.is_none() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), resting)
+                .await
+                .expect("the finished disc is seen resting in the drive");
             let settled = listings(&tools);
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert_eq!(listings(&tools), settled, "MakeMKV left alone");

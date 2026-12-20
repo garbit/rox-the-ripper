@@ -1072,8 +1072,16 @@ mod tests {
     fn fake_makemkvcon(dir: &Path, body: &str) -> MakeMkv {
         use std::os::unix::fs::PermissionsExt;
         let script = dir.join("makemkvcon");
-        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\n[ \"$1\" = warm-up ] && exit 0\n{body}\n"),
+        )
+        .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // macOS checks a program the first time it is run, which takes
+        // seconds when many tests each start a new one at once. Get that
+        // over with here, before a test starts timing the script.
+        let _ = std::process::Command::new(&script).arg("warm-up").status();
         MakeMkv::new(script).with_settings_file(None)
     }
 
