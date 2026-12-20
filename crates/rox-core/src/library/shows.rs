@@ -361,10 +361,10 @@ mod tests {
         fs::write(dir.path().join("Heat (1995) {tmdb-949}"), "").unwrap();
         assert_eq!(folder_with_id(dir.path(), 949), None);
 
-        let elsewhere = TempDir::new().unwrap();
-        let link = dir.path().join("Ronin (1998) {tmdb-8195}");
         #[cfg(unix)]
         {
+            let elsewhere = TempDir::new().unwrap();
+            let link = dir.path().join("Ronin (1998) {tmdb-8195}");
             std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
             assert_eq!(folder_with_id(dir.path(), 8195), Some(link));
         }

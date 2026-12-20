@@ -7900,9 +7900,11 @@ fi
             assert_eq!(fs::read(&filed).unwrap(), b"an earlier rip");
 
             // Asked for all the same, it is ripped, and waits to be told
-            // which copy to keep.
+            // which copy to keep. The wait is for the disc to be finished
+            // with, which stays true: the note that it was handled goes as
+            // soon as the drive is seen open, too soon to be sure of catching.
             let wait = async {
-                while bench.engine.lock().handled.is_empty() {
+                while bench.engine.lock().finished_discs == 0 {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             };
