@@ -1,8 +1,11 @@
 name: Release
 
-# Pushing a version tag (v0.2.0, or v0.2.0-rc.1 for a pre-release) builds the
-# downloads for every platform, tests each one, and publishes them together on
-# a GitHub Release. Nothing is published unless every platform passes.
+# Pushing a version tag (v0.2.0) builds the downloads for every platform,
+# tests each one, and publishes them together on a GitHub Release. Nothing is
+# published unless every platform passes.
+#
+# A tag with a suffix (v0.2.0-rc.1) publishes a pre-release: a release
+# candidate, built from the same version 0.2.0 without changing it anywhere.
 #
 # Running the workflow by hand (Actions → Release → Run workflow) does the
 # same builds and tests without publishing; the files are kept on the run's
@@ -27,7 +30,8 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v5
-      # The tag, Cargo.toml and package.json must all state the same version.
+      # The tag, Cargo.toml and package.json must all state the same version
+      # (a release candidate's tag adds a suffix to it).
       - id: version
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then
@@ -144,12 +148,22 @@ jobs:
 
       - name: Publish the release
         run: |
-          sed "s/VERSION/$VERSION/g" .github/release-notes.md > notes.md
+          # The release is named after its tag; the files after the version.
+          name=${TAG#v}
           prerelease=()
-          [[ $VERSION == *-* ]] && prerelease=(--prerelease)
+          : > notes.md
+          if [[ $name == *-* ]]; then
+            prerelease=(--prerelease)
+            {
+              echo "**Release candidate.** This is a trial build of version $VERSION, published"
+              echo "to be tried before the release itself. Its files carry the version $VERSION."
+              echo
+            } >> notes.md
+          fi
+          sed "s/VERSION/$VERSION/g" .github/release-notes.md >> notes.md
           # A re-run after a failed upload finds the draft and fills it in.
           if ! gh release view "$TAG" > /dev/null 2>&1; then
-            gh release create "$TAG" --draft --verify-tag --title "RoxTheRipper $VERSION" \
+            gh release create "$TAG" --draft --verify-tag --title "RoxTheRipper $name" \
               --notes-file notes.md --generate-notes "${prerelease[@]}"
           fi
           gh release upload "$TAG" release-assets/* --clobber

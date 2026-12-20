@@ -91,8 +91,12 @@ there first.
 
 1. Set the new version in `Cargo.toml` (`[workspace.package]`) and
    `package.json`, and commit.
-2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0` (a tag such as
-   `v0.2.0-rc.1` makes a pre-release).
+2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
+
+To put out a release candidate first, leave the version as it is and push a
+tag with a suffix, such as `v0.2.0-rc.1`. It is built as version 0.2.0 and
+published as a pre-release, which GitHub does not count as the latest
+release, so the Download links keep pointing at the last full one.
 
 The workflow then builds the downloads on GitHub's macOS, Windows and Linux
 machines: a universal DMG, a Windows installer, Linux AppImage, `.deb` and
