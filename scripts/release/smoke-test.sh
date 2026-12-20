@@ -54,7 +54,7 @@ launch() {
   if grep -q "rox: window connected" "$log" && ! grep -q -e "rox: window error" -e "rox: legal notice shown" "$log"; then
     pass "$label: once accepted, the window loaded and connected after ${waited}s"
   elif ! kill -0 $pid 2> /dev/null; then
-    wait $pid; local status=$?
+    local status=0; wait $pid || status=$?
     fail "$label: app exited with status $status after ${waited}s; its output:"
     sed 's/^/        /' "$log"
   else
@@ -91,7 +91,11 @@ wait_for() {
 stop_tree() {
   local child
   case "$platform" in
-    windows-*) taskkill //F //T //PID "$(cat /proc/$1/winpid 2> /dev/null || echo $1)" > /dev/null 2>&1 || true ;;
+    windows-*)
+      # An app that has already gone has no Windows process id to stop; its
+      # MSYS id is a different number and must not be handed to taskkill.
+      child=$(cat "/proc/$1/winpid" 2> /dev/null) || child=""
+      [ -z "$child" ] || taskkill //F //T //PID "$child" > /dev/null 2>&1 || true ;;
     *)
       for child in $(pgrep -P "$1" 2> /dev/null); do stop_tree "$child"; done
       kill "$1" 2> /dev/null || true ;;
