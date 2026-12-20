@@ -105,7 +105,12 @@ pub fn free_bytes(path: &Path) -> Option<u64> {
     Some(stats.f_bavail.saturating_mul(stats.f_frsize))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn free_bytes(path: &Path) -> Option<u64> {
+    fs4::available_space(path).ok()
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn free_bytes(_path: &Path) -> Option<u64> {
     None
 }

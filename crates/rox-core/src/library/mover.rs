@@ -352,9 +352,14 @@ pub fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
         let (a, b) = (fs::metadata(a)?, fs::metadata(b)?);
         Ok(a.dev() == b.dev() && a.ino() == b.ino())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        // Windows resolves both to the name as stored on disk.
+        // Asks the disk which file each name opens, so two names for one
+        // file (hard links) count as the same, as they do above.
+        ::same_file::is_same_file(a, b)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
         Ok(fs::canonicalize(a)? == fs::canonicalize(b)?)
     }
 }
