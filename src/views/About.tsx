@@ -52,8 +52,8 @@ export function About() {
           <p>
             RoxTheRipper contains no code that decrypts discs or gets around copy protection, and no decryption keys. It
             drives your own installation of {link("MakeMKV", "https://www.makemkv.com")}, separate software
-            that you obtain and licence yourself. RoxTheRipper does not include, download or install it, and it does not
-            share, upload or stream video.
+            that you licence yourself. RoxTheRipper does not include it; on a Mac it downloads MakeMKV's own
+            installer from makemkv.com, and only when you ask. It does not share, upload or stream video.
           </p>
           <p>
             RoxTheRipper is provided as is, without warranty of any kind. Its authors and contributors accept no
