@@ -133,10 +133,18 @@ check_cli() {
   else
     fail "rox-cli still refuses after acceptance:"; sed 's/^/        /' "$work/cli-gate.txt"
   fi
-  for file in README.md LICENSE LEGAL.md; do
+  for file in README.md LICENSE LEGAL.md THIRD-PARTY-LICENSES.txt; do
     [ -f "$work/cli/$name/$file" ] && pass "rox-cli archive has $file" || fail "rox-cli archive lacks $file"
   done
   cli=$binary
+}
+
+# The licences of the open-source components must come inside the app,
+# somewhere under the folder given.
+check_licences() {
+  local found
+  found=$(find "$1" -name THIRD-PARTY-LICENSES.txt -size +100k 2> /dev/null | head -1)
+  [ -n "$found" ] && pass "app comes with ${found#"$1"/}" || fail "no THIRD-PARTY-LICENSES.txt under $1"
 }
 
 echo "Smoke test, $platform, version $version"
@@ -160,6 +168,7 @@ case "$platform" in
     archs=$(lipo -archs "$binary")
     [[ $archs == *x86_64* && $archs == *arm64* ]] && pass "app runs natively on Intel and Apple silicon ($archs)" \
       || fail "app is not universal: $archs"
+    check_licences "$app/Contents/Resources"
     plist_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
     [ "$plist_version" = "$version" ] && pass "Info.plist version $plist_version" || fail "Info.plist version $plist_version"
     codesign --verify --deep --strict "$app" 2> "$work/codesign.txt" \
@@ -195,6 +204,7 @@ case "$platform" in
     [ -f "$binary" ] && pass "installer put the app in $dir" || { fail "no app at $binary"; ls -la "$dir" || true; exit 1; }
     file_version=$(powershell -NoProfile -Command "(Get-Item '$(cygpath -w "$binary")').VersionInfo.ProductVersion")
     [[ $file_version == $version* ]] && pass "app file version $file_version" || fail "app file version '$file_version'"
+    check_licences "$dir"
     check_cli "$assets/rox-cli_${version}_windows-x64.zip"
     launch "app" "$binary"
     uninstaller="$dir/uninstall.exe"
@@ -236,6 +246,7 @@ case "$platform" in
       || fail ".deb did not install /usr/bin/rox-the-ripper"
     [ -f "/usr/share/applications/RoxTheRipper.desktop" ] && pass ".deb adds a menu entry" \
       || fail ".deb adds no menu entry"
+    check_licences /usr/lib
     $sudo apt-get remove -y rox-the-ripper > /dev/null 2>&1 && pass ".deb uninstalls" || fail ".deb does not uninstall"
 
     if command -v rpm > /dev/null; then

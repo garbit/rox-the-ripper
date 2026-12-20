@@ -1761,6 +1761,9 @@ export function mockBackend(): Backend {
     openUrl: (url) => later(console.info("open", url)),
     notify: (title, body) => later(console.info("notify", title, body)),
     appVersion: () => later("0.1.0"),
+    // The website's demo has no file to show.
+    licencesFile: () =>
+      later(demo ? null : "/Applications/RoxTheRipper.app/Contents/Resources/THIRD-PARTY-LICENSES.txt"),
     legalStatus: async () => ({
       accepted: legalAccepted,
       accepted_at: legalAccepted ? NOW - 3 * DAY : null,

@@ -1,0 +1,30 @@
+# Settings for cargo-about, which lists the licences of every crate built into
+# the downloads. scripts/release/third-party-licenses.sh runs it.
+
+# Licences a dependency may carry. A crate under any other licence stops the
+# release build, so a new one is looked at before it is shipped.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unlicense",
+    "MPL-2.0",
+]
+
+# The platforms the downloads are built for, so the list is the same whichever
+# machine makes it.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+
+# Tests are not part of a download.
+ignore-dev-dependencies = true

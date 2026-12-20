@@ -4,4 +4,5 @@ dist
 .DS_Store
 *.part
 release-assets
+THIRD-PARTY-LICENSES.txt
 .claude/

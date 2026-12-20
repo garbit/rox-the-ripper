@@ -9,9 +9,11 @@ export function About() {
   const { backend } = useApp();
   const [version, setVersion] = useState<string | null>(null);
   const [legal, setLegal] = useState<LegalStatus | null>(null);
+  const [licences, setLicences] = useState<string | null>(null);
   useEffect(() => {
     backend.appVersion().then(setVersion, () => undefined);
     backend.legalStatus().then(setLegal, () => undefined);
+    backend.licencesFile().then(setLicences, () => undefined);
   }, [backend]);
 
   const link = (label: string, url: string) => (
@@ -93,6 +95,17 @@ export function About() {
             RoxTheRipper is open-source software under the MIT licence; the legal notice above adds to it.
             It collects nothing about you or your discs. RoxTheRipper is independent and is not affiliated with or
             endorsed by MakeMKV, Jellyfin, Plex, TMDB or any film studio or rights holder.
+          </p>
+          <p>
+            It is built from open-source components, each used under its own licence.
+            {licences && (
+              <>
+                {" "}
+                <button type="button" className="link" onClick={() => void backend.reveal(licences)}>
+                  Show the file of their licences
+                </button>
+              </>
+            )}
           </p>
         </section>
       </div>

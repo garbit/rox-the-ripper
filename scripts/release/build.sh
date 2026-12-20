@@ -5,9 +5,9 @@
 #
 #   scripts/release/build.sh macos-universal | windows-x64 | linux-x86_64 | linux-aarch64
 #
-# Expects Rust (with the platform's targets), Node and pnpm, and on Linux the
-# WebKitGTK development packages the CI workflow installs. `pnpm install`
-# must already have run.
+# Expects Rust (with the platform's targets), cargo-about, Node and pnpm, and
+# on Linux the WebKitGTK development packages the CI workflow installs.
+# `pnpm install` must already have run.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -20,9 +20,14 @@ mkdir -p "$out"
 # desktop, when CI is set.
 export CI=true
 
+# The licences of everything built in go inside the app (the release
+# configuration adds the file to it) and beside rox-cli.
+scripts/release/third-party-licenses.sh THIRD-PARTY-LICENSES.txt
+
 app_build() {
   local target=$1 bundles=$2
-  pnpm tauri build --ci --target "$target" --bundles "$bundles"
+  pnpm tauri build --ci --target "$target" --bundles "$bundles" \
+    --config src-tauri/tauri.release.conf.json
 }
 
 cli_build() {
@@ -33,7 +38,7 @@ package_cli() {
   local binary=$1 name=$2 stage
   stage=$(mktemp -d)
   mkdir "$stage/$name"
-  cp "$binary" README.md LICENSE LEGAL.md "$stage/$name/"
+  cp "$binary" README.md LICENSE LEGAL.md THIRD-PARTY-LICENSES.txt "$stage/$name/"
   case "$name" in
     *windows*)
       if command -v zip > /dev/null; then

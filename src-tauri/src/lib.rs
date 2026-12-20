@@ -153,6 +153,21 @@ struct LegalStatus {
     notice: &'static str,
 }
 
+/// The file listing the licences of the open-source components, when this
+/// build came with one: `scripts/release/build.sh` puts it among the app's
+/// resources, and a development build has none.
+#[tauri::command]
+fn licences_file(handle: AppHandle) -> Option<PathBuf> {
+    handle
+        .path()
+        .resolve(
+            "THIRD-PARTY-LICENSES.txt",
+            tauri::path::BaseDirectory::Resource,
+        )
+        .ok()
+        .filter(|path| path.is_file())
+}
+
 #[tauri::command]
 fn legal_status(app: State<'_, App>) -> LegalStatus {
     let record = legal::current_acceptance(&app.legal_path);
@@ -1587,6 +1602,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             legal_status,
+            licences_file,
             accept_legal,
             decline_legal,
             subscribe,

@@ -53,6 +53,8 @@ export interface EpisodeAnswer {
 
 export interface Backend {
   legalStatus(): Promise<LegalStatus>;
+  /** The file of open-source licences this build came with; none in a development build. */
+  licencesFile(): Promise<string | null>;
   /** Record acceptance of this version's notice; the engine starts then. */
   acceptLegal(): Promise<void>;
   /** The user declined the notice: close the app. */
@@ -238,6 +240,7 @@ async function tauriBackend(): Promise<Backend> {
 
   return {
     legalStatus: () => invoke("legal_status"),
+    licencesFile: () => invoke("licences_file"),
     acceptLegal: () => invoke("accept_legal"),
     declineLegal: () => invoke("decline_legal"),
     subscribe(onEvent) {

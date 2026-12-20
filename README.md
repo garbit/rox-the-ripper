@@ -484,6 +484,14 @@ scripts/release/build.sh macos-universal       # or windows-x64, linux-x86_64, l
 scripts/release/smoke-test.sh macos-universal
 ```
 
+The build needs [cargo-about](https://github.com/EmbarkStudios/cargo-about)
+(`cargo install --locked cargo-about --features cli`). It lists the licence
+of every Rust crate and JavaScript package built in, as
+`THIRD-PARTY-LICENSES.txt`, which goes inside the app and beside `rox-cli`;
+About in the app shows where it is. A crate under a licence that
+`about.toml` does not accept stops the build, so add a licence there only
+after reading it.
+
 macOS builds are signed ad hoc and not notarised, so users approve the app
 once in Privacy & Security. To sign and notarise, add these repository
 secrets from an Apple Developer account: `APPLE_CERTIFICATE` (the Developer ID
@@ -523,4 +531,6 @@ TheDiscDB, OpenSubtitles or any rights holder.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The open-source components RoxTheRipper is built
+from keep their own licences, listed in the `THIRD-PARTY-LICENSES.txt` that
+comes with each download.

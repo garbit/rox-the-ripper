@@ -77,6 +77,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.platform }}
+      # Lists the licences of everything built in; build.sh runs it.
+      - name: cargo-about
+        run: command -v cargo-about || cargo install --locked cargo-about --version 0.9.1 --features cli
       # Takes the pnpm version from `packageManager` in package.json.
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
