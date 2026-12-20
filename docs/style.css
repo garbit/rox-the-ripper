@@ -302,7 +302,8 @@ p.flow__mono { font-weight: 600; margin-bottom: 12px; }
 }
 .tested h3 { font-size: 1.3rem; margin-bottom: 6px; }
 .tested > p { color: var(--text-2); margin: 0 0 20px; }
-.tested__cols { display: grid; gap: 24px; grid-template-columns: repeat(3, 1fr); }
+.tested__cols { display: grid; gap: 24px; grid-template-columns: repeat(4, 1fr); }
+@media (max-width: 1100px) { .tested__cols { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 860px) { .tested__cols { grid-template-columns: 1fr; gap: 16px; } }
 .tested h4 { display: flex; align-items: center; gap: 8px; font-size: 0.95rem; margin: 0 0 8px; }
 .tested ul { margin: 0; padding-left: 18px; color: var(--text-2); font-size: 0.95rem; }
@@ -310,6 +311,7 @@ p.flow__mono { font-weight: 600; margin-bottom: 12px; }
 .tested .small { margin: 20px 0 0; }
 .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--text-3); }
 .dot--ok { background: var(--ok); }
+.dot--new { background: var(--accent); }
 .dot--sim { background: var(--warn); }
 .dot--todo { background: transparent; border: 2px solid var(--text-3); }
 

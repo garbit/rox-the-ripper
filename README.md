@@ -32,13 +32,13 @@ open films and public-domain silents;
 [their posters are credited here](src/lib/mock-posters/CREDITS.md).
 
 > **Status: early development, macOS first.** The desktop app and the
-> command-line tool are in daily use on a Mac with a USB DVD drive, ripping
-> and filing films. TV discs are filed as episodes when the series, season and
-> episode numbers are certain, and kept for review otherwise; that path has
-> only been tested against simulated discs. So have two drives at once,
-> TheDiscDB fingerprints, Jellyfin refresh and everything to do with Plex (no
-> Plex server was available to test against). Windows and Linux build but are
-> untested. Expect rough edges.
+> command-line tool are in daily use on a Mac with USB drives, ripping and
+> filing films from DVD and Blu-ray. TV series on DVD, two drives at once and
+> replacing a DVD copy with a Blu-ray have been used on real discs, but are
+> newer. TheDiscDB fingerprints, Jellyfin refresh and everything to do with
+> Plex have only been tested against simulated discs and servers (no Plex
+> server was available to test against). 4K Ultra HD discs have not been
+> tried. Windows and Linux build but are untested. Expect rough edges.
 
 ## Install
 
@@ -90,7 +90,7 @@ The app walks you through everything else:
      at your Jellyfin or Plex libraries; an external drive or network share
      is fine), whether to name files for Jellyfin or for Plex,
      and a staging folder on a disk inside the computer where rips land first
-     (allow 5 to 8 GB per disc).
+     (allow 5 to 8 GB per DVD, or 20 to 40 GB per Blu-ray).
 
    On a Mac, Setup also offers to stop DVD Player opening by itself when a
    disc goes in, so nothing competes for the drive.
@@ -149,6 +149,17 @@ identified, all audio is kept. Extras are not ripped. These are settings.
 A disc whose film or episodes are already in the library is not ripped again:
 the tray just opens.
 
+### A better copy of a film you have
+
+A disc with a sharper picture than the copy in the library, such as the
+Blu-ray of a film filed from its DVD, is ripped. The Rip screen (while it
+copies) and Needs review show both copies' picture size, file size and
+length, and you choose: replace the library's copy, or keep both, with the
+new one filed beside it as a second version. The old copy is deleted only
+once the new one is in its place. A disc that was passed over can be ripped
+anyway. The Library page can show only what came from Blu-ray, or only from
+DVD.
+
 With extras turned on, a film's bonus features are filed beside it in the
 folders your media server uses for each kind (`featurettes`, `deleted scenes`,
 `trailers` and so on; `Featurettes`, `Deleted Scenes`, `Trailers` for Plex) when TheDiscDB says what they are, and in `extras`
@@ -161,6 +172,31 @@ under **Needs review**, where you pick the right film and it is filed. For a
 TV disc you choose the series and season and give each title its episode
 number (or number them in order with one click). A rip whose files you delete
 yourself drops out of the list.
+
+A disc read as a film that is really TV, or the other way round, can be
+switched in Needs review or while it copies.
+
+### TV box sets
+
+The discs of a box set often share one label, and episodes of one length
+could sit anywhere in a series, so such discs cannot be placed one at a time.
+RoxTheRipper lays the discs of one series that are waiting in review end to
+end against TMDB's episode list, and files them all when they fit in exactly
+one way. When they do not, give the season and disc number printed on the
+disc, on the Rip screen while it copies or in Needs review: disc 1 starts its
+season, and a later disc follows the one before it or carries on from the
+library. A pilot or finale longer than the other episodes is kept as an
+episode. When a rip finds episodes that are already filed, Needs review asks
+whether to keep the library's files or replace them.
+
+As a last resort, **Work it out from the subtitles** in Needs review reads
+the subtitles off a DVD's first and last titles, turns them into text on your
+computer, and compares what is said with published subtitles from
+[OpenSubtitles](https://www.opensubtitles.com) to find the episodes. It is
+optional: the button appears only once your own OpenSubtitles API key,
+username and password are in Settings, and nothing is sent until you press
+it. A free account allows about 20 episodes a day. Blu-ray subtitles are not
+read yet.
 
 ### Films on several discs
 
@@ -211,8 +247,8 @@ the Rip screen has a row for every drive with its own progress, Stop and Open
 tray, marking the drive that needs you (a disc to take out, or one to name).
 Each drive's tray opens when its disc is done. With a single drive nothing
 changes: RoxTheRipper leaves MakeMKV alone with the drive while it reads a
-disc. Several drives have so far been tested only against a simulated
-MakeMKV.
+disc. Two drives at once have been used on real discs; more than two have
+so far been tested only against a simulated MakeMKV.
 
 If another program (MakeMKV's own window, or a second copy of RoxTheRipper)
 is holding the drive, the app says so rather than failing to open the disc.
@@ -395,7 +431,7 @@ pnpm build           # type-checks and builds the window
 `pnpm dev` needs no drive: open `http://localhost:1420/?scene=ripping` (or
 `scanning`, `unlocking`, `identifying`, `unsure`, `drives`, `drives2`, `drives4`, `drivessame`, `drivespaused`, `drivesnaming`, `failed`, `reviewin`, `filingmany`, `waiting`, `setup`,
 `nomakemkv`, `finished`, `paused`, `filing`, `offline`, `wholedisc`, `nodrive`, `closed`, `loading`, `expired`,
-`keyexpired`, `keylapsed`, `trouble`, `legal`, `empty`) to see a screen in that state, and add
+`keyexpired`, `keylapsed`, `trouble`, `legal`, `empty`, `episodes`, `extras`, `bluray`) to see a screen in that state, and add
 `&theme=light` to see it in light mode.
 
 The website's demo is the same scripted window, built as a page by `pnpm demo`.
@@ -469,7 +505,9 @@ video files you already have.
 - It does not share, upload or distribute video, and collects no data about
   you. It sends search terms to TMDB, and only if you turn them on, a disc
   fingerprint to TheDiscDB and messages to your Jellyfin or Plex server or
-  webhook. Signing in with Plex happens on plex.tv.
+  webhook. Signing in with Plex happens on plex.tv. Only when you press
+  **Work it out from the subtitles**, it signs in to OpenSubtitles with the
+  account you gave it and asks for a series' subtitles.
 - Copying discs, even ones you own, is unlawful in some countries (the United
   Kingdom, for example, has no private-copying exception). Checking that your
   use is lawful is your responsibility; nothing here is legal advice.
@@ -480,8 +518,8 @@ Read the full [legal notice](LEGAL.md) before using it. By installing or
 using RoxTheRipper you accept it.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
-RoxTheRipper is not affiliated with MakeMKV, Jellyfin, Plex, TMDB, TheDiscDB or any
-rights holder.
+RoxTheRipper is not affiliated with MakeMKV, MKVToolNix, Jellyfin, Plex, TMDB,
+TheDiscDB, OpenSubtitles or any rights holder.
 
 ## Licence
 

@@ -65,12 +65,14 @@
           "https://garbit.github.io/rox-the-ripper/img/organise-light.webp"
         ],
         "featureList": [
-          "Rips DVDs one after another with MakeMKV, opening the tray for the next disc",
+          "Rips DVDs and Blu-rays one after another with MakeMKV, opening the tray for the next disc",
           "Identifies each film or TV episode with TMDB and checks running times",
           "Names and files rips for Plex or Jellyfin, with the TMDB id in the folder name",
           "Keeps only the audio and subtitle languages you choose",
           "Discs it is unsure about wait in a review list instead of stopping the queue",
           "Name a film or a disc of TV episodes by hand when it cannot",
+          "Places the discs of a TV box set from their running times, or from the season and disc number printed on them",
+          "Replaces a DVD copy with the Blu-ray of the same film, or keeps both",
           "Joins a film that came on several discs into one file",
           "Files finished rips in the background, up to three at once, while the next disc is ripped",
           "Renames and files existing rips with Organise a folder",
@@ -94,19 +96,21 @@
           { "@type": "Question", "name": "Which systems does it run on?",
             "acceptedAnswer": { "@type": "Answer", "text": "macOS (Apple silicon and Intel) is where it is used every day. Windows 10 and 11 and Linux (.deb, .rpm and AppImage, x86-64 and ARM) builds are published but have not been tested on real hardware yet." } },
           { "@type": "Question", "name": "Does it work with Blu-ray discs?",
-            "acceptedAnswer": { "@type": "Answer", "text": "RoxTheRipper is built and tested with DVDs. MakeMKV can read Blu-ray discs, but RoxTheRipper has not been tested with them yet." } },
+            "acceptedAnswer": { "@type": "Answer", "text": "Yes, with a Blu-ray drive. Films from Blu-ray are ripped and filed like DVDs, and a Blu-ray of a film you already have from DVD can replace that copy or be kept beside it. Blu-ray support is newer than DVD. 4K Ultra HD discs have not been tried yet." } },
           { "@type": "Question", "name": "What happens when it cannot identify a disc?",
-            "acceptedAnswer": { "@type": "Answer", "text": "The disc is still ripped and waits in the Needs review list, so the stack of discs keeps moving. When you have a moment you pick the right film, or give the series, season and episode numbers, and it is filed." } },
+            "acceptedAnswer": { "@type": "Answer", "text": "The disc is still ripped and waits in the Needs review list, so the stack of discs keeps moving. When you have a moment you pick the right film, or give the series, season and episode numbers, and it is filed. A disc read as a film that is really TV, or the other way round, can be switched there or while it copies." } },
           { "@type": "Question", "name": "Does it rip TV series?",
-            "acceptedAnswer": { "@type": "Answer", "text": "Yes. TV discs are filed as episodes when the series, season and episode numbers are certain, and kept for review otherwise, where you can choose the series and number the episodes yourself. This path has so far only been tested against simulated discs." } },
+            "acceptedAnswer": { "@type": "Answer", "text": "Yes. TV discs are filed as episodes when the series, season and episode numbers are certain. The discs of a box set that share one label are placed together from their running times, and when that is not enough the season and disc number printed on the disc are. Otherwise the disc waits for review, where you can number the episodes yourself. TV has been used on fewer real discs than films." } },
           { "@type": "Question", "name": "What about a film that comes on two discs?",
             "acceptedAnswer": { "@type": "Answer", "text": "RoxTheRipper can keep the first disc's rip until the next disc arrives and join the two into one file, without re-encoding. Joining uses MKVToolNix, which is free and installed separately." } },
           { "@type": "Question", "name": "What information leaves my computer?",
-            "acceptedAnswer": { "@type": "Answer", "text": "Search terms such as a disc's name and running times go to TMDB using your own key. Only if you turn them on, a disc fingerprint goes to TheDiscDB, a scan request to your Jellyfin or Plex server and a short message to your webhook. Signing in with Plex happens on plex.tv. RoxTheRipper collects nothing about you." } },
+            "acceptedAnswer": { "@type": "Answer", "text": "Search terms such as a disc's name and running times go to TMDB using your own key. Only if you turn them on, a disc fingerprint goes to TheDiscDB, a scan request to your Jellyfin or Plex server and a short message to your webhook. Signing in with Plex happens on plex.tv. If you add an OpenSubtitles account and press Work it out from the subtitles, RoxTheRipper signs in to OpenSubtitles as you and asks for that series' subtitles. RoxTheRipper collects nothing about you." } },
           { "@type": "Question", "name": "Is it legal to rip my DVDs?",
             "acceptedAnswer": { "@type": "Answer", "text": "It depends on where you live. Copying discs, even ones you own, is unlawful in some countries; the United Kingdom, for example, has no private-copying exception. Checking that your use is lawful is your responsibility." } },
           { "@type": "Question", "name": "How much disk space do I need?",
-            "acceptedAnswer": { "@type": "Answer", "text": "Allow 5 to 8 GB per DVD in the staging folder, which should be on a disk inside the computer. RoxTheRipper checks there is room before it copies a disc. Finished films are then moved to your library folder, which can be an external drive or network share." } },
+            "acceptedAnswer": { "@type": "Answer", "text": "Allow 5 to 8 GB per DVD and 20 to 40 GB per Blu-ray in the staging folder, which should be on a disk inside the computer. RoxTheRipper checks there is room before it copies a disc. Finished films are then moved to your library folder, which can be an external drive or network share." } },
+          { "@type": "Question", "name": "I have the Blu-ray of a film I already ripped from DVD. What happens?",
+            "acceptedAnswer": { "@type": "Answer", "text": "A disc with a sharper picture than the copy in your library is ripped, and RoxTheRipper shows both copies' picture size, file size and length. You choose to replace the library's copy or keep both; nothing in the library changes until you do. A disc that is no sharper is passed over, and can be ripped anyway." } },
           { "@type": "Question", "name": "Does it work with Plex?",
             "acceptedAnswer": { "@type": "Answer", "text": "Yes. Choose Plex as the media server in Setup or Settings and files are named the way Plex reads them, for example The General (1926) {tmdb-961}. Sign in with Plex and your server scans for new discs after each one is filed. Plex support is new and has so far only been tested against a simulated Plex server. Emby has not been tested." } }
         ]
@@ -304,6 +308,7 @@
             <li>Shows its best guess and why it wasn't sure, ready for you to correct</li>
             <li>Spot a wrong match while it copies? Click <strong>Not this film?</strong> and it waits for you instead of being filed</li>
             <li>Number a disc's episodes yourself, or in order with one click</li>
+            <li>Read as a film when it's a series, or the other way round? Switch it and carry on</li>
             <li>Find any title's file to play it before you decide</li>
             <li>Asks before it deletes or joins anything</li>
           </ul>
@@ -313,12 +318,39 @@
           <picture>
             <source srcset="img/review-dark.webp" media="(prefers-color-scheme: dark)">
             <img src="img/review-light.webp" width="1600" height="1224" loading="lazy"
-                 alt="The Needs review screen for a TV disc: The Lone Ranger (1949) is chosen as the series, season 2, and each of the disc's six titles has a box for its episode number">
+                 alt="The Needs review screen for a TV disc: The Lone Ranger (1949) is chosen as the series, with boxes for the season and the disc number, and a button to work the episodes out from the subtitles">
           </picture>
         </figure>
       </article>
 
       <article class="feature feature--flip">
+        <div class="feature__text">
+          <h3>TV box sets, without numbering every episode</h3>
+          <p>
+            The discs of a box set often share one label, and episodes of one length could sit anywhere in a series.
+            RoxTheRipper lays a season's discs end to end against TMDB's episode list and files them all when they fit
+            in only one way. When they don't, the season and disc number printed on the disc are enough.
+          </p>
+          <ul class="ticks">
+            <li>Give the season and disc number while the disc copies, or later in Needs review</li>
+            <li>A long pilot or finale is kept as an episode, not set aside as a bonus feature</li>
+            <li>Episodes already in your library? Keep those, or replace them with the new rip</li>
+            <li>Still stuck? <strong>Work it out from the subtitles</strong> reads what is said on a DVD and finds the episodes that match</li>
+          </ul>
+          <p class="small">The subtitle route is optional and uses your own free <a href="https://www.opensubtitles.com">OpenSubtitles</a>
+          account. Nothing is sent until you press the button.</p>
+        </div>
+        <figure class="window">
+          <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
+          <picture>
+            <source srcset="img/episodes-dark.webp" media="(prefers-color-scheme: dark)">
+            <img src="img/episodes-light.webp" width="1600" height="1032" loading="lazy"
+                 alt="The Rip screen copying a disc of The Lone Ranger and asking which season and disc it is, with season 2 and disc 1 typed in and a Use these button">
+          </picture>
+        </figure>
+      </article>
+
+      <article class="feature">
         <div class="feature__text">
           <h3>Your whole library at a glance</h3>
           <p>
@@ -328,6 +360,8 @@
           <ul class="ticks">
             <li>A disc already in the library isn't ripped again: the tray just opens</li>
             <li>Series show which episodes are missing</li>
+            <li>Show only what came from Blu-ray, or only from DVD, to see what's worth replacing</li>
+            <li>Opens at once, even when the library is on a slow network share</li>
           </ul>
         </div>
         <figure class="window">
@@ -335,7 +369,30 @@
           <picture>
             <source srcset="img/library-dark.webp" media="(prefers-color-scheme: dark)">
             <img src="img/library-light.webp" width="1600" height="1031" loading="lazy"
-                 alt="The Library screen: posters for Big Buck Bunny, The General, The Gold Rush, Safety Last!, Sherlock Jr., Sintel and more, with years and running times">
+                 alt="The Library screen: posters for Big Buck Bunny, The General, The Gold Rush, Safety Last!, Sherlock Jr. and more, with years and running times, and buttons to show only what came from Blu-ray or from DVD">
+          </picture>
+        </figure>
+      </article>
+
+      <article class="feature feature--flip">
+        <div class="feature__text">
+          <h3>Bought the Blu-ray? Replace the DVD copy</h3>
+          <p>
+            Put in a disc of a film your library already has and RoxTheRipper compares the two. A sharper picture
+            is ripped, and you choose which copy to keep, with each one's picture size, file size and length side by side.
+          </p>
+          <ul class="ticks">
+            <li>Replace the library's copy, keep both as two versions, or decide when the copy finishes</li>
+            <li>The old copy is deleted only once the new one is safely in its place</li>
+            <li>A disc that's no sharper is passed over, and can be ripped anyway</li>
+          </ul>
+        </div>
+        <figure class="window">
+          <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
+          <picture>
+            <source srcset="img/bluray-dark.webp" media="(prefers-color-scheme: dark)">
+            <img src="img/bluray-light.webp" width="1600" height="1198" loading="lazy"
+                 alt="The Rip screen copying The Gold Rush (1925) from Blu-ray: the library's copy is DVD quality (576p), 4.3 GB, this disc is Full HD (1080p), 20 GB, with a choice to ask when it's done, replace the library's copy or keep both">
           </picture>
         </figure>
       </article>
@@ -486,7 +543,7 @@
         </div>
         <div class="card">
           <h3>Libraries on a NAS</h3>
-          <p>Films are filed straight onto a network share. On a Mac, if the share drops out, rips wait and RoxTheRipper reconnects it.</p>
+          <p>Films are filed straight onto a network share and read back to check the copy. On a Mac, if the share drops out, rips wait and RoxTheRipper reconnects it.</p>
         </div>
         <div class="card">
           <h3>Typos forgiven</h3>
@@ -518,14 +575,20 @@
             <h4><span class="dot dot--ok" aria-hidden="true"></span>In daily use</h4>
             <ul>
               <li>The desktop app and <code>rox-cli</code> on macOS</li>
-              <li>Ripping and filing films from a USB DVD drive</li>
+              <li>Ripping and filing films from DVD and Blu-ray, with USB drives</li>
             </ul>
           </div>
           <div>
-            <h4><span class="dot dot--sim" aria-hidden="true"></span>Tested with simulated discs and servers</h4>
+            <h4><span class="dot dot--new" aria-hidden="true"></span>Used on real discs, but newer</h4>
             <ul>
-              <li>TV series</li>
-              <li>Several drives at once</li>
+              <li>TV series on DVD</li>
+              <li>Two drives at once</li>
+              <li>Replacing a DVD copy with a Blu-ray</li>
+            </ul>
+          </div>
+          <div>
+            <h4><span class="dot dot--sim" aria-hidden="true"></span>Only simulated so far</h4>
+            <ul>
               <li>TheDiscDB lookups</li>
               <li>Jellyfin refresh</li>
               <li>Everything to do with Plex</li>
@@ -535,12 +598,12 @@
             <h4><span class="dot dot--todo" aria-hidden="true"></span>Not tried yet</h4>
             <ul>
               <li>Windows and Linux with a real drive (the builds install and start)</li>
-              <li>Blu-ray discs</li>
+              <li>4K Ultra HD discs</li>
               <li>Emby</li>
             </ul>
           </div>
         </div>
-        <p class="small">Tried it on something in the last two columns? <a href="https://github.com/garbit/rox-the-ripper/issues">Tell us how it went</a>.</p>
+        <p class="small">Tried it on something in the last two lists? <a href="https://github.com/garbit/rox-the-ripper/issues">Tell us how it went</a>.</p>
       </aside>
     </div>
   </section>
@@ -616,7 +679,7 @@
                 and paste it in. About five minutes.</li>
               <li><strong>Choose your folders.</strong> Choose Jellyfin or Plex, then point the films and series folders
                 at that server's libraries (an external drive or network share is fine), and choose a staging folder on a disk inside the computer,
-                with 5 to 8 GB free per disc.</li>
+                with 5 to 8 GB free per DVD, or 20 to 40 GB per Blu-ray.</li>
             </ul>
             <p class="small">On a Mac, Setup also offers to stop DVD Player opening by itself when a disc goes in.</p>
           </div>
@@ -641,8 +704,8 @@
           <figure class="window window--crop">
             <picture>
               <source srcset="img/identifying-dark.webp" media="(prefers-color-scheme: dark)">
-              <img src="img/identifying-light.webp" width="1600" height="984" loading="lazy"
-                   alt="The first disc going in: The General is being looked up on TMDB, at step 2 of 5">
+              <img src="img/identifying-light.webp" width="1600" height="985" loading="lazy"
+                   alt="The first disc going in: The General is being looked up and checked against the library, at step 2 of 5">
             </picture>
           </figure>
         </li>
@@ -652,7 +715,7 @@
             <h3>Fine-tune in Settings (optional)</h3>
             <p>
               Choose which audio and subtitle languages to keep, whether to rip extras, and connect TheDiscDB,
-              your Jellyfin or Plex server, or a webhook. Everything has a sensible default.
+              OpenSubtitles, your Jellyfin or Plex server, or a webhook. Everything has a sensible default.
             </p>
           </div>
           <figure class="window">
@@ -724,24 +787,36 @@ rox-cli file ep.mkv --series 31179 --season 2 --episode 3</code></pre>
         </details>
         <details>
           <summary>Does it work with Blu-ray discs?</summary>
-          <p>RoxTheRipper is built and tested with DVDs. MakeMKV can read Blu-ray discs, but RoxTheRipper hasn't been tested with them yet.</p>
+          <p>Yes, with a Blu-ray drive. Films from Blu-ray are ripped and filed like DVDs, and a Blu-ray of a film you already
+          have from DVD can replace that copy or be kept beside it. Blu-ray support is newer than DVD, and 4K Ultra HD discs
+          haven't been tried yet: see <a href="#tested">what's been tested</a>.</p>
         </details>
         <details>
           <summary>What happens when it can't work out what a disc is?</summary>
           <p>The disc is still ripped and waits under <strong>Needs review</strong>, so the stack keeps moving. When you have a moment
-          you pick the right film, or give the series, season and episode numbers, and it's filed. If TheDiscDB is off, the Review screen can turn it on and look up that rip.</p>
+          you pick the right film, or give the series, season and episode numbers, and it's filed. A disc read as a film that's
+          really TV, or the other way round, can be switched there or while it copies. If TheDiscDB is off, the Review screen can turn it on and look up that rip.</p>
         </details>
         <details>
           <summary>Does it rip TV series?</summary>
-          <p>Yes. TV discs are filed as episodes when the series, season and episode numbers are certain, and kept for review otherwise,
-          where you can choose the series and number the episodes yourself.
-          This is so far tested only with simulated discs: see <a href="#tested">what's been tested</a>.</p>
+          <p>Yes. TV discs are filed as episodes when the series, season and episode numbers are certain. The discs of a box set
+          that share one label are placed together from their running times, and when that isn't enough the season and disc
+          number printed on the disc are. Otherwise the disc waits for review, where you can number the episodes yourself.</p>
+          <p>For the hardest discs, <strong>Work it out from the subtitles</strong> compares what is said on a DVD with published
+          subtitles from OpenSubtitles. It's optional, needs your own free OpenSubtitles account, and runs only when you press it.
+          TV has been used on fewer real discs than films: see <a href="#tested">what's been tested</a>.</p>
         </details>
         <details>
           <summary>What about a film that comes on two discs?</summary>
           <p>RoxTheRipper can keep the first disc's rip until the next disc arrives and join the two into one file, without
           re-encoding. A rip that runs well short of its film is offered this choice. Joining uses
           <a href="https://mkvtoolnix.download">MKVToolNix</a>, which is free and installed separately.</p>
+        </details>
+        <details>
+          <summary>I have the Blu-ray of a film I already ripped from DVD. What happens?</summary>
+          <p>A disc with a sharper picture than the copy in your library is ripped, and RoxTheRipper shows both copies' picture
+          size, file size and length. You choose to replace the library's copy or keep both; nothing in the library changes until
+          you do. A disc that's no sharper is passed over, and can be ripped anyway.</p>
         </details>
         <details>
           <summary>Does it work with Plex?</summary>
@@ -756,11 +831,13 @@ rox-cli file ep.mkv --series 31179 --season 2 --episode 3</code></pre>
           <summary>What information leaves my computer?</summary>
           <p>Search terms such as a disc's name and running times go to TMDB, using your own key. Only if you turn them on: a disc
           fingerprint (made from the sizes of its files) goes to TheDiscDB, a scan request to your Jellyfin or Plex server, and a short
-          message to your webhook. Signing in with Plex happens on plex.tv. RoxTheRipper collects nothing about you, and never uploads or shares video.</p>
+          message to your webhook. Signing in with Plex happens on plex.tv. If you add an OpenSubtitles account and press
+          <strong>Work it out from the subtitles</strong>, RoxTheRipper signs in to OpenSubtitles as you and asks for that series'
+          subtitles; what is said on your disc is compared on your computer and isn't sent. RoxTheRipper collects nothing about you, and never uploads or shares video.</p>
         </details>
         <details>
           <summary>How much disk space do I need?</summary>
-          <p>Allow 5 to 8 GB per DVD in the staging folder, which should be on a disk inside the computer. RoxTheRipper checks
+          <p>Allow 5 to 8 GB per DVD and 20 to 40 GB per Blu-ray in the staging folder, which should be on a disk inside the computer. RoxTheRipper checks
           there's room before it copies a disc. Finished rips are then
           moved to your library, which can be an external drive or a network share.</p>
         </details>
@@ -814,7 +891,7 @@ rox-cli file ep.mkv --series 31179 --season 2 --episode 3</code></pre>
   <div class="wrap foot__inner">
     <p>
       RoxTheRipper is for making personal copies of discs you own, where the law where you live allows it.
-      It is not affiliated with MakeMKV, Jellyfin, Plex, TMDB, TheDiscDB or any rights holder.
+      It is not affiliated with MakeMKV, MKVToolNix, Jellyfin, Plex, TMDB, TheDiscDB, OpenSubtitles or any rights holder.
       This product uses the TMDB API but is not endorsed or certified by TMDB.
     </p>
     <p>

@@ -18,17 +18,22 @@ It is not intended for, and must not be used for, copying discs you do not
 own, sharing or distributing copies, or any other infringement of copyright.
 
 
-2. What the Software does not contain or do
--------------------------------------------
+2. What the Software does and does not do
+-----------------------------------------
 
 - It contains no code that decrypts discs or circumvents copy protection or
   any other technological protection measure, and it contains no decryption
   keys.
-- It does not include, download or install MakeMKV or any decryption
-  library. Copying a disc requires MakeMKV, separate third-party software that
-  you obtain and licence yourself, from its publisher, under that publisher's
-  terms. The Software only starts the copy of MakeMKV that you have installed
-  and reads what it reports.
+- It does not include MakeMKV or any decryption library. Copying a disc
+  requires MakeMKV, separate third-party software that you licence yourself,
+  from its publisher, under that publisher's terms. The Software starts the
+  copy of MakeMKV installed on your computer, reads what it reports, and
+  saves the settings it needs (such as which languages to keep) and any
+  registration key you enter in MakeMKV's own settings file.
+- On a Mac, and only when you ask it to, it downloads MakeMKV's installer
+  from the publisher's website (makemkv.com), checks it against the checksum
+  the publisher gives, and installs it. Asking for this means accepting
+  MakeMKV's licence. On Windows and Linux you install MakeMKV yourself.
 - It does not download, upload, stream or share video, and it has no feature
   for sending copies to anyone.
 - It collects no information about you, your discs or your library. To
@@ -40,6 +45,11 @@ own, sharing or distributing copies, or any other infringement of copyright.
   sends a short message about each finished disc to a web address you name.
   Choosing a Plex server means signing in on plex.tv, Plex's own website,
   which learns that this Software asked on your behalf.
+- Only if you add an OpenSubtitles key in Settings, and then only each time
+  you ask it to work out a disc's episodes from its subtitles, it signs in to
+  OpenSubtitles with the key, username and password you gave, asks for the
+  published subtitles of that series' episodes, and downloads them to compare
+  with what is said on the disc.
 
 
 3. Your responsibility
@@ -89,17 +99,20 @@ or limited by law.
 -------------------------------
 
 The Software is an independent project. It is not affiliated with, endorsed
-by or sponsored by GuinpinSoft (MakeMKV), the HandBrake project, the Jellyfin
-project, Plex, TMDB, TheDiscDB, the DVD Format/Logo Licensing Corporation, Apple,
-Microsoft or
-any film studio or rights holder. All names and trademarks belong to their
-owners and are used only to describe what the Software works with.
+by or sponsored by GuinpinSoft (MakeMKV), the MKVToolNix project, the
+Jellyfin project, Plex, TMDB, TheDiscDB, OpenSubtitles, the DVD Format/Logo
+Licensing Corporation, Apple, Microsoft or any film studio or rights holder.
+All names and trademarks belong to their owners and are used only to describe
+what the Software works with.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
 
-Third-party software that the Software starts or downloads on request (MakeMKV,
-HandBrakeCLI) is governed by its own licence, which you accept with its
-publisher, not with this project.
+Third-party software that the Software starts, or downloads when you ask it
+to (such as MakeMKV and MKVToolNix), is governed by its own licence, which
+you accept with its publisher, not with this project.
+
+The Software is built from open-source components. Their licences are listed
+in the file THIRD-PARTY-LICENSES.txt that comes with each download.
 
 
 7. Licence
