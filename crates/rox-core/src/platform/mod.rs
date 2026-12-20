@@ -149,6 +149,7 @@ pub enum ShareOutcome {
 
 /// The server and port in a share's address: `smb://me@nas/media` is
 /// `("nas", 445)`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn share_server(url: &str) -> Option<(String, u16)> {
     let (scheme, rest) = url.split_once("://")?;
     let port = match scheme {
@@ -167,6 +168,7 @@ fn share_server(url: &str) -> Option<(String, u16)> {
 
 /// True when the share's server accepts a connection within a few seconds.
 /// Asks nothing of the user, unlike connecting the share itself.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 async fn share_server_answers(url: &str) -> bool {
     let Some((host, port)) = share_server(url) else {
         return false;
@@ -181,6 +183,7 @@ async fn share_server_answers(url: &str) -> bool {
 /// True when the folder can be listed. A share whose server has gone can
 /// leave its folder behind, failing or hanging on every read; a hang counts
 /// as unreadable.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 async fn folder_answers(dir: &Path) -> bool {
     let dir = dir.to_owned();
     let listing = tokio::task::spawn_blocking(move || std::fs::read_dir(&dir).is_ok());
@@ -190,6 +193,7 @@ async fn folder_answers(dir: &Path) -> bool {
     )
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 async fn shares_now() -> Vec<NetworkShare> {
     tokio::task::spawn_blocking(connected_shares)
         .await
@@ -322,11 +326,13 @@ impl KeepAwake {
     }
 }
 
-#[cfg(target_os = "macos")]
 impl Drop for KeepAwake {
     fn drop(&mut self) {
-        let _ = self.caffeinate.kill();
-        let _ = self.caffeinate.wait();
+        #[cfg(target_os = "macos")]
+        {
+            let _ = self.caffeinate.kill();
+            let _ = self.caffeinate.wait();
+        }
     }
 }
 

@@ -46,6 +46,9 @@ pub fn write_atomic(path: &Path, contents: &[u8], access: Access) -> io::Result<
                 Access::Normal => {}
             }
         }
+        // Elsewhere a new file takes its permissions from its folder.
+        #[cfg(not(unix))]
+        let _ = access;
         let mut file = options.open(&temp)?;
         file.write_all(contents)?;
         sync_file(&file)?;
