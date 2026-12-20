@@ -7,7 +7,7 @@ Feed it DVDs and Blu-rays; get a tidy [Jellyfin](https://jellyfin.org) or
 **[Website](https://garbit.github.io/rox-the-ripper/)** ·
 **[Download](https://github.com/garbit/rox-the-ripper/releases/latest)**
 
-[![A disc goes in; RoxTheRipper reads it, identifies it as The General (1926), copies it and files it, and the film appears in the Library](docs/img/demo-dark.gif)](https://garbit.github.io/rox-the-ripper/demo/)
+[![A disc goes in; RoxTheRipper reads it, identifies it as The General (1926), copies it and files it, and the film appears in the Library](website/img/demo-dark.gif)](https://garbit.github.io/rox-the-ripper/demo/)
 
 RoxTheRipper opens the drive tray, waits for a disc, rips it with your copy
 of [MakeMKV](https://www.makemkv.com), names it using

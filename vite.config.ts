@@ -26,7 +26,7 @@ export default defineConfig(({ mode }) => ({
     target: ["es2022", "safari15", "chrome110"],
     ...(mode === "demo"
       ? {
-          outDir: "docs/demo",
+          outDir: "website/demo",
           emptyOutDir: true,
           // The built demo is committed, so keep its file names the same from one build to the next.
           rollupOptions: {

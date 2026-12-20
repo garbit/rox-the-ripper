@@ -9,7 +9,7 @@ pnpm install
 pnpm tauri dev       # run the app, reloading as you edit
 pnpm tauri build     # build the app and installers for this system
 pnpm dev             # just the window, in a browser, against scripted data
-pnpm demo            # rebuild the website's demo into docs/demo
+pnpm demo            # rebuild the website's demo into website/demo
 cargo run -p rox-cli -- <command>   # rox-cli from source
 ```
 
@@ -28,9 +28,20 @@ pnpm build           # type-checks and builds the window
 `keyexpired`, `keylapsed`, `trouble`, `legal`, `empty`, `episodes`, `extras`, `bluray`) to see a screen in that state, and add
 `&theme=light` to see it in light mode.
 
-The website's demo is the same scripted window, built as a page by `pnpm demo`.
-Its built files in `docs/demo` are committed, because the site is served from
-`docs/`, so run `pnpm demo` again after changing the window or the script in
+## The website
+
+The website, <https://garbit.github.io/rox-the-ripper/>, is the `website`
+folder: one page (`index.html`, `style.css`), its pictures in `img`, and the
+demo in `demo`. The guides in `docs` are separate and are read on GitHub.
+
+Pushing a change under `website` to `main` publishes it: the Website workflow
+(`.github/workflows/pages.yml`) uploads the folder as it is to GitHub Pages,
+with no build step. It can also be run by hand (Actions → Website → Run
+workflow). The repository's Pages setting must be **Source: GitHub Actions**.
+
+The demo is the same scripted window as `pnpm dev`, built as a page by
+`pnpm demo`. Its built files in `website/demo` are committed, so run
+`pnpm demo` again after changing the window or the script in
 `src/lib/mock.ts`. The films in that script are free to show (see
 `src/lib/mock-posters/CREDITS.md`); keep it that way, since the demo is public.
 
