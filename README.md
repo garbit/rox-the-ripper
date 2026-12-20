@@ -1,6 +1,6 @@
 # RoxTheRipper
 
-Feed it DVDs; get a tidy [Jellyfin](https://jellyfin.org) or
+Feed it DVDs and Blu-rays; get a tidy [Jellyfin](https://jellyfin.org) or
 [Plex](https://www.plex.tv) library.
 
 **[Try it in your browser](https://garbit.github.io/rox-the-ripper/demo/)** ·

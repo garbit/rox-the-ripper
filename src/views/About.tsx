@@ -35,8 +35,8 @@ export function About() {
         </div>
 
         <p>
-          Feed it DVDs; get a tidy Jellyfin or Plex library. RoxTheRipper rips each disc with your copy of MakeMKV,
-          works out which film it is, and files it under the name your media server expects.
+          Feed it DVDs and Blu-rays; get a tidy Jellyfin or Plex library. RoxTheRipper rips each disc with your copy
+          of MakeMKV, works out which film it is, and files it under the name your media server expects.
         </p>
 
         <section>

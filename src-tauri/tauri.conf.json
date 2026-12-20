@@ -38,7 +38,7 @@
     "category": "Video",
     "licenseFile": "../LEGAL.md",
     "copyright": "Copyright (c) the RoxTheRipper contributors. MIT licence. Provided as is, without warranty; see LEGAL.md.",
-    "shortDescription": "Feed it DVDs; get a tidy Jellyfin or Plex library.",
+    "shortDescription": "Feed it DVDs and Blu-rays; get a tidy Jellyfin or Plex library.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
