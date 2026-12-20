@@ -13,7 +13,7 @@ BUILT="target/release/bundle/macos/$APP"
 DEST="${ROX_INSTALL_DIR:-/Applications}/$APP"
 
 if [ "$(uname -s)" != Darwin ]; then
-  echo "This script is for macOS. On Windows or Linux, see \"Build from source\" in README.md."
+  echo "This script is for macOS. On Windows or Linux, see \"Build from source\" in docs/development.md."
   exit 1
 fi
 
