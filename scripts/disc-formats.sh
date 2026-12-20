@@ -34,7 +34,8 @@ list() {
     return 1
   fi
   # Hidden files and folders are left out: a film still being copied in is
-  # one (`.Film.mkv.part`).
+  # one (`.Film.mkv.part`). Links are followed, as the app follows them: a
+  # film's folder may be a link to one on another drive.
   while IFS= read -r -d '' file; do
     file="${file#./}"
     # Named after the folder at the top; a video loose in the library folder
@@ -61,7 +62,9 @@ list() {
     if [[ "${file##*/}" =~ [Ss][0-9]+[Ee][0-9]+|(^|[^0-9])[0-9]{1,2}x[0-9]{2} ]]; then
       kind="episode"
     fi
-    height=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$file" </dev/null | head -1 || true)
+    # Given with `./` in front: a name with a colon in it would be taken for
+    # a web address, and one starting with a dash for an option.
+    height=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "./$file" </dev/null | head -1 || true)
     # ffprobe adds a comma after the number for some files (`576,`).
     height="${height%%[!0-9]*}"
     if [ -z "$height" ]; then
@@ -75,7 +78,7 @@ list() {
     fi
     printf '%s,%s,%s,%s,%s,%s\n' "$(quoted "$name")" "$id" "$kind" "$height" "$source" "$(quoted "$file")"
   done < <(
-    find . -mindepth 1 -name '.*' -prune -o -type f \( \
+    find -L . -mindepth 1 -name '.*' -prune -o -type f \( \
       -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.avi' -o -iname '*.mov' \
       -o -iname '*.ts' -o -iname '*.m2ts' -o -iname '*.mpg' -o -iname '*.mpeg' -o -iname '*.wmv' \
       -o -iname '*.webm' \) -print0 | sort -z

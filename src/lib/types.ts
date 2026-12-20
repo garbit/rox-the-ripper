@@ -563,6 +563,8 @@ export interface ShowEntry extends NameParts {
   seasons: SeasonEntry[];
   /** Videos in its folders not named as an episode (no S01E02 or 1x02). */
   unrecognised: number;
+  /** The tallest picture among those videos, when any says. */
+  unrecognised_height?: number | null;
 }
 
 /** What TMDB says about a film or series. Keyed `movie:<id>` or `tv:<id>`. */

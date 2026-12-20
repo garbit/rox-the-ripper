@@ -19,8 +19,15 @@ import type {
 
 type Tab = "all" | "films" | "shows";
 type Sort = "title" | "added" | "year";
-/** Which discs to show: any, or only what came from one kind. */
-type Disc = "any" | "bluray" | "dvd";
+/**
+ * Which discs to show: any, only what came from one kind, or only what no
+ * file says the kind of.
+ */
+type Disc = "any" | "bluray" | "dvd" | "unknown";
+
+function fromDisc(item: Item, disc: Disc): boolean {
+  return disc === "any" || (disc === "unknown" ? item.disc == null : item.disc === disc);
+}
 
 /** A film or a show, with what every list needs about it worked out once. */
 type Item =
@@ -76,7 +83,10 @@ function itemsOf(view: CatalogueView): Item[] {
     const files = filesOf(entry);
     // A DVD's picture is 480 or 576 high and a Blu-ray's 1080 or more. An
     // item with both counts as the Blu-ray it can be watched as.
-    const height = Math.max(0, ...files.map((f) => f.height ?? 0));
+    // A show's videos not yet named as episodes are not among its files, so
+    // the catalogue sends their tallest picture on its own.
+    const loose = "files" in entry ? 0 : (entry.unrecognised_height ?? 0);
+    const height = Math.max(loose, ...files.map((f) => f.height ?? 0));
     return {
       disc: height === 0 ? null : height >= 700 ? "bluray" : "dvd",
       key,
@@ -99,6 +109,10 @@ function itemsOf(view: CatalogueView): Item[] {
     ...common(show, `show:${show.folder}`, show.tmdb_id != null ? view.details[`tv:${show.tmdb_id}`] : undefined),
   }));
   return [...films, ...shows];
+}
+
+function discName(disc: Disc): string {
+  return disc === "dvd" ? "DVD" : disc === "bluray" ? "Blu-ray" : "Not known";
 }
 
 /** Sort ignoring a leading "The", "A" or "An", as the library folders do. */
@@ -193,7 +207,7 @@ export function Library() {
     const list = all.filter(
       (item) =>
         (tab === "all" || (tab === "films") === (item.kind === "film")) &&
-        (disc === "any" || item.disc === disc) &&
+        fromDisc(item, disc) &&
         scores.has(item.key),
     );
     const order =
@@ -251,7 +265,11 @@ export function Library() {
   }
 
   // Counts follow the search, so each tab says how many it would show.
-  const matching = all.filter((item) => scores.has(item.key) && (disc === "any" || item.disc === disc));
+  const matching = all.filter((item) => scores.has(item.key) && fromDisc(item, disc));
+  // What no file says the disc of: files of a kind that isn't read (.avi,
+  // .ts), and everything in a list kept from before heights were read.
+  const unknown = all.filter((item) => item.disc == null).length;
+  const stillReading = loading.busy || view.behind === true;
   const films = matching.filter((i) => i.kind === "film").length;
   const shows = matching.length - films;
 
@@ -365,6 +383,8 @@ export function Library() {
                     ["any", "Any disc"],
                     ["bluray", "Blu-ray"],
                     ["dvd", "DVD"],
+                    // Only there when something is, so the three add up to All.
+                    ...(unknown > 0 || disc === "unknown" ? ([["unknown", "Not known"]] as const) : []),
                   ] as const
                 ).map(([d, label]) => (
                   <button
@@ -404,8 +424,14 @@ export function Library() {
             {shown.length === 0 ? (
               <p className="muted">
                 {query.trim()
-                  ? `Nothing matches “${query}”${disc === "any" ? "" : ` among what came from ${disc === "dvd" ? "DVD" : "Blu-ray"}`}.`
-                  : `Nothing here came from ${disc === "dvd" ? "a DVD" : "a Blu-ray"}.`}
+                  ? `Nothing matches “${query}”${disc === "any" ? "" : ` under ${discName(disc)}`}.`
+                  : disc === "unknown"
+                    ? "Everything here says what disc it came from."
+                    : unknown === 0
+                      ? `Nothing here came from ${disc === "dvd" ? "a DVD" : "a Blu-ray"}.`
+                      : stillReading
+                        ? `Nothing found from ${disc === "dvd" ? "a DVD" : "a Blu-ray"} so far. Your library is still being read, and ${plural(unknown, "title")} ${unknown === 1 ? "hasn't" : "haven't"} been looked at yet.`
+                        : `Nothing here is known to be from ${disc === "dvd" ? "a DVD" : "a Blu-ray"}. ${plural(unknown, "title")} under Not known ${unknown === 1 ? "doesn't" : "don't"} say.`}
               </p>
             ) : (
               <ul className="films library__grid">

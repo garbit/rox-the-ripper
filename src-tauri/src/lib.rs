@@ -1235,9 +1235,9 @@ async fn library_catalogue(app: State<'_, App>) -> CommandResult<CatalogueView> 
         // slow over a network share.
         catalogue::load_durations(&durations_path);
         let catalogue = scan_catalogue(&settings.movies_dir, &settings.shows_dir);
-        if catalogue.unavailable.is_empty()
-            && let Err(error) = catalogue::save_durations(&durations_path, &catalogue)
-        {
+        // Saved even when a folder is away: what was read of the others is
+        // not read again, and the absent folder's records are kept.
+        if let Err(error) = catalogue::save_durations(&durations_path, &catalogue) {
             eprintln!("rox: could not save the library's running times: {error}");
         }
         if catalogue.unavailable.is_empty()

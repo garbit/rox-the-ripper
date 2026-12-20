@@ -1678,7 +1678,8 @@ export function mockBackend(): Backend {
           title: "DVD_VIDEO",
           year: null as unknown as number,
           tmdb_id: null as unknown as number,
-          files: [file(`${settings.movies_dir}/DVD_VIDEO/title_t00.mkv`, 104, 1)],
+          // No height: a file the library could not read one from.
+          files: [file(`${settings.movies_dir}/DVD_VIDEO/title_t00.mkv`, 104, 1, null)],
           extras: 0,
         });
       }
@@ -1723,6 +1724,7 @@ export function mockBackend(): Backend {
                 { number: 4, episodes: [1, 2].map(ep4), gaps: [] },
               ],
               unrecognised: 1,
+              unrecognised_height: 576,
             },
           ],
           unavailable: scene === "offline" && !librariesBack ? [MOVIES, "/Volumes/media/tv-shows"] : [],

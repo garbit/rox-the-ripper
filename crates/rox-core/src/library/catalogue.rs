@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::mover::LIBRARY_MARKER;
 use super::shows::find_episode_code;
-use crate::media::{is_video_file, probe};
+use crate::media::{ProbeError, is_video_file, probe};
 
 /// Folder names Jellyfin or Plex treats as extras rather than the film
 /// itself, in lower case.
@@ -159,6 +159,10 @@ pub struct ShowEntry {
     /// Videos in the show's folders not named as an episode (no `S01E02`
     /// or `1x02`), so not counted in any season.
     pub unrecognised: u32,
+    /// The tallest picture among those videos, so a show with nothing named
+    /// yet can still be told as from DVD or Blu-ray.
+    #[serde(default)]
+    pub unrecognised_height: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -331,13 +335,31 @@ fn facts_of(path: &Path, size: u64, modified: u64) -> KnownDuration {
     {
         return *known;
     }
-    let read = probe(path).ok();
-    let known = KnownDuration {
-        size,
-        modified,
-        secs: read.as_ref().and_then(|i| i.duration_secs),
-        height: read.as_ref().and_then(|i| i.height),
-        picture: true,
+    // What was known of the file as it is now, from before heights were kept.
+    let before = durations()
+        .get(path)
+        .copied()
+        .filter(|known| known.size == size && known.modified == modified);
+    let known = match (probe(path), before) {
+        (Ok(read), _) => KnownDuration {
+            size,
+            modified,
+            secs: read.duration_secs,
+            height: read.height,
+            picture: true,
+        },
+        // The file was read once, and this time (a share that did not
+        // answer) it was not: what is known stands, and it is tried again.
+        (Err(ProbeError::Unreadable(_)), Some(before)) if before.secs.is_some() => before,
+        // A kind of file that cannot be read, or one that never could be:
+        // not opened again until it changes.
+        (Err(_), before) => KnownDuration {
+            size,
+            modified,
+            secs: before.and_then(|known| known.secs),
+            height: None,
+            picture: true,
+        },
     };
     durations().insert(path.to_owned(), known);
     known
@@ -359,7 +381,9 @@ pub fn load_durations(path: &Path) {
 }
 
 /// Save the running times known for the files in `catalogue`. Files no
-/// longer in the library are left out, so the record does not grow forever.
+/// longer in the library are left out, so the record does not grow forever;
+/// those under a folder that could not be read this time are kept, since
+/// nothing says they have gone.
 pub fn save_durations(path: &Path, catalogue: &Catalogue) -> std::io::Result<()> {
     let present: std::collections::BTreeSet<&Path> = catalogue
         .films
@@ -377,7 +401,13 @@ pub fn save_durations(path: &Path, catalogue: &Catalogue) -> std::io::Result<()>
         .collect();
     let kept: BTreeMap<PathBuf, KnownDuration> = durations()
         .iter()
-        .filter(|(file, _)| present.contains(file.as_path()))
+        .filter(|(file, _)| {
+            present.contains(file.as_path())
+                || catalogue
+                    .unavailable
+                    .iter()
+                    .any(|away| file.starts_with(away))
+        })
         .map(|(file, d)| (file.clone(), *d))
         .collect();
     let json = serde_json::to_string(&kept).map_err(std::io::Error::other)?;
@@ -445,10 +475,12 @@ fn show(folder: &Path) -> Option<ShowEntry> {
     }
     let mut seasons: Vec<SeasonEntry> = Vec::new();
     let mut unrecognised = 0;
+    let mut unrecognised_height = None;
     for file in candidates {
         let name = name_of(&file.path);
         let Some(code) = find_episode_code(&name).or_else(|| find_cross_code(&name)) else {
             unrecognised += 1;
+            unrecognised_height = unrecognised_height.max(file.height);
             continue;
         };
         add_episode(
@@ -471,6 +503,7 @@ fn show(folder: &Path) -> Option<ShowEntry> {
         name: parse_name(&name_of(folder)),
         seasons,
         unrecognised,
+        unrecognised_height,
     };
     tidy_seasons(&mut entry.seasons);
     Some(entry)
@@ -620,6 +653,7 @@ fn merge_same_shows(found: Vec<ShowEntry>) -> Vec<ShowEntry> {
 fn absorb(into: &mut ShowEntry, other: ShowEntry) {
     into.folders.extend(other.folders);
     into.unrecognised += other.unrecognised;
+    into.unrecognised_height = into.unrecognised_height.max(other.unrecognised_height);
     into.name.year = into.name.year.or(other.name.year);
     for season in other.seasons {
         for episode in season.episodes {
@@ -785,8 +819,27 @@ mod tests {
         let before: KnownDuration =
             serde_json::from_str(r#"{"size":11,"modified":5,"secs":60}"#).unwrap();
         durations().insert(file.clone(), before);
-        assert_eq!(facts_of(&file, 11, 5).secs, None);
-        assert!(durations()[&file].picture);
+        // This file cannot be read, as one on a share that does not answer
+        // cannot: the running time known is kept, and it is tried again.
+        assert_eq!(facts_of(&file, 11, 5).secs, Some(60));
+        assert!(!durations()[&file].picture);
+        // Once it can be, its height is known and it is not opened again.
+        let real = dir.path().join("Real.mkv");
+        fs::copy(fixture("tiny.mkv"), &real).unwrap();
+        durations().insert(real.clone(), before);
+        let read = facts_of(&real, 11, 5);
+        assert_eq!((read.height, read.picture), (Some(48), true));
+        assert!(read.secs.is_some());
+        // A kind of file that is never read keeps what it had, and is not
+        // tried on every visit.
+        let other = dir.path().join("Film.avi");
+        fs::write(&other, b"not read").unwrap();
+        durations().insert(other.clone(), before);
+        let read = facts_of(&other, 11, 5);
+        assert_eq!(
+            (read.secs, read.height, read.picture),
+            (Some(60), None, true)
+        );
         // Changed since: read again.
         assert_eq!(facts_of(&file, 12, 5).secs, None);
 
@@ -823,6 +876,47 @@ mod tests {
         durations().remove(&file);
         load_durations(&saved);
         assert_eq!(facts_of(&file, 12, 5).secs, Some(90));
+
+        // With the folder away, nothing of it is listed, but its records are
+        // kept: a read while a drive is unplugged does not forget its films.
+        let away = Catalogue {
+            films: Vec::new(),
+            shows: Vec::new(),
+            unavailable: vec![dir.path().to_owned()],
+        };
+        save_durations(&saved, &away).unwrap();
+        durations().remove(&file);
+        load_durations(&saved);
+        assert_eq!(facts_of(&file, 12, 5).secs, Some(90));
+        // Gone from a folder that was read: forgotten.
+        let empty = Catalogue {
+            unavailable: Vec::new(),
+            ..away
+        };
+        save_durations(&saved, &empty).unwrap();
+        assert_eq!(fs::read_to_string(&saved).unwrap(), "{}");
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/media")
+            .join(name)
+    }
+
+    #[test]
+    fn a_show_with_nothing_named_yet_still_says_how_tall_its_picture_is() {
+        let dir = TempDir::new().unwrap();
+        let (movies, shows) = (dir.path().join("Films"), dir.path().join("Shows"));
+        fs::create_dir_all(&movies).unwrap();
+        let folder = shows.join("The Lone Ranger Series 4");
+        fs::create_dir_all(&folder).unwrap();
+        fs::copy(fixture("tiny.mkv"), folder.join("title_t00.mkv")).unwrap();
+        fs::copy(fixture("tiny.mkv"), folder.join("title_t01.mkv")).unwrap();
+
+        let read = scan_catalogue(&movies, &shows);
+        let show = &read.shows[0];
+        assert_eq!((show.unrecognised, show.seasons.len()), (2, 0));
+        assert_eq!(show.unrecognised_height, Some(48));
     }
 
     #[test]
