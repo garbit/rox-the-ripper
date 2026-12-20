@@ -107,7 +107,13 @@ check_cli() {
   name=$(basename "$archive"); name=${name%.tar.gz}; name=${name%.zip}
   mkdir -p "$work/cli"
   case "$archive" in
-    *.zip) unzip -q "$archive" -d "$work/cli" ;;
+    *.zip)
+      # GitHub's Windows machines have 7-Zip but no unzip.
+      if command -v unzip > /dev/null; then
+        unzip -q "$archive" -d "$work/cli"
+      else
+        (cd "$work/cli" && 7z x -bd "$(cygpath -w "$archive")" > /dev/null)
+      fi ;;
     *) tar -xzf "$archive" -C "$work/cli" ;;
   esac
   binary=$work/cli/$name/rox-cli
