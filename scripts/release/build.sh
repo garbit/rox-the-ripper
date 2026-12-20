@@ -39,6 +39,9 @@ package_cli() {
   stage=$(mktemp -d)
   mkdir "$stage/$name"
   cp "$binary" README.md LICENSE LEGAL.md THIRD-PARTY-LICENSES.txt "$stage/$name/"
+  # The pages the README links to.
+  mkdir "$stage/$name/docs"
+  cp docs/*.md "$stage/$name/docs/"
   case "$name" in
     *windows*)
       if command -v zip > /dev/null; then

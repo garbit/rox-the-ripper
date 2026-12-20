@@ -133,7 +133,7 @@ check_cli() {
   else
     fail "rox-cli still refuses after acceptance:"; sed 's/^/        /' "$work/cli-gate.txt"
   fi
-  for file in README.md LICENSE LEGAL.md THIRD-PARTY-LICENSES.txt; do
+  for file in README.md LICENSE LEGAL.md THIRD-PARTY-LICENSES.txt docs/cli.md; do
     [ -f "$work/cli/$name/$file" ] && pass "rox-cli archive has $file" || fail "rox-cli archive lacks $file"
   done
   cli=$binary
@@ -155,7 +155,9 @@ case "$platform" in
     need "$dmg"
     hdiutil verify -quiet "$dmg" && pass "DMG checksum verifies" || fail "DMG does not verify"
     mount=$work/mount
-    hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" > /dev/null
+    # The DMG carries the legal notice and asks for it to be agreed to before
+    # it opens; with no terminal to ask on, hdiutil gives up unless told "Y".
+    hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" <<< Y > /dev/null
     trap 'hdiutil detach -quiet "$mount" 2> /dev/null || true' EXIT
     app="$mount/RoxTheRipper.app"
     [ -d "$app" ] && pass "DMG holds RoxTheRipper.app" || { fail "DMG has no RoxTheRipper.app"; exit 1; }
