@@ -16,15 +16,37 @@ Download the latest version from the
 | Fedora, openSUSE | `RoxTheRipper_<version>_linux-x86_64.rpm` (`aarch64` for ARM) |
 | Any other Linux | `RoxTheRipper_<version>_linux-x86_64.AppImage` (`aarch64` for ARM) |
 
-- **macOS**: open the DMG and drag RoxTheRipper into Applications. The app is
-  not notarised by Apple yet, so the first time you open it macOS says it
-  cannot check it. Click **Done**, then open **System Settings → Privacy &
-  Security**, scroll down and click **Open Anyway** next to RoxTheRipper. You
-  only do this once.
 - **Windows**: run the installer. It is not signed yet, so Windows may show
   "Windows protected your PC": click **More info**, then **Run anyway**.
 - **Linux**: install the `.deb` or `.rpm` with your package manager, or make
   the AppImage executable (`chmod +x`) and run it.
+
+### Opening it on a Mac
+
+The app is not signed with an Apple Developer ID or notarised by Apple yet,
+so macOS will not open it until you say it may:
+
+1. Open the DMG, click **Agree**, and drag RoxTheRipper into Applications.
+2. Open RoxTheRipper from Applications. macOS says it could not verify that
+   the app is free of malware. Click **Done**, not **Move to Bin** (or
+   **Trash**).
+3. Open **System Settings → Privacy & Security**, scroll down to
+   **Security**, and click **Open Anyway** beside the line saying
+   RoxTheRipper was blocked. The button is there for about an hour after
+   step 2; if it has gone, open the app again.
+4. Click **Open Anyway** in the box that appears, and enter your password or
+   use Touch ID.
+
+After that it opens like any other app. macOS asks again when you install a
+new version. On macOS 14 or earlier, you can instead Control-click the app in
+Applications, choose **Open**, then **Open** again.
+
+If you would rather use Terminal, this takes away the mark macOS puts on
+downloaded files, and does the same as steps 2 to 4:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/RoxTheRipper.app
+```
 
 Windows and Linux are untested so far. `SHA256SUMS` on the Releases page
 lists each file's checksum.
@@ -41,14 +63,27 @@ The app walks you through everything else:
      checksum MakeMKV publishes and puts it in Applications; on Windows and
      Linux the app opens MakeMKV's download page. Installing it means
      accepting MakeMKV's own licence. MakeMKV is free while in beta, using
-     the key MakeMKV posts on its forum (the app links to it), or you can buy
-     a licence. The beta key runs out every month or two. When it does,
+     the key MakeMKV posts
+     [on its forum](https://forum.makemkv.com/forum/viewtopic.php?t=1053), or
+     you can buy a licence. Most DVDs need no key; to add one, click **Enter
+     a MakeMKV key…** in Setup, paste it and click **Register**. The beta
+     key runs out every month or two. When it does,
      RoxTheRipper tells you (and your webhook), keeps ripping the discs
      MakeMKV still reads without a key, and holds any disc MakeMKV refuses in
      the drive until you paste the new key into Setup.
-   - **A TMDB key**, which RoxTheRipper uses to name discs. Make a free
-     account at [themoviedb.org](https://www.themoviedb.org/signup), then
-     Settings → API → request an API key, and paste it in. About five minutes.
+   - **A TMDB key**, which RoxTheRipper uses to name discs. About five
+     minutes, and Setup shows each step:
+     1. Make a free account at
+        [themoviedb.org](https://www.themoviedb.org/signup) and confirm the
+        email it sends.
+     2. On [TMDB's API page](https://www.themoviedb.org/settings/api)
+        (Settings → API), request a key as a **Developer**. The form asks
+        what the key is for; Setup has answers ready to copy (type of use
+        Personal, application name RoxTheRipper, application URL
+        `http://localhost`, and a one-line summary).
+     3. Copy the **API Read Access Token** from that page (the shorter
+        **API Key** works too) and paste it into Setup. The app checks it
+        with TMDB before saving it. To change it later, open Setup again.
    - **Your library folders**: where films and series are filed (point these
      at your Jellyfin or Plex libraries; an external drive or network share
      is fine), whether to name files for Jellyfin or for Plex,

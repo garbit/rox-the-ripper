@@ -7,7 +7,7 @@ Feed it DVDs and Blu-rays; get a tidy [Jellyfin](https://jellyfin.org) or
 **[Website](https://garbit.github.io/rox-the-ripper/)** ·
 **[Download](https://github.com/garbit/rox-the-ripper/releases/latest)**
 
-[![A disc goes in; RoxTheRipper reads it, identifies it as The General (1926), copies it and files it, and the film appears in the Library](docs/img/demo.gif)](https://garbit.github.io/rox-the-ripper/demo/)
+[![A disc goes in; RoxTheRipper reads it, identifies it as The General (1926), copies it and files it, and the film appears in the Library](docs/img/demo-dark.gif)](https://garbit.github.io/rox-the-ripper/demo/)
 
 RoxTheRipper opens the drive tray, waits for a disc, rips it with your copy
 of [MakeMKV](https://www.makemkv.com), names it using
@@ -101,14 +101,81 @@ These are the ones that matter most; [Using it](docs/usage.md) has the detail.
 
 ## Install
 
-1. Download the app for your system from the
-   [Releases page](https://github.com/garbit/rox-the-ripper/releases/latest).
-2. Open it, accept the legal notice and follow Setup. It needs MakeMKV (on a
-   Mac it can install it for you), a free TMDB key and your library folders.
-3. Click **Start ripping** and put a disc in.
+You need three things: the app, [MakeMKV](https://www.makemkv.com) (the
+free program that reads discs) and a free TMDB key (so discs can be named).
+The app's Setup screen walks you through the last two.
 
+### 1. Download and open the app
+
+Download the file for your system from the
+[Releases page](https://github.com/garbit/rox-the-ripper/releases/latest).
 The downloads are not signed yet, so macOS and Windows ask you to approve the
-app the first time: see [Installing](docs/install.md).
+app the first time you open it.
+
+**On a Mac** (`RoxTheRipper_<version>_macos-universal.dmg`, for Apple silicon
+and Intel):
+
+1. Open the DMG, click **Agree**, and drag RoxTheRipper into Applications.
+2. Open RoxTheRipper from Applications. macOS says it could not verify the
+   app. Click **Done**.
+3. Open **System Settings → Privacy & Security**, scroll down to **Security**
+   and click **Open Anyway** beside RoxTheRipper.
+4. Click **Open Anyway** again and enter your password.
+
+macOS asks this once for each version you install. If you would rather use
+Terminal, this command does the same as steps 2 to 4:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/RoxTheRipper.app
+```
+
+**On Windows** (`RoxTheRipper_<version>_windows-x64-setup.exe`): run the
+installer. If Windows shows "Windows protected your PC", click **More info**,
+then **Run anyway**.
+
+**On Linux**: see [Installing](docs/install.md).
+
+### 2. Do Setup
+
+The app opens on its legal notice. Once you accept it, Setup asks for three
+things, once:
+
+- **MakeMKV.** On a Mac, click **Install MakeMKV for me**. On Windows the app
+  opens MakeMKV's download page; run its installer, then click **Check
+  again**.
+
+  Most DVDs need no MakeMKV key. Blu-rays do once MakeMKV's evaluation period
+  ends, and the app tells you when a disc is waiting for one. Copy the free
+  beta key from
+  [MakeMKV's forum](https://forum.makemkv.com/forum/viewtopic.php?t=1053) (or
+  buy one), click **Enter a MakeMKV key…** in Setup, paste it and click
+  **Register**. The beta key is replaced every month or two.
+
+- **A TMDB key.** About five minutes:
+
+  1. Make a free account at
+     [themoviedb.org](https://www.themoviedb.org/signup) and confirm the
+     email it sends.
+  2. On [TMDB's API page](https://www.themoviedb.org/settings/api), request
+     a key as a **Developer**, for personal use. Setup has answers for the
+     form ready to copy.
+  3. Copy the **API Read Access Token** from that page and paste it into
+     Setup. The app checks it with TMDB before saving it.
+
+- **Your library folders.** Where films and series are filed (your Jellyfin
+  or Plex folders; an external drive or network share is fine), which of the
+  two to name files for, and a staging folder where rips land first.
+
+Everything else is optional and lives in Settings: scans by Jellyfin or
+Plex and webhooks ([how to set them up](docs/media-servers.md)), TheDiscDB
+and OpenSubtitles.
+
+### 3. Rip
+
+Click **Start ripping** and put a disc in. Nothing touches the drive before
+that.
+
+[Installing](docs/install.md) has more on each step, and on updating.
 
 ## Documentation
 
