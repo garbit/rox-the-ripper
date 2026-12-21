@@ -39,6 +39,14 @@ rustix = { version = "1.1.6", features = ["fs"] }
 [target."cfg(windows)".dependencies]
 fs4 = "1.1.1"
 same-file = "1.0.6"
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_WindowsProgramming",
+] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

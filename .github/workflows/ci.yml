@@ -40,6 +40,15 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      # A build machine has no disc drive, but Windows shows an opened disc
+      # image as one, and opening that drive's tray takes the image out.
+      - name: Build rox-cli for the tray check
+        if: runner.os == 'Windows'
+        run: cargo build --package rox-cli
+      - name: Open the tray of a pretend disc drive
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\scripts\ci\windows-tray.ps1 target\debug\rox-cli.exe
 
   frontend:
     name: Frontend

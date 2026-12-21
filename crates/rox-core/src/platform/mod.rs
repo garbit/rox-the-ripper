@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use tokio::process::Command;
 
+#[cfg(windows)]
+mod windows;
+
 #[derive(Debug, thiserror::Error)]
 pub enum EjectError {
     #[error("ejecting the tray is not implemented on this operating system yet")]
@@ -400,9 +403,44 @@ async fn eject_impl(device: Option<&str>) -> Result<(), EjectError> {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+async fn eject_impl(device: Option<&str>) -> Result<(), EjectError> {
+    let named = match device {
+        Some(device) => Some(drive_letter(device).ok_or_else(|| {
+            EjectError::Refused(format!("{device} is not the letter of a drive"))
+        })?),
+        None => None,
+    };
+    // The drive answers once its tray has moved, which takes seconds.
+    let asked = tokio::task::spawn_blocking(move || match named {
+        Some(letter) => windows::open_tray(letter),
+        None => windows::open_only_tray(),
+    });
+    asked
+        .await
+        .unwrap_or_else(|stopped| Err(stopped.to_string()))
+        .map_err(EjectError::Refused)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 async fn eject_impl(_device: Option<&str>) -> Result<(), EjectError> {
     Err(EjectError::Unsupported)
+}
+
+/// The letter in the name MakeMKV gives a Windows drive: `D:`, which is also
+/// taken as `D:\` or `\\.\D:`.
+#[cfg(any(windows, test))]
+fn drive_letter(device: &str) -> Option<char> {
+    let name = device.trim();
+    let name = name.strip_prefix(r"\\.\").unwrap_or(name);
+    let name = name.strip_suffix('\\').unwrap_or(name);
+    let mut letters = name.chars();
+    match (letters.next(), letters.next(), letters.next()) {
+        (Some(letter), Some(':'), None) if letter.is_ascii_alphabetic() => {
+            Some(letter.to_ascii_uppercase())
+        }
+        _ => None,
+    }
 }
 
 /// A mark that stays the same for as long as one disc sits in the drive
@@ -516,14 +554,7 @@ async fn mount_point_impl(device: &str) -> Option<PathBuf> {
 /// MakeMKV names a Windows drive by its letter (`D:`).
 #[cfg(windows)]
 async fn mount_point_impl(device: &str) -> Option<PathBuf> {
-    let letter = device.trim().trim_end_matches('\\');
-    let is_letter = letter.len() == 2
-        && letter.ends_with(':')
-        && letter
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic());
-    is_letter.then(|| PathBuf::from(format!("{letter}\\")))
+    drive_letter(device).map(|letter| PathBuf::from(format!("{letter}:\\")))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
@@ -733,6 +764,30 @@ mod tests {
         assert!(running(pid));
         drop(awake);
         assert!(!running(pid), "caffeinate ends with it");
+    }
+
+    #[test]
+    fn a_windows_drive_is_known_by_its_letter() {
+        assert_eq!(drive_letter("D:"), Some('D'));
+        assert_eq!(drive_letter("e:"), Some('E'));
+        assert_eq!(drive_letter(r"D:\"), Some('D'));
+        assert_eq!(drive_letter(r"\\.\F:"), Some('F'));
+        assert_eq!(drive_letter(" G: "), Some('G'));
+        // Anything else is not a drive, least of all a folder on one.
+        for not_a_drive in [
+            "",
+            "D",
+            ":",
+            "DD:",
+            "1:",
+            r"D:\Films",
+            r"\\.\PhysicalDrive0",
+            r"\\server\share",
+            "/dev/sr0",
+            "É:",
+        ] {
+            assert_eq!(drive_letter(not_a_drive), None, "{not_a_drive:?}");
+        }
     }
 
     #[test]
