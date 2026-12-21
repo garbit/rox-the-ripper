@@ -126,6 +126,9 @@ h1 { font-size: clamp(2.3rem, 6vw, 4rem); font-weight: 750; margin-bottom: 20px;
 .lede { font-size: clamp(1.05rem, 2vw, 1.22rem); color: var(--text-2); max-width: 700px; margin: 0 auto 28px; }
 .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
 .note { font-size: 0.88rem; color: var(--text-3); margin-top: 18px; }
+/* One link for each system's file, under the download button. */
+p.downloads { font-size: 0.95rem; color: var(--text-2); margin: 18px 0 0; }
+.downloads a { font-weight: 600; white-space: nowrap; }
 
 /* ---- app window frames ---- */
 .window {
@@ -364,4 +367,4 @@ p.flow__mono { font-weight: 600; margin-bottom: 12px; }
 
 /* closing call to action */
 .end__inner > p:not(.note) { max-width: 600px; margin-inline: auto; text-wrap: balance; }
-.end__inner p.note { font-size: 0.88rem; color: var(--text-3); }
+.end__inner p.downloads { font-size: 0.95rem; }

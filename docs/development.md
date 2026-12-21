@@ -39,6 +39,17 @@ Pushing a change under `website` to `main` publishes it: the Website workflow
 with no build step. It can also be run by hand (Actions → Website → Run
 workflow). The repository's Pages setting must be **Source: GitHub Actions**.
 
+The page's download links find the newest release by themselves: a script at
+the end of `index.html` asks GitHub for the latest release (or, until there is
+one, the newest release candidate) and points each link at the matching file,
+so the links need no change when a release is published. Two things on the page
+are still edited by hand for a new version: the "Version 0.1" text shown until
+the script has run, and `softwareVersion` in the structured data near the top.
+The script knows the files by the ends of their names, so it has to be changed
+together with `scripts/release/expected-assets.sh` if a file is ever renamed.
+Without JavaScript, or when GitHub does not answer, every link opens the
+Releases page.
+
 The demo is the same scripted window as `pnpm dev`, built as a page by
 `pnpm demo`. Its built files in `website/demo` are committed, so run
 `pnpm demo` again after changing the window or the script in

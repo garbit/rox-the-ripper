@@ -133,7 +133,7 @@
       <a href="#setup">Setup</a>
       <a href="#faq">FAQ</a>
       <a class="top__demo" href="demo/">Try the demo</a>
-      <a class="btn btn--small" href="https://github.com/garbit/rox-the-ripper/releases/latest">Download</a>
+      <a class="btn btn--small" data-download="auto" href="https://github.com/garbit/rox-the-ripper/releases/latest">Download</a>
     </nav>
   </div>
 </header>
@@ -151,11 +151,20 @@
         Then the tray opens for the next one.
       </p>
       <div class="cta">
-        <a class="btn btn--primary" href="https://github.com/garbit/rox-the-ripper/releases/latest">Download free</a>
+        <a class="btn btn--primary" data-download="auto" data-download-label href="https://github.com/garbit/rox-the-ripper/releases/latest">Download free</a>
         <a class="btn btn--demo" href="demo/"><span class="play" aria-hidden="true"></span>Try the demo</a>
       </div>
+      <p class="downloads">
+        Downloads:
+        <a data-download="mac" href="https://github.com/garbit/rox-the-ripper/releases/latest">macOS</a> ·
+        <a data-download="windows" href="https://github.com/garbit/rox-the-ripper/releases/latest">Windows</a> ·
+        Linux
+        <a data-download="deb" href="https://github.com/garbit/rox-the-ripper/releases/latest" aria-label="Linux .deb package">.deb</a>,
+        <a data-download="rpm" href="https://github.com/garbit/rox-the-ripper/releases/latest" aria-label="Linux .rpm package">.rpm</a> or
+        <a data-download="appimage" href="https://github.com/garbit/rox-the-ripper/releases/latest" aria-label="Linux AppImage">AppImage</a>
+      </p>
       <p class="note">The demo plays example discs in your browser; ripping your own discs needs the app.<br>
-        For macOS, Windows and Linux. Version 0.1: <a href="#tested">see what's been tested so far</a>.
+        <span data-release>Version 0.1</span>: <a href="#tested">see what's been tested so far</a>.
         <a href="https://github.com/garbit/rox-the-ripper">Source on GitHub</a>.</p>
     </div>
     <div class="wrap">
@@ -615,19 +624,20 @@
       <p class="section__lede">The app walks you through everything. Here's what to expect.</p>
 
       <ol class="guide">
-        <li class="guide__step">
+        <li class="guide__step" id="download">
           <div class="guide__text">
             <h3>Download and install</h3>
-            <p>Get the file for your system from the <a href="https://github.com/garbit/rox-the-ripper/releases/latest">Releases page</a>.</p>
+            <p>Pick the file for your system. Every version is on the
+            <a href="https://github.com/garbit/rox-the-ripper/releases">Releases page</a>.</p>
             <div class="table">
               <table>
                 <thead><tr><th>System</th><th>File</th></tr></thead>
                 <tbody>
-                  <tr><td>macOS (Apple silicon and Intel)</td><td><code>…_macos-universal.dmg</code></td></tr>
-                  <tr><td>Windows 10 and 11 (64-bit)</td><td><code>…_windows-x64-setup.exe</code></td></tr>
-                  <tr><td>Ubuntu, Debian, Mint</td><td><code>…_linux-amd64.deb</code> (<code>arm64</code> for ARM)</td></tr>
-                  <tr><td>Fedora, openSUSE</td><td><code>…_linux-x86_64.rpm</code> (<code>aarch64</code> for ARM)</td></tr>
-                  <tr><td>Any other Linux</td><td><code>…_linux-x86_64.AppImage</code></td></tr>
+                  <tr><td>macOS (Apple silicon and Intel)</td><td><a data-download="mac" href="https://github.com/garbit/rox-the-ripper/releases/latest"><code>…_macos-universal.dmg</code></a></td></tr>
+                  <tr><td>Windows 10 and 11 (64-bit)</td><td><a data-download="windows" href="https://github.com/garbit/rox-the-ripper/releases/latest"><code>…_windows-x64-setup.exe</code></a></td></tr>
+                  <tr><td>Ubuntu, Debian, Mint</td><td><a data-download="deb" href="https://github.com/garbit/rox-the-ripper/releases/latest"><code>…_linux-amd64.deb</code></a> (<a data-download="deb-arm" href="https://github.com/garbit/rox-the-ripper/releases/latest"><code>arm64</code></a> for ARM)</td></tr>
+                  <tr><td>Fedora, openSUSE</td><td><a data-download="rpm" href="https://github.com/garbit/rox-the-ripper/releases/latest"><code>…_linux-x86_64.rpm</code></a> (<a data-download="rpm-arm" href="https://github.com/garbit/rox-the-ripper/releases/latest"><code>aarch64</code></a> for ARM)</td></tr>
+                  <tr><td>Any other Linux</td><td><a data-download="appimage" href="https://github.com/garbit/rox-the-ripper/releases/latest"><code>…_linux-x86_64.AppImage</code></a> (<a data-download="appimage-arm" href="https://github.com/garbit/rox-the-ripper/releases/latest"><code>aarch64</code></a> for ARM)</td></tr>
                 </tbody>
               </table>
             </div>
@@ -880,9 +890,17 @@ rox-cli file ep.mkv --series 31179 --season 2 --episode 3</code></pre>
       <h2>Disc in. Film out.</h2>
       <p>Named, filed and ready in Plex or Jellyfin.</p>
       <div class="cta cta--center">
-        <a class="btn btn--primary" href="https://github.com/garbit/rox-the-ripper/releases/latest">Download free</a>
+        <a class="btn btn--primary" data-download="auto" data-download-label href="https://github.com/garbit/rox-the-ripper/releases/latest">Download free</a>
       </div>
-      <p class="note">macOS · Windows · Linux</p>
+      <p class="downloads">
+        Downloads:
+        <a data-download="mac" href="https://github.com/garbit/rox-the-ripper/releases/latest">macOS</a> ·
+        <a data-download="windows" href="https://github.com/garbit/rox-the-ripper/releases/latest">Windows</a> ·
+        Linux
+        <a data-download="deb" href="https://github.com/garbit/rox-the-ripper/releases/latest" aria-label="Linux .deb package">.deb</a>,
+        <a data-download="rpm" href="https://github.com/garbit/rox-the-ripper/releases/latest" aria-label="Linux .rpm package">.rpm</a> or
+        <a data-download="appimage" href="https://github.com/garbit/rox-the-ripper/releases/latest" aria-label="Linux AppImage">AppImage</a>
+      </p>
     </div>
   </section>
 </main>
@@ -955,6 +973,103 @@ rox-cli file ep.mkv --series 31179 --season 2 --episode 3</code></pre>
       img.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
     });
     dialog.addEventListener("click", function (e) { if (e.target === dialog || e.target === big) dialog.close(); });
+  })();
+</script>
+<script>
+  // Point the download links at the files of the latest release. Until GitHub has answered, and
+  // whenever it cannot be asked, every one of them opens the Releases page instead.
+  (function () {
+    var links = document.querySelectorAll("[data-download]");
+    if (!links.length || !window.fetch) return;
+    var repo = "garbit/rox-the-ripper";
+    var api = "https://api.github.com/repos/" + repo + "/releases";
+    // What each link downloads: the end of the file's name, after the version.
+    var files = {
+      "mac": "_macos-universal.dmg",
+      "windows": "_windows-x64-setup.exe",
+      "deb": "_linux-amd64.deb",
+      "deb-arm": "_linux-arm64.deb",
+      "rpm": "_linux-x86_64.rpm",
+      "rpm-arm": "_linux-aarch64.rpm",
+      "appimage": "_linux-x86_64.AppImage",
+      "appimage-arm": "_linux-aarch64.AppImage"
+    };
+    var names = { mac: "macOS", windows: "Windows", linux: "Linux" };
+
+    // The visitor's system, or nothing on a phone, a tablet or anything unrecognised.
+    function system() {
+      var ua = navigator.userAgent || "";
+      if (/Android|iPhone|iPad|iPod|CrOS|TV/.test(ua)) return null;
+      var touch = navigator.maxTouchPoints > 1;
+      // An iPad asks for the desktop site by calling itself a Mac; a real Mac has no touch screen.
+      if (/Macintosh/.test(ua)) return touch ? null : "mac";
+      if (/Windows NT/.test(ua)) return "windows";
+      // An Android tablet does the same by calling itself a Linux PC, but it has no mouse or trackpad.
+      if (/Linux/.test(ua)) return touch && !(window.matchMedia && matchMedia("(any-pointer: fine)").matches) ? null : "linux";
+      return null;
+    }
+
+    function ask(url) {
+      return fetch(url).then(function (answer) {
+        if (answer.ok) return answer.json();
+        if (answer.status === 404) return null;
+        throw new Error("GitHub answered " + answer.status);
+      });
+    }
+
+    function show(release) {
+      if (!release || !release.assets) return;
+      var from = "https://github.com/" + repo + "/releases/download/";
+      var found = {};
+      release.assets.forEach(function (asset) {
+        var name = String(asset.name), url = String(asset.browser_download_url);
+        if (name.indexOf("RoxTheRipper_") !== 0 || url.indexOf(from) !== 0) return;
+        Object.keys(files).forEach(function (key) {
+          if (name.slice(-files[key].length) === files[key]) found[key] = { name: name, url: url };
+        });
+      });
+
+      var mine = system();
+      links.forEach(function (link) {
+        var want = link.getAttribute("data-download");
+        if (want === "auto") {
+          // Linux comes in three kinds of file, so that button goes to the list of them.
+          if (mine === "linux") {
+            if (!found.deb && !found.rpm && !found.appimage) return;
+            link.href = "#download";
+          } else if (found[mine]) {
+            link.href = found[mine].url;
+            link.title = found[mine].name;
+          } else {
+            return;
+          }
+          if (link.hasAttribute("data-download-label")) link.textContent = "Download for " + names[mine];
+        } else if (found[want]) {
+          link.href = found[want].url;
+          link.title = found[want].name;
+        }
+      });
+
+      var version = String(release.tag_name).replace(/^v/, "");
+      if (!/^[0-9][0-9A-Za-z.+-]*$/.test(version)) return;
+      document.querySelectorAll("[data-release]").forEach(function (place) {
+        place.textContent = (release.prerelease ? "Release candidate " : "Version ") + version;
+      });
+    }
+
+    ask(api + "/latest")
+      .then(function (release) {
+        if (release) return release;
+        // Nothing has been released in full yet, so offer the newest release candidate.
+        return ask(api + "?per_page=10").then(function (all) {
+          if (!all || !all.filter) return null;
+          return all.filter(function (one) { return one && !one.draft; }).sort(function (a, b) {
+            return String(b.published_at).localeCompare(String(a.published_at));
+          })[0];
+        });
+      })
+      .then(show)
+      .catch(function () {});
   })();
 </script>
 </body>
