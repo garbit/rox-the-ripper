@@ -49,7 +49,7 @@ use crate::library::{
 use crate::makemkv::{self, Drive, DriveState, MakeMkv, ProgressEvent, codes, config_file};
 use crate::media::read_text::{SpokenError, spoken_lines};
 use crate::outbound;
-use crate::platform::{self, EjectError};
+use crate::platform::{self, EjectError, OpticalDrive};
 use crate::settings::{Settings, SettingsError};
 
 /// At most this many progress updates a second reach the user interface.
@@ -150,6 +150,36 @@ pub trait Host: Send + Sync + 'static {
     fn optical_view(&self) -> impl Future<Output = Option<String>> + Send {
         std::future::ready(None)
     }
+
+    /// Each optical drive and the disc the system has finished loading in
+    /// it, read without sending the drives anything; `None` when that cannot
+    /// be told. With it, a disc put in a drive MakeMKV has already listed is
+    /// started on at once, without MakeMKV being asked to list the drives
+    /// again: a listing opens every drive, and takes about a minute while
+    /// another drive is ripping.
+    fn optical_drives(&self) -> impl Future<Output = Option<Vec<OpticalDrive>>> + Send {
+        std::future::ready(None)
+    }
+
+    /// The label of the disc the system has mounted from `device`, which is
+    /// what MakeMKV calls the disc too; `None` until it is mounted.
+    fn disc_label(&self, device: &str) -> impl Future<Output = Option<String>> + Send {
+        let _ = device;
+        std::future::ready(None)
+    }
+
+    /// Whether a disc is in `device`, where that can be told without waking
+    /// the drive; `None` where it cannot.
+    fn disc_present(&self, device: &str) -> Option<bool> {
+        let _ = device;
+        None
+    }
+
+    /// True while the screen is locked and the system will not let a disc
+    /// out of its drive.
+    fn screen_locked(&self) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
 }
 
 /// The real thing: TMDB over the network and this computer's drive.
@@ -178,6 +208,22 @@ impl Host for SystemHost {
 
     async fn optical_view(&self) -> Option<String> {
         platform::optical_view().await
+    }
+
+    async fn optical_drives(&self) -> Option<Vec<OpticalDrive>> {
+        platform::optical_drives().await
+    }
+
+    async fn disc_label(&self, device: &str) -> Option<String> {
+        platform::disc_label(device).await
+    }
+
+    fn disc_present(&self, device: &str) -> Option<bool> {
+        platform::disc_present(device)
+    }
+
+    async fn screen_locked(&self) -> bool {
+        platform::screen_locked().await
     }
 }
 
@@ -435,6 +481,17 @@ struct Shared {
     /// rips or holds a finished disc; another drive plugged in meanwhile
     /// shows here, and is the one reason to look anyway.
     listed_drives: Option<String>,
+    /// How the system's records of the drives line up with MakeMKV's
+    /// numbering of them, and the disc each held when last understood.
+    /// Learnt at a drive listing; with it a change in the system's view is
+    /// followed without another listing.
+    known: Option<KnownDrives>,
+    /// Discs the system has loaded but not yet mounted, so not yet named,
+    /// by registry id: how many looks each has been waited for.
+    arriving: BTreeMap<String, u32>,
+    /// Drives holding a finished disc that the system would not let go
+    /// because the screen was locked. The tray is opened once it is unlocked.
+    owed_tray: BTreeMap<u32, OwedTray>,
     /// Set when MakeMKV would not read a disc for want of a key or a newer
     /// version. Nothing is asked of the drive until a person has acted
     /// (`check_again`): asking again would only spin the disc and fail.
@@ -449,6 +506,122 @@ struct Shared {
     shares_noted: Option<(Instant, [PathBuf; 2])>,
     /// Jobs whose rip is being joined onto a film in the library right now.
     joining: BTreeSet<String>,
+}
+
+/// The drives as the system's records and MakeMKV's listing both had them.
+struct KnownDrives {
+    /// The drives the system knew of then ([`platform::drives_in_view`]):
+    /// a drive plugged in or taken away since, and this no longer holds.
+    drives: String,
+    /// By the drive's registry id.
+    by_id: BTreeMap<String, KnownDrive>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KnownDrive {
+    /// MakeMKV's number for the drive.
+    index: u32,
+    /// MakeMKV's name for it.
+    name: String,
+    /// The registry id of the disc in it when last understood.
+    disc: Option<String>,
+}
+
+/// A tray to open once the screen is unlocked, if the disc is still there.
+struct OwedTray {
+    device: String,
+    /// The host's mark for the finished disc.
+    mark: String,
+}
+
+/// What came of following a change in the system's view of the drives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Followed {
+    /// Every difference is accounted for: nothing to ask MakeMKV.
+    Settled,
+    /// A disc has loaded and is not yet mounted: look again in a moment.
+    Arriving,
+    /// A drive that was reading has lost its disc and is finishing up: look
+    /// again once it has.
+    Finishing,
+    /// Not something the system's records explain: ask MakeMKV.
+    Unclear,
+}
+
+/// How many looks a loaded disc is given to be mounted, and so named,
+/// before MakeMKV is asked what it is. A second or so is usual.
+const LABEL_LOOKS: u32 = 10;
+
+/// Line the system's records of the drives up with MakeMKV's listing of
+/// them: which registry entry is which of MakeMKV's numbers. A drive with a
+/// disc in it is known by the disc both name; one without, by how it was
+/// lined up `before`, or by being the only one left over. `None` when that
+/// does not place every drive.
+fn line_up(
+    system: &[OpticalDrive],
+    listed: &[Drive],
+    before: Option<&KnownDrives>,
+) -> Option<BTreeMap<String, KnownDrive>> {
+    if system.len() != listed.len() {
+        return None;
+    }
+    let mut by_id: BTreeMap<String, KnownDrive> = BTreeMap::new();
+    let mut unplaced: Vec<&Drive> = Vec::new();
+    for drive in listed {
+        let by_disc = drive
+            .device
+            .as_deref()
+            .filter(|_| drive.state == DriveState::Inserted)
+            .and_then(|device| {
+                system.iter().find(|entry| {
+                    entry
+                        .disc
+                        .as_ref()
+                        .is_some_and(|disc| platform::same_disc_node(&disc.device, device))
+                })
+            });
+        let as_before = || {
+            let (id, _) = before?
+                .by_id
+                .iter()
+                .find(|(_, known)| known.index == drive.index)?;
+            system.iter().find(|entry| entry.id == *id)
+        };
+        let Some(entry) = by_disc.or_else(as_before) else {
+            unplaced.push(drive);
+            continue;
+        };
+        let known = KnownDrive {
+            index: drive.index,
+            name: drive.drive_name.clone(),
+            disc: by_disc
+                .and_then(|entry| entry.disc.as_ref())
+                .map(|disc| disc.id.clone()),
+        };
+        if by_id.insert(entry.id.clone(), known).is_some() {
+            // Two of MakeMKV's drives cannot be the same one.
+            return None;
+        }
+    }
+    let spare: Vec<&OpticalDrive> = system
+        .iter()
+        .filter(|entry| !by_id.contains_key(&entry.id))
+        .collect();
+    match (unplaced.as_slice(), spare.as_slice()) {
+        ([], []) => {}
+        ([drive], [entry]) => {
+            by_id.insert(
+                entry.id.clone(),
+                KnownDrive {
+                    index: drive.index,
+                    name: drive.drive_name.clone(),
+                    disc: None,
+                },
+            );
+        }
+        _ => return None,
+    }
+    Some(by_id)
 }
 
 /// A finished disc left in the drive, as MakeMKV last confirmed it.
@@ -669,6 +842,9 @@ impl Engine {
                     connected: BTreeMap::new(),
                     drive_count: 0,
                     listed_drives: None,
+                    known: None,
+                    arriving: BTreeMap::new(),
+                    owed_tray: BTreeMap::new(),
                     finished_discs: 0,
                     resting: None,
                     quiet: None,
@@ -2901,6 +3077,7 @@ impl Engine {
                 break;
             }
             self.forget_deleted_rips();
+            self.open_owed_trays(&**host).await;
             let settings = self.settings();
             let makemkv = match self.gate(&settings) {
                 Ok(makemkv) => makemkv,
@@ -2945,6 +3122,33 @@ impl Engine {
                 continue;
             }
 
+            // A change the system's own records explain (a disc gone, or a
+            // disc loaded in a drive already listed) is acted on at once.
+            // Asking MakeMKV instead takes about a minute while another
+            // drive rips, and a disc put in meanwhile waits for it. Only
+            // from a view that was understood: a look asked for (`quiet`
+            // cleared) is always MakeMKV's.
+            if quiet.is_some()
+                && let Some(seen) = &view
+            {
+                let followed = self
+                    .follow_system(host, &makemkv, &settings, seen, &mut discs)
+                    .await;
+                let pause = match followed {
+                    Followed::Settled => {
+                        self.lock().quiet.clone_from(&view);
+                        Some(options.poll_interval)
+                    }
+                    Followed::Arriving => Some(options.poll_interval.min(Duration::from_secs(1))),
+                    Followed::Finishing => Some(options.poll_interval),
+                    Followed::Unclear => None,
+                };
+                if let Some(pause) = pause {
+                    self.idle(pause).await;
+                    continue;
+                }
+            }
+
             let finished_before = self.lock().finished_discs;
             let drives = tokio::select! {
                 () = shutdown.cancelled() => break,
@@ -2973,11 +3177,13 @@ impl Engine {
                     .as_deref()
                     .map(|view| platform::drives_in_view(view).to_owned());
             }
-            self.lock().quiet = settled.then_some(view).flatten();
+            self.lock().quiet = settled.then(|| view.clone()).flatten();
             match drives {
                 Ok(drives) => {
                     self.on_drives(host, &makemkv, &settings, &drives, &mut discs)
                         .await;
+                    let understood = view.as_deref().filter(|_| settled);
+                    self.learn_drives(&**host, understood, &drives).await;
                     self.idle(options.poll_interval).await;
                 }
                 Err(error) => {
@@ -3070,28 +3276,7 @@ impl Engine {
             let activity = match drive.state {
                 DriveState::Inserted => {
                     if !self.already_handled(&**host, drive).await {
-                        let (id, cancel) = self.start_disc(settings, drive, info);
-                        let (engine, host) = (self.clone(), Arc::clone(host));
-                        let (makemkv, settings, drive) =
-                            (makemkv.clone(), settings.clone(), drive.clone());
-                        discs.spawn(async move {
-                            // Sleep would stall the drive part-way through.
-                            let _awake = engine
-                                .inner
-                                .options
-                                .keep_awake
-                                .then(platform::KeepAwake::start)
-                                .flatten();
-                            // Frees the drive even if the task panics.
-                            let _release = ReleaseDrive {
-                                engine: engine.clone(),
-                                drive: drive.index,
-                                job_id: id.clone(),
-                            };
-                            engine
-                                .process_disc(&*host, &makemkv, &settings, &drive, &id, &cancel)
-                                .await;
-                        });
+                        self.spawn_disc(host, makemkv, settings, drive, info, discs);
                         continue;
                     }
                     // The finished disc is still here. With one drive there is
@@ -3138,6 +3323,228 @@ impl Engine {
         }
     }
 
+    /// Start on the disc in `drive`: its job, and the task that takes it
+    /// through.
+    fn spawn_disc<H: Host>(
+        &self,
+        host: &Arc<H>,
+        makemkv: &MakeMkv,
+        settings: &Settings,
+        drive: &Drive,
+        info: DriveInfo,
+        discs: &mut JoinSet<()>,
+    ) {
+        let (id, cancel) = self.start_disc(settings, drive, info);
+        let (engine, host) = (self.clone(), Arc::clone(host));
+        let (makemkv, settings, drive) = (makemkv.clone(), settings.clone(), drive.clone());
+        discs.spawn(async move {
+            // Sleep would stall the drive part-way through.
+            let _awake = engine
+                .inner
+                .options
+                .keep_awake
+                .then(platform::KeepAwake::start)
+                .flatten();
+            // Frees the drive even if the task panics.
+            let _release = ReleaseDrive {
+                engine: engine.clone(),
+                drive: drive.index,
+                job_id: id.clone(),
+            };
+            engine
+                .process_disc(&*host, &makemkv, &settings, &drive, &id, &cancel)
+                .await;
+        });
+    }
+
+    /// After a drive listing: note how the system's records of the drives
+    /// line up with it, so that later changes can be followed without
+    /// another. `view` is the system's view the listing stands for, or
+    /// `None` when the listing caught a drive part-way.
+    async fn learn_drives<H: Host>(&self, host: &H, view: Option<&str>, listed: &[Drive]) {
+        let system = match view {
+            Some(_) => host.optical_drives().await,
+            None => None,
+        };
+        let mut shared = self.lock();
+        shared.arriving.clear();
+        let learnt = view.zip(system).and_then(|(view, system)| {
+            let drives = platform::drives_in_view(view);
+            let before = shared.known.as_ref().filter(|known| known.drives == drives);
+            Some(KnownDrives {
+                drives: drives.to_owned(),
+                by_id: line_up(&system, listed, before)?,
+            })
+        });
+        shared.known = learnt;
+    }
+
+    /// Act on a change in the system's view of the drives from its own
+    /// records, where they explain it: a disc gone from a drive, or a disc
+    /// loaded in one. MakeMKV is not asked, so no drive is sent anything
+    /// beyond what the disc's own scan sends it.
+    async fn follow_system<H: Host>(
+        &self,
+        host: &Arc<H>,
+        makemkv: &MakeMkv,
+        settings: &Settings,
+        view: &str,
+        discs: &mut JoinSet<()>,
+    ) -> Followed {
+        let known: Option<BTreeMap<String, KnownDrive>> = {
+            let shared = self.lock();
+            shared
+                .known
+                .as_ref()
+                .filter(|known| known.drives == platform::drives_in_view(view))
+                .map(|known| known.by_id.clone())
+        };
+        let Some(known) = known else {
+            return Followed::Unclear;
+        };
+        let Some(system) = host.optical_drives().await else {
+            return Followed::Unclear;
+        };
+        if system.len() != known.len() || system.iter().any(|drive| !known.contains_key(&drive.id))
+        {
+            return Followed::Unclear;
+        }
+        {
+            // Discs that went before they were ever named are waited for no more.
+            let mut shared = self.lock();
+            shared.arriving.retain(|id, _| {
+                system
+                    .iter()
+                    .any(|drive| drive.disc.as_ref().is_some_and(|disc| disc.id == *id))
+            });
+        }
+
+        let mut outcome = Followed::Settled;
+        for drive in &system {
+            let was = &known[&drive.id];
+            let now = drive.disc.as_ref().map(|disc| &disc.id);
+            if self.lock().busy.contains_key(&was.index) {
+                // A drive reading a disc reports for itself. One whose disc
+                // has changed under it is about to be finished with.
+                if now != was.disc.as_ref() && outcome == Followed::Settled {
+                    outcome = Followed::Finishing;
+                }
+                continue;
+            }
+            let Some(disc) = &drive.disc else {
+                if was.disc.is_some() {
+                    self.note_disc(&drive.id, was.index, None);
+                    let info = DriveInfo {
+                        index: was.index,
+                        name: was.name.clone(),
+                        state: DriveState::EmptyOpen,
+                        disc_label: String::new(),
+                    };
+                    self.set_drive(None, info, Activity::WaitingForDisc { tray_open: true });
+                }
+                continue;
+            };
+            // The finished disc, sitting where it was.
+            if now == was.disc.as_ref() && self.lock().handled.contains_key(&was.index) {
+                continue;
+            }
+            let Some(label) = host.disc_label(&disc.device).await else {
+                let looks = {
+                    let mut shared = self.lock();
+                    let looks = shared.arriving.entry(disc.id.clone()).or_insert(0);
+                    *looks += 1;
+                    *looks
+                };
+                if looks > LABEL_LOOKS {
+                    // Not mounted, so the system has no name for it. MakeMKV
+                    // may still read it.
+                    return Followed::Unclear;
+                }
+                let info = DriveInfo {
+                    index: was.index,
+                    name: was.name.clone(),
+                    state: DriveState::Loading,
+                    disc_label: String::new(),
+                };
+                self.set_drive(None, info, Activity::DiscLoading);
+                outcome = Followed::Arriving;
+                continue;
+            };
+            let found = Drive {
+                index: was.index,
+                state: DriveState::Inserted,
+                state_code: 2,
+                flags: 0,
+                drive_name: was.name.clone(),
+                disc_name: label.clone(),
+                device: Some(disc.device.clone()),
+            };
+            let info = DriveInfo {
+                index: was.index,
+                name: was.name.clone(),
+                state: DriveState::Inserted,
+                disc_label: label,
+            };
+            if self.already_handled(&**host, &found).await {
+                // Keep pointing at the job that was just finished, if any.
+                let current = self
+                    .lock()
+                    .drives
+                    .get(&was.index)
+                    .map(|slot| slot.activity.clone());
+                let activity = match current {
+                    Some(current @ Activity::DiscFinished { .. }) => current,
+                    _ => Activity::DiscFinished { job_id: None },
+                };
+                self.set_drive(found.device.clone(), info, activity);
+            } else {
+                self.spawn_disc(host, makemkv, settings, &found, info, discs);
+            }
+            self.note_disc(&drive.id, was.index, Some(&disc.id));
+        }
+        outcome
+    }
+
+    /// Record the disc now understood to be in the drive with registry id
+    /// `id` (MakeMKV's drive `index`); with none, the drive is empty and
+    /// whatever was finished in it has gone.
+    fn note_disc(&self, id: &str, index: u32, disc: Option<&String>) {
+        let mut shared = self.lock();
+        if disc.is_none() {
+            shared.handled.remove(&index);
+        }
+        if let Some(disc) = disc {
+            shared.arriving.remove(disc);
+        }
+        if let Some(known) = shared
+            .known
+            .as_mut()
+            .and_then(|known| known.by_id.get_mut(id))
+        {
+            known.disc = disc.cloned();
+        }
+    }
+
+    /// Open the tray of each drive whose finished disc the system held on to
+    /// while the screen was locked, now that it is unlocked and if that same
+    /// disc is still there.
+    async fn open_owed_trays<H: Host>(&self, host: &H) {
+        if self.lock().owed_tray.is_empty() || host.screen_locked().await {
+            return;
+        }
+        let owed = std::mem::take(&mut self.lock().owed_tray);
+        if !self.settings().auto_eject {
+            return;
+        }
+        for (drive, tray) in owed {
+            let still_there = !self.lock().busy.contains_key(&drive)
+                && host.disc_mark(&tray.device).as_deref() == Some(tray.mark.as_str());
+            if still_there {
+                self.eject(host, Some(&tray.device)).await;
+            }
+        }
+    }
+
     /// True when the disc in `drive` is the one this drive was last finished
     /// with. A disc is known by its label; but labels repeat (`DVD_VIDEO`,
     /// or the discs of one set), so when the host's mark shows the disc
@@ -3148,11 +3555,16 @@ impl Engine {
         let Some(handled) = self.lock().handled.get(&drive.index).cloned() else {
             return false;
         };
+        let mark = drive.device.as_deref().and_then(|d| host.disc_mark(d));
+        // The same loading of the disc is the same disc, whatever it is
+        // called: the system's name for one can differ from MakeMKV's.
+        if mark.is_some() && mark == handled.mark {
+            return true;
+        }
         if handled.label != drive.disc_name {
             return false;
         }
-        let mark = drive.device.as_deref().and_then(|d| host.disc_mark(d));
-        if mark.is_none() || mark == handled.mark {
+        if mark.is_none() {
             return true;
         }
         let same = match (
@@ -3390,10 +3802,8 @@ impl Engine {
             }
         }
 
-        let ejected = settings.auto_eject
-            && !closing
-            && !keep_disc
-            && self.eject(host, drive.device.as_deref()).await;
+        let tray_wanted = settings.auto_eject && !closing && !keep_disc;
+        let ejected = tray_wanted && self.eject(host, drive.device.as_deref()).await;
         let info = DriveInfo {
             index: drive.index,
             name: drive.drive_name.clone(),
@@ -3423,10 +3833,25 @@ impl Engine {
             None if mark.is_some() => host.disc_fingerprint(drive.device.as_deref()).await,
             None => None,
         };
+        // The system does not let a disc go while the screen is locked. The
+        // tray is then opened when it is unlocked, if the disc is still there.
+        let owed = match (&drive.device, &mark) {
+            (Some(device), Some(mark)) if tray_wanted && !ejected && host.screen_locked().await => {
+                Some(OwedTray {
+                    device: device.clone(),
+                    mark: mark.clone(),
+                })
+            }
+            _ => None,
+        };
         {
             let mut shared = self.lock();
             shared.busy.remove(&drive.index);
             shared.finished_discs += 1;
+            match owed {
+                Some(owed) => shared.owed_tray.insert(drive.index, owed),
+                None => shared.owed_tray.remove(&drive.index),
+            };
             // Remembered even when the tray was opened: an eject can report
             // success without the tray moving (a drive half-asleep), and the
             // disc would then be ripped again. Seeing the drive empty clears it.
@@ -3911,6 +4336,17 @@ impl Engine {
         let before = device.and_then(|device| host.disc_mark(device));
         let mut unmoved = 0;
         for attempt in 1..=EJECT_ATTEMPTS {
+            // The disc may be out already, taken by hand or let go late.
+            // Asking again then would open the tray on whichever disc was
+            // put in next.
+            let gone = match (device, &before) {
+                (Some(device), Some(before)) => host.disc_mark(device).as_ref() != Some(before),
+                (Some(device), None) => host.disc_present(device) == Some(false),
+                (None, _) => false,
+            };
+            if gone {
+                return true;
+            }
             if host.eject(device).await.is_ok() {
                 if self.disc_went(host, device, &before).await {
                     return true;
@@ -3921,6 +4357,11 @@ impl Engine {
                 if unmoved == EJECT_UNMOVED {
                     return false;
                 }
+            }
+            // With the screen locked the system holds on to the disc however
+            // often it is asked, and each asking spins the disc up again.
+            if host.screen_locked().await {
+                return false;
             }
             if attempt < EJECT_ATTEMPTS {
                 tokio::time::sleep(self.inner.options.eject_retry).await;
@@ -5584,6 +6025,100 @@ mod tests {
 
     use super::*;
 
+    fn listed(index: u32, device: Option<&str>) -> Drive {
+        Drive {
+            index,
+            state: if device.is_some() {
+                DriveState::Inserted
+            } else {
+                DriveState::EmptyOpen
+            },
+            state_code: 0,
+            flags: 0,
+            drive_name: format!("Drive {index}"),
+            disc_name: String::new(),
+            device: device.map(str::to_owned),
+        }
+    }
+
+    fn in_system(id: &str, disc: Option<(&str, &str)>) -> OpticalDrive {
+        OpticalDrive {
+            id: id.to_owned(),
+            disc: disc.map(|(id, device)| platform::OpticalDisc {
+                id: id.to_owned(),
+                device: device.to_owned(),
+            }),
+        }
+    }
+
+    #[test]
+    fn drives_are_lined_up_by_the_disc_both_name() {
+        let placed = |by_id: &BTreeMap<String, KnownDrive>, id: &str| {
+            let known = &by_id[id];
+            (known.index, known.disc.clone())
+        };
+
+        // One with a disc is known by it; the other can only be the other.
+        let system = [
+            in_system("a", None),
+            in_system("b", Some(("disc-1", "/dev/disk6"))),
+        ];
+        let by_id = line_up(
+            &system,
+            &[listed(0, None), listed(1, Some("/dev/rdisk6"))],
+            None,
+        )
+        .expect("both placed");
+        assert_eq!(placed(&by_id, "a"), (0, None));
+        assert_eq!(placed(&by_id, "b"), (1, Some("disc-1".to_owned())));
+        assert_eq!(by_id["b"].name, "Drive 1");
+
+        // Two empty drives cannot be told apart...
+        let empty = [in_system("a", None), in_system("b", None)];
+        let both_empty = [listed(0, None), listed(1, None)];
+        assert_eq!(line_up(&empty, &both_empty, None), None);
+        // ...unless they were lined up before.
+        let before = KnownDrives {
+            drives: String::new(),
+            by_id,
+        };
+        let again = line_up(&empty, &both_empty, Some(&before)).expect("as before");
+        assert_eq!(placed(&again, "a"), (0, None));
+        assert_eq!(placed(&again, "b"), (1, None));
+
+        // A single drive is itself, disc or no disc.
+        let one = line_up(&[in_system("a", None)], &[listed(0, None)], None).expect("placed");
+        assert_eq!(placed(&one, "a"), (0, None));
+
+        // A listing that disagrees with the system is not guessed at.
+        assert_eq!(line_up(&empty, &[listed(0, None)], None), None);
+        let elsewhere = [
+            in_system("a", Some(("disc-9", "/dev/disk9"))),
+            in_system("b", None),
+        ];
+        assert_eq!(
+            line_up(
+                &elsewhere,
+                &[listed(0, Some("/dev/rdisk5")), listed(1, None)],
+                None
+            ),
+            None
+        );
+        // Nor is what was learnt before trusted over the disc in the drive.
+        let swapped = [
+            in_system("a", Some(("disc-2", "/dev/disk6"))),
+            in_system("b", None),
+        ];
+        assert_eq!(
+            line_up(
+                &swapped,
+                &[listed(0, None), listed(1, Some("/dev/rdisk6"))],
+                Some(&before)
+            ),
+            None
+        );
+    }
+
     #[test]
     fn pipeline_reasons_map_onto_the_job_lists_reasons() {
         use pipeline::ReviewReason as P;
@@ -6212,11 +6747,31 @@ fi
                 })
             }
 
-            async fn eject(&self, _device: Option<&str>) -> Result<(), EjectError> {
+            async fn eject(&self, device: Option<&str>) -> Result<(), EjectError> {
                 self.ejects.fetch_add(1, Ordering::SeqCst);
-                if !self.stuck_tray.load(Ordering::SeqCst) {
+                // As macOS has it: with the screen locked the request is
+                // taken and the disc stays where it is.
+                let held = self.tools.join("screen-locked").exists();
+                if !held && !self.stuck_tray.load(Ordering::SeqCst) {
                     fs::write(self.tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap();
                     let _ = fs::remove_file(self.tools.join("disc-mark"));
+                    // Where a test has written the system's records of the
+                    // drives, the disc leaves those too.
+                    if let Some(drives) = system_drives(&self.tools) {
+                        let emptied: Vec<OpticalDrive> = drives
+                            .into_iter()
+                            .map(|mut drive| {
+                                let ours = drive.disc.as_ref().is_some_and(|disc| {
+                                    device.is_none_or(|device| disc.device == device)
+                                });
+                                if ours {
+                                    drive.disc = None;
+                                }
+                                drive
+                            })
+                            .collect();
+                        show_system(&self.tools, &emptied);
+                    }
                 }
                 Ok(())
             }
@@ -6259,6 +6814,84 @@ fi
             /// Whatever the test wrote in `optical-view`; none without it.
             async fn optical_view(&self) -> Option<String> {
                 fs::read_to_string(self.tools.join("optical-view")).ok()
+            }
+
+            /// Whatever the test wrote with `show_system`; none without it.
+            async fn optical_drives(&self) -> Option<Vec<OpticalDrive>> {
+                system_drives(&self.tools)
+            }
+
+            /// From `labels`, a device and its disc's label to a line.
+            async fn disc_label(&self, device: &str) -> Option<String> {
+                let labels = fs::read_to_string(self.tools.join("labels")).ok()?;
+                labels.lines().find_map(|line| {
+                    let (of, label) = line.split_once(' ')?;
+                    (of == device).then(|| label.to_owned())
+                })
+            }
+
+            /// Gone when the test left `disc-gone`; no telling otherwise.
+            fn disc_present(&self, _device: &str) -> Option<bool> {
+                self.tools.join("disc-gone").exists().then_some(false)
+            }
+
+            /// Locked while the test leaves `screen-locked` there.
+            async fn screen_locked(&self) -> bool {
+                self.tools.join("screen-locked").exists()
+            }
+        }
+
+        /// Write the system's records of the drives for `FakeHost`: each
+        /// drive with the disc in it, and the view that changes with them.
+        fn show_system(tools: &Path, drives: &[OpticalDrive]) {
+            let lines: String = drives
+                .iter()
+                .map(|drive| match &drive.disc {
+                    Some(disc) => format!("{} {} {}\n", drive.id, disc.id, disc.device),
+                    None => format!("{}\n", drive.id),
+                })
+                .collect();
+            let ids = |of: &dyn Fn(&OpticalDrive) -> Option<String>| {
+                let ids: Vec<String> = drives.iter().filter_map(of).collect();
+                ids.join(" ")
+            };
+            let view = format!(
+                "drives {}; discs {}",
+                ids(&|drive| Some(drive.id.clone())),
+                ids(&|drive| drive.disc.as_ref().map(|disc| disc.id.clone())),
+            );
+            // The view last: it is what says there is something new to read.
+            fs::write(tools.join("optical-drives"), lines).unwrap();
+            fs::write(tools.join("optical-view"), view).unwrap();
+        }
+
+        fn system_drives(tools: &Path) -> Option<Vec<OpticalDrive>> {
+            let text = fs::read_to_string(tools.join("optical-drives")).ok()?;
+            Some(
+                text.lines()
+                    .filter_map(|line| {
+                        let mut parts = line.split_whitespace();
+                        let id = parts.next()?.to_owned();
+                        let disc = parts.next().zip(parts.next()).map(|(id, device)| {
+                            platform::OpticalDisc {
+                                id: id.to_owned(),
+                                device: device.to_owned(),
+                            }
+                        });
+                        Some(OpticalDrive { id, disc })
+                    })
+                    .collect(),
+            )
+        }
+
+        /// A drive as the system's records have it, for `show_system`.
+        fn system_drive(id: &str, disc: Option<(&str, &str)>) -> OpticalDrive {
+            OpticalDrive {
+                id: id.to_owned(),
+                disc: disc.map(|(id, device)| platform::OpticalDisc {
+                    id: id.to_owned(),
+                    device: device.to_owned(),
+                }),
             }
         }
 
@@ -8326,6 +8959,239 @@ fi
             tokio::time::timeout(Duration::from_secs(20), wait)
                 .await
                 .expect("the disc is ripped once the system sees it");
+            bench.engine.shutdown();
+        }
+
+        /// How many times MakeMKV has been asked to list the drives.
+        fn listings(tools: &Path) -> usize {
+            fs::read_to_string(tools.join("listings"))
+                .map(|text| text.lines().count())
+                .unwrap_or(0)
+        }
+
+        /// Wait until there are `count` jobs.
+        async fn jobs_number(bench: &Bench, count: usize) -> Vec<Job> {
+            let wait = async {
+                loop {
+                    let jobs = bench.engine.snapshot().jobs;
+                    if jobs.len() >= count {
+                        return jobs;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), wait)
+                .await
+                .unwrap_or_else(|_| panic!("jobs: {:#?}", bench.engine.snapshot().jobs))
+        }
+
+        #[tokio::test]
+        async fn the_next_disc_is_started_on_without_another_drive_listing() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    fs::write(tools.join("disc-mark"), "first").unwrap();
+                    fs::write(tools.join("labels"), "/dev/rdisk5 DVD_VIDEO\n").unwrap();
+                    show_system(
+                        tools,
+                        &[system_drive("drive-a", Some(("disc-1", "/dev/rdisk5")))],
+                    );
+                },
+            );
+            let tools = bench._dir.path().join("tools");
+            bench.job_in(JobState::Done).await;
+            let waiting = async {
+                loop {
+                    let status = bench.engine.snapshot().status;
+                    if matches!(
+                        status.activity,
+                        Activity::WaitingForDisc { tray_open: true }
+                    ) {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), waiting)
+                .await
+                .expect("the tray opens and the drive waits");
+            // The tray opening is known from the system, not asked of MakeMKV.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(listings(&tools), 1, "listed once, when the app opened");
+
+            // Another disc goes in. MakeMKV's listing is left saying the tray
+            // is open: were it asked, the disc would never be found.
+            fs::write(tools.join("disc-mark"), "second").unwrap();
+            fs::write(tools.join("labels"), "/dev/rdisk5 ANOTHER_DISC\n").unwrap();
+            show_system(
+                &tools,
+                &[system_drive("drive-a", Some(("disc-2", "/dev/rdisk5")))],
+            );
+            let jobs = jobs_number(&bench, 2).await;
+            assert_eq!(jobs[0].label, "ANOTHER_DISC");
+            assert_eq!(jobs[0].drive, Some(0));
+            assert_eq!(jobs[0].device.as_deref(), Some("/dev/rdisk5"));
+            assert_eq!(listings(&tools), 1, "MakeMKV was not asked again");
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_disc_put_in_while_another_drive_rips_is_started_on_at_once() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    let second = "DRV:1,1,999,0,\"Second Drive\",\"\",\"\"";
+                    let drives = DRIVES_INSERTED.replace("DRV:1,256,999,0,\"\",\"\",\"\"", second);
+                    assert!(drives.contains(second));
+                    fs::write(tools.join("drives.txt"), drives).unwrap();
+                    fs::write(tools.join("rip-delay"), "3").unwrap();
+                    fs::write(tools.join("labels"), "/dev/rdisk5 DVD_VIDEO\n").unwrap();
+                    show_system(
+                        tools,
+                        &[
+                            system_drive("drive-a", Some(("disc-1", "/dev/rdisk5"))),
+                            system_drive("drive-b", None),
+                        ],
+                    );
+                },
+            );
+            let tools = bench._dir.path().join("tools");
+            bench.job_in(JobState::Ripping).await;
+            assert_eq!(listings(&tools), 1);
+
+            // A disc goes into the second drive. MakeMKV's listing still has
+            // that drive empty, and is not asked.
+            fs::write(
+                tools.join("labels"),
+                "/dev/rdisk5 DVD_VIDEO\n/dev/rdisk6 SECOND_DISC\n",
+            )
+            .unwrap();
+            show_system(
+                &tools,
+                &[
+                    system_drive("drive-a", Some(("disc-1", "/dev/rdisk5"))),
+                    system_drive("drive-b", Some(("disc-2", "/dev/rdisk6"))),
+                ],
+            );
+            let jobs = jobs_number(&bench, 2).await;
+            assert_eq!(jobs[0].label, "SECOND_DISC");
+            assert_eq!(jobs[0].drive, Some(1));
+            assert_eq!(jobs[0].device.as_deref(), Some("/dev/rdisk6"));
+            assert_eq!(
+                jobs[1].state,
+                JobState::Ripping,
+                "the first drive was still ripping"
+            );
+            assert_eq!(listings(&tools), 1, "MakeMKV was not asked again");
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_disc_the_system_cannot_name_is_asked_of_makemkv() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    fs::write(tools.join("disc-mark"), "first").unwrap();
+                    fs::write(tools.join("labels"), "/dev/rdisk5 DVD_VIDEO\n").unwrap();
+                    show_system(
+                        tools,
+                        &[system_drive("drive-a", Some(("disc-1", "/dev/rdisk5")))],
+                    );
+                },
+            );
+            let tools = bench._dir.path().join("tools");
+            bench.job_in(JobState::Done).await;
+            while bench.ejects.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+
+            // The next disc is loaded but never mounted, so the system has
+            // no name for it. After a short wait MakeMKV is asked instead.
+            fs::remove_file(tools.join("labels")).unwrap();
+            fs::write(tools.join("disc-mark"), "second").unwrap();
+            fs::write(
+                tools.join("drives.txt"),
+                DRIVES_INSERTED.replace("\"DVD_VIDEO\"", "\"ANOTHER_DISC\""),
+            )
+            .unwrap();
+            show_system(
+                &tools,
+                &[system_drive("drive-a", Some(("disc-2", "/dev/rdisk5")))],
+            );
+            let jobs = jobs_number(&bench, 2).await;
+            assert_eq!(jobs[0].label, "ANOTHER_DISC");
+            assert!(listings(&tools) > 1, "MakeMKV was asked");
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_disc_already_taken_out_is_not_asked_to_eject() {
+            // The disc was taken out by hand as its rip ended. Asking the
+            // drive to eject now could open the tray on the next disc.
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| fs::write(tools.join("disc-gone"), "").unwrap(),
+            );
+            bench.job_in(JobState::Done).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(bench.ejects.load(Ordering::SeqCst), 0);
+            assert_eq!(bench.engine.snapshot().jobs.len(), 1);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn the_tray_opens_once_the_screen_is_unlocked() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    fs::write(tools.join("disc-mark"), "first").unwrap();
+                    fs::write(tools.join("screen-locked"), "").unwrap();
+                },
+            );
+            let tools = bench._dir.path().join("tools");
+            bench.job_in(JobState::Done).await;
+            let owed = async {
+                while bench.engine.lock().owed_tray.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), owed)
+                .await
+                .expect("the tray is owed");
+
+            // Asked once and held on to: not asked over and over, which
+            // would only spin the disc up each time.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(bench.ejects.load(Ordering::SeqCst), 1);
+            assert!(tools.join("disc-mark").exists(), "the disc is still in");
+
+            fs::remove_file(tools.join("screen-locked")).unwrap();
+            let opened = async {
+                while tools.join("disc-mark").exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), opened)
+                .await
+                .expect("the tray opens once unlocked");
+            assert_eq!(bench.ejects.load(Ordering::SeqCst), 2);
+            assert!(bench.engine.lock().owed_tray.is_empty());
+            assert_eq!(bench.engine.snapshot().jobs.len(), 1, "ripped once");
             bench.engine.shutdown();
         }
 
