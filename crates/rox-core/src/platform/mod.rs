@@ -347,6 +347,10 @@ pub async fn eject(device: Option<&str>) -> Result<(), EjectError> {
     eject_impl(device).await
 }
 
+/// Whether [`eject`] with no device named reaches every drive connected, a
+/// drive reading a disc among them. On macOS `drutil` does.
+pub const UNNAMED_EJECT_REACHES_EVERY_DRIVE: bool = cfg!(target_os = "macos");
+
 #[cfg(target_os = "macos")]
 async fn eject_impl(device: Option<&str>) -> Result<(), EjectError> {
     // Without a drive named, `drutil` acts on every drive connected: with
@@ -520,6 +524,282 @@ fn registry_ids(listing: &str) -> String {
         })
         .collect();
     ids.join(" ")
+}
+
+/// An optical drive as the system's own records show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpticalDrive {
+    /// The drive's registry id, which it keeps for as long as it stays
+    /// connected, whatever discs come and go.
+    pub id: String,
+    /// The disc it has finished loading, if any.
+    pub disc: Option<OpticalDisc>,
+    /// The registry id of a disc it has begun to load that has no device
+    /// node yet. The system's view counts the disc already, so a look that
+    /// lands in between must not take the drive to be empty.
+    pub loading: Option<String>,
+}
+
+/// A disc the system has finished loading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpticalDisc {
+    /// The registry id of this loading of the disc: the same disc put in
+    /// again gets a new one.
+    pub id: String,
+    /// Its raw device node, as MakeMKV names it (`/dev/rdiskN`).
+    pub device: String,
+}
+
+/// Each optical drive connected and the disc the system has finished loading
+/// in it, read from the system's own records without sending the drives
+/// anything. `None` where this cannot be told.
+///
+/// This is what lets a disc be started on without first asking MakeMKV to
+/// list the drives, which opens every drive and takes about a minute while
+/// another drive is ripping.
+#[cfg(target_os = "macos")]
+pub async fn optical_drives() -> Option<Vec<OpticalDrive>> {
+    let output = Command::new("ioreg")
+        .args(["-r", "-l", "-w0", "-c", "IOSCSIPeripheralDeviceType05"])
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(drives_in_registry(&String::from_utf8_lossy(&output.stdout)))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub async fn optical_drives() -> Option<Vec<OpticalDrive>> {
+    None
+}
+
+/// The drives in `ioreg -r -l -c IOSCSIPeripheralDeviceType05` output, which
+/// draws each drive with everything hanging from it: the disc is the entry
+/// of a media class beneath, with its `BSD Name` among the lines that follow.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn drives_in_registry(listing: &str) -> Vec<OpticalDrive> {
+    const MEDIA: [&str; 3] = ["IOCDMedia", "IODVDMedia", "IOBDMedia"];
+    // A disc being read off the lines after its entry: its id, node and
+    // whether it is the whole disc (an audio CD's tracks are entries too).
+    struct Reading {
+        id: String,
+        node: Option<String>,
+        whole: bool,
+    }
+    fn close(reading: Option<Reading>, drives: &mut [OpticalDrive]) {
+        let (Some(reading), Some(drive)) = (reading, drives.last_mut()) else {
+            return;
+        };
+        if !reading.whole || drive.disc.is_some() {
+            return;
+        }
+        match reading.node {
+            Some(node) => {
+                drive.disc = Some(OpticalDisc {
+                    id: reading.id,
+                    device: format!("/dev/r{node}"),
+                });
+            }
+            None => {
+                drive.loading.get_or_insert(reading.id);
+            }
+        }
+    }
+
+    let mut drives: Vec<OpticalDrive> = Vec::new();
+    let mut reading: Option<Reading> = None;
+    for line in listing.lines() {
+        let drawn = line.trim_start_matches([' ', '|']);
+        if let Some(entry) = drawn.strip_prefix("+-o ") {
+            close(reading.take(), &mut drives);
+            let Some((_, rest)) = entry.split_once("<class ") else {
+                continue;
+            };
+            let Some((class, rest)) = rest.split_once(", id ") else {
+                continue;
+            };
+            let id = rest
+                .split([',', '>'])
+                .next()
+                .unwrap_or(rest)
+                .trim()
+                .to_owned();
+            if class == "IOSCSIPeripheralDeviceType05" {
+                drives.push(OpticalDrive {
+                    id,
+                    disc: None,
+                    loading: None,
+                });
+            } else if MEDIA.contains(&class) {
+                reading = Some(Reading {
+                    id,
+                    node: None,
+                    whole: true,
+                });
+            }
+        } else if let Some(reading) = &mut reading {
+            let value = |name: &str| {
+                let value = drawn.strip_prefix(name)?;
+                Some(
+                    value
+                        .trim()
+                        .trim_start_matches('=')
+                        .trim()
+                        .trim_matches('"'),
+                )
+            };
+            if let Some(node) = value("\"BSD Name\"") {
+                reading.node = Some(node.to_owned());
+            } else if let Some(whole) = value("\"Whole\"") {
+                reading.whole = whole == "Yes";
+            }
+        }
+    }
+    close(reading, &mut drives);
+    drives
+}
+
+/// True when `a` and `b` name the same disc, one perhaps by its raw node
+/// (`/dev/rdisk5`, as MakeMKV has it) and the other not (`/dev/disk5`).
+pub fn same_disc_node(a: &str, b: &str) -> bool {
+    let plain = |node: &str| node.replace("/dev/rdisk", "/dev/disk");
+    plain(a) == plain(b)
+}
+
+/// What the system calls a disc, going by where it has mounted it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiscLabel {
+    /// Not mounted yet, so not named yet.
+    NotMounted,
+    /// Mounted, under a name that may not be what MakeMKV calls the disc.
+    Doubtful,
+    /// Its volume label, which is what MakeMKV calls it too.
+    Named(String),
+}
+
+/// The volume label of the disc in `device` (as MakeMKV names it), which is
+/// also what MakeMKV calls the disc: read from where the system has mounted
+/// it, so nothing is asked of the drive.
+pub async fn disc_label(device: &str) -> DiscLabel {
+    label_impl(device).await
+}
+
+#[cfg(target_os = "macos")]
+async fn label_impl(device: &str) -> DiscLabel {
+    let Ok(output) = Command::new("mount").output().await else {
+        return DiscLabel::NotMounted;
+    };
+    let device = device.replace("/dev/rdisk", "/dev/disk");
+    label_in_mounts(
+        &String::from_utf8_lossy(&output.stdout),
+        &device,
+        |folder| folder.exists(),
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn label_impl(_device: &str) -> DiscLabel {
+    DiscLabel::NotMounted
+}
+
+/// The label of the disc `device` going by macOS's `mount` output: the name
+/// of the folder it is mounted at. A second volume of the same name is
+/// mounted as `NAME 1`, so a number after a space is dropped when the plain
+/// name is another disc's. Doubtful when the name cannot be trusted to be
+/// MakeMKV's too: the plain name taken by something else (a share, or a
+/// folder left behind), when `NAME 1` may be either; or a folder outside
+/// `/Volumes`. MakeMKV is asked then. `exists` says whether a folder is
+/// there.
+#[cfg(any(target_os = "macos", test))]
+fn label_in_mounts(table: &str, device: &str, exists: impl Fn(&Path) -> bool) -> DiscLabel {
+    let Some(mounted) = find_mount(table, device) else {
+        return DiscLabel::NotMounted;
+    };
+    let name = mounted
+        .strip_prefix("/Volumes")
+        .ok()
+        .and_then(Path::to_str)
+        .filter(|name| !name.is_empty() && !name.contains('/'));
+    let Some(name) = name else {
+        return DiscLabel::Doubtful;
+    };
+    let numbered = name
+        .rsplit_once(' ')
+        .filter(|(_, number)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
+    let Some((plain, _)) = numbered else {
+        return DiscLabel::Named(name.to_owned());
+    };
+    let folder = Path::new("/Volumes").join(plain);
+    let holder = table.lines().find_map(|line| {
+        let (source, rest) = line.split_once(" on ")?;
+        let (target, options) = rest.rsplit_once(" (")?;
+        (Path::new(target) == folder).then_some((source, options))
+    });
+    match holder {
+        // Another disc of that name: this one was numbered for it.
+        Some((source, options)) if source != device && on_a_disc(source, options) => {
+            DiscLabel::Named(plain.to_owned())
+        }
+        Some(_) => DiscLabel::Doubtful,
+        None if exists(&folder) => DiscLabel::Doubtful,
+        // Nothing has the plain name, so the number is the disc's own.
+        None => DiscLabel::Named(name.to_owned()),
+    }
+}
+
+/// Whether a `mount` line's source and options are a whole disc's, mounted
+/// with a disc's own file system, rather than a share's or a partition's.
+#[cfg(any(target_os = "macos", test))]
+fn on_a_disc(source: &str, options: &str) -> bool {
+    let whole = source
+        .strip_prefix("/dev/disk")
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
+    let kind = options.split([',', ')']).next().unwrap_or("").trim();
+    whole && matches!(kind, "udf" | "cd9660" | "cddafs")
+}
+
+/// Whether a disc is in the drive `device` (as MakeMKV names it), where that
+/// can be told without waking the drive; `None` where it cannot. On macOS the
+/// disc's device node is there exactly while the disc is.
+#[cfg(target_os = "macos")]
+pub fn disc_present(device: &str) -> Option<bool> {
+    Some(Path::new(device).exists())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn disc_present(_device: &str) -> Option<bool> {
+    None
+}
+
+/// True while the screen is locked. macOS then refuses to let go of a disc,
+/// so the tray will not open until it is unlocked.
+#[cfg(target_os = "macos")]
+pub async fn screen_locked() -> bool {
+    let Ok(output) = Command::new("ioreg")
+        .args(["-n", "Root", "-d1", "-w0"])
+        .output()
+        .await
+    else {
+        return false;
+    };
+    says_locked(&String::from_utf8_lossy(&output.stdout))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub async fn screen_locked() -> bool {
+    false
+}
+
+/// From the registry's root entry, which carries `"IOConsoleLocked" = Yes`
+/// while the screen is locked.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn says_locked(root: &str) -> bool {
+    root.lines().any(|line| {
+        line.split_once("\"IOConsoleLocked\"")
+            .is_some_and(|(_, value)| value.trim().trim_start_matches('=').trim() == "Yes")
+    })
 }
 
 /// Where the disc in the drive `device` (as reported by MakeMKV) is mounted,
@@ -844,6 +1124,207 @@ mod tests {
         assert_eq!(registry_ids(&at(0, 11)), "0x100267f50");
         assert_eq!(registry_ids(&at(1, 14)), registry_ids(&at(0, 11)));
         assert_eq!(registry_ids(""), "");
+    }
+
+    /// As `ioreg -r -l -w0 -c IOSCSIPeripheralDeviceType05` printed it with
+    /// a Blu-ray in one drive and a DVD in the other, cut down to the lines
+    /// that matter and a few that must be passed over.
+    const TWO_DRIVES: &str = r#"+-o IOSCSIPeripheralDeviceType05  <class IOSCSIPeripheralDeviceType05, id 0x10034ff61, registered, matched, active, busy 0 (1021 ms), retain 9>
+  | {
+  |   "IOClass" = "IOSCSIPeripheralDeviceType05"
+  | }
+  |
+  +-o IOBDServices  <class IOBDServices, id 0x10034ff64, registered, matched, active, busy 0 (1017 ms), retain 12>
+    | {
+    |   "Device Characteristics" = {"Product Name"="BD-RE BU40N","Vendor Name"="HL-DT-ST"}
+    | }
+    |
+    +-o IOBDBlockStorageDriver  <class IOBDBlockStorageDriver, id 0x10034ff66, registered, matched, active, busy 0 (5 ms), retain 7>
+    | | {
+    | |   "IOClass" = "IOBDBlockStorageDriver"
+    | | }
+    | |
+    | +-o HL-DT-ST BD-RE BU40N Media  <class IOBDMedia, id 0x10034ffea, registered, matched, active, busy 0 (5 ms), retain 12>
+    |   | {
+    |   |   "Content" = ""
+    |   |   "Whole" = Yes
+    |   |   "Leaf" = Yes
+    |   |   "BSD Name" = "disk6"
+    |   |   "Type" = "BD-ROM"
+    |   | }
+    |   |
+    |   +-o IOBDMediaBSDClient  <class IOBDMediaBSDClient, id 0x10034ffeb, registered, matched, active, busy 0 (0 ms), retain 6>
+    |       {
+    |         "BSD Name" = "not-this"
+    |       }
+    |
+    +-o SCSITaskUserClient  <class SCSITaskUserClient, id 0x10034ff6b, !registered, !matched, active, busy 0, retain 6>
+        {
+        }
+
++-o IOSCSIPeripheralDeviceType05  <class IOSCSIPeripheralDeviceType05, id 0x10034ff29, registered, matched, active, busy 0 (1050 ms), retain 9>
+  +-o IODVDServices  <class IODVDServices, id 0x10034ff41, registered, matched, active, busy 0 (1046 ms), retain 12>
+    +-o IODVDBlockStorageDriver  <class IODVDBlockStorageDriver, id 0x10034ff43, registered, matched, active, busy 0 (4 ms), retain 7>
+    | +-o ASUS SDRW-08U9M-U Media  <class IODVDMedia, id 0x100350b70, registered, matched, active, busy 0 (4 ms), retain 12>
+    |   |   "Whole" = Yes
+    |   |   "BSD Name" = "disk5"
+    |   +-o IODVDMediaBSDClient  <class IODVDMediaBSDClient, id 0x100350b71, registered, matched, active, busy 0 (0 ms), retain 6>
+"#;
+
+    #[test]
+    fn the_registry_says_which_disc_is_in_which_drive() {
+        let disc = |id: &str, device: &str| {
+            Some(OpticalDisc {
+                id: id.to_owned(),
+                device: device.to_owned(),
+            })
+        };
+        assert_eq!(
+            drives_in_registry(TWO_DRIVES),
+            [
+                OpticalDrive {
+                    id: "0x10034ff61".to_owned(),
+                    disc: disc("0x10034ffea", "/dev/rdisk6"),
+                    loading: None,
+                },
+                OpticalDrive {
+                    id: "0x10034ff29".to_owned(),
+                    disc: disc("0x100350b70", "/dev/rdisk5"),
+                    loading: None,
+                },
+            ]
+        );
+
+        // A drive with its tray open has nothing beneath its driver.
+        let (first, second) = TWO_DRIVES.split_at(TWO_DRIVES.find("\n+-o IOSCSI").unwrap());
+        let empty: String = second
+            .lines()
+            .filter(|line| !line.contains("Media") && !line.contains('"'))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let drives = drives_in_registry(&format!("{first}{empty}"));
+        assert_eq!(drives.len(), 2);
+        assert!(drives[0].disc.is_some());
+        assert_eq!(drives[1].id, "0x10034ff29");
+        assert_eq!(drives[1].disc, None);
+        assert_eq!(drives[1].loading, None);
+        assert_eq!(drives_in_registry(""), []);
+    }
+
+    #[test]
+    fn a_disc_with_no_node_yet_is_still_loading() {
+        // The media entry is attached before it is given its `BSD Name`.
+        let listing: String = TWO_DRIVES
+            .lines()
+            .filter(|line| !line.contains("\"disk5\""))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let drives = drives_in_registry(&listing);
+        assert_eq!(drives[1].disc, None);
+        assert_eq!(drives[1].loading.as_deref(), Some("0x100350b70"));
+        // The drive with its disc named is not loading anything.
+        assert!(drives[0].disc.is_some());
+        assert_eq!(drives[0].loading, None);
+    }
+
+    #[test]
+    fn an_audio_cd_is_the_whole_disc_and_not_one_of_its_tracks() {
+        let listing = "\
++-o IOSCSIPeripheralDeviceType05  <class IOSCSIPeripheralDeviceType05, id 0x1, registered>
+  +-o IOCDBlockStorageDriver  <class IOCDBlockStorageDriver, id 0x2, registered>
+    +-o Some Drive Media  <class IOCDMedia, id 0x3, registered>
+      |   \"Whole\" = Yes
+      |   \"BSD Name\" = \"disk7\"
+      +-o Untitled 1  <class IOCDMedia, id 0x4, registered>
+          \"Whole\" = No
+          \"BSD Name\" = \"disk7s1\"
+";
+        let drives = drives_in_registry(listing);
+        assert_eq!(drives.len(), 1);
+        assert_eq!(
+            drives[0].disc,
+            Some(OpticalDisc {
+                id: "0x3".to_owned(),
+                device: "/dev/rdisk7".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_disc_is_called_what_it_is_mounted_as() {
+        let table = "\
+/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)
+/dev/disk6 on /Volumes/ALIEN_WW (udf, local, nodev, nosuid, read-only, noowners)
+/dev/disk5 on /Volumes/DVD_VIDEO 1 (udf, local, nodev, nosuid, read-only, noowners)
+/dev/disk7 on /Volumes/DVD_VIDEO (udf, local, nodev, nosuid, read-only, noowners)
+/dev/disk8 on /Volumes/SEASON 2 (udf, local, nodev, nosuid, read-only, noowners)
+//user@nas/media on /Volumes/media (smbfs, nodev, nosuid, mounted by user)
+";
+        let label = |device| label_in_mounts(table, device, |_| false);
+        let named = |name: &str| DiscLabel::Named(name.to_owned());
+        assert_eq!(label("/dev/disk6"), named("ALIEN_WW"));
+        assert_eq!(label("/dev/disk7"), named("DVD_VIDEO"));
+        // The second disc of that name was mounted with a number after it.
+        assert_eq!(label("/dev/disk5"), named("DVD_VIDEO"));
+        // A number that is part of the name stays.
+        assert_eq!(label("/dev/disk8"), named("SEASON 2"));
+        assert_eq!(label("/dev/disk9"), DiscLabel::NotMounted);
+        // Mounted, but not at a disc's own folder.
+        assert_eq!(label("/dev/disk3s1s1"), DiscLabel::Doubtful);
+    }
+
+    #[test]
+    fn a_numbered_name_is_not_trusted_unless_another_disc_has_the_plain_one() {
+        let table = "\
+/dev/disk5 on /Volumes/ALIEN 3 (udf, local, nodev, nosuid, read-only, noowners)
+/dev/disk6 on /Volumes/ALIEN (1979) (udf, local, nodev, nosuid, read-only, noowners)
+/dev/disk7 on /Volumes/DVD_VIDEO 1 (udf, local, nodev, nosuid, read-only, noowners)
+/dev/disk8 on /Volumes/MEDIA 2 (udf, local, nodev, nosuid, read-only, noowners)
+//user@nas/media on /Volumes/MEDIA (smbfs, nodev, nosuid, mounted by user)
+";
+        let nothing_left = |_: &Path| false;
+        let named = |name: &str| DiscLabel::Named(name.to_owned());
+        // A neighbour whose name only starts the same is no reason.
+        assert_eq!(
+            label_in_mounts(table, "/dev/disk5", nothing_left),
+            named("ALIEN 3")
+        );
+        // A folder left behind under the plain name, not a disc: the disc
+        // may be called either, so MakeMKV is asked.
+        let left_behind = |folder: &Path| folder == Path::new("/Volumes/DVD_VIDEO");
+        assert_eq!(
+            label_in_mounts(table, "/dev/disk7", left_behind),
+            DiscLabel::Doubtful
+        );
+        assert_eq!(
+            label_in_mounts(table, "/dev/disk7", nothing_left),
+            named("DVD_VIDEO 1")
+        );
+        // A share holding the plain name is not a disc either.
+        assert_eq!(
+            label_in_mounts(table, "/dev/disk8", nothing_left),
+            DiscLabel::Doubtful
+        );
+    }
+
+    #[test]
+    fn nodes_are_the_same_disc_raw_or_not() {
+        assert!(same_disc_node("/dev/rdisk5", "/dev/disk5"));
+        assert!(same_disc_node("/dev/rdisk5", "/dev/rdisk5"));
+        assert!(!same_disc_node("/dev/rdisk5", "/dev/disk6"));
+        assert!(!same_disc_node("/dev/rdisk5", "/dev/disk55"));
+    }
+
+    #[test]
+    fn a_locked_screen_is_read_from_the_registry_root() {
+        let root = |value: &str| {
+            format!(
+                "+-o Root  <class IORegistryEntry, id 0x100000100, retain 34>\n    {{\n      \"IOKitBuildVersion\" = \"Darwin\"\n      \"IOConsoleLocked\" = {value}\n    }}\n"
+            )
+        };
+        assert!(says_locked(&root("Yes")));
+        assert!(!says_locked(&root("No")));
+        assert!(!says_locked("+-o Root  <class IORegistryEntry>\n"));
     }
 
     #[test]

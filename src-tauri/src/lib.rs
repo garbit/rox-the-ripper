@@ -30,7 +30,7 @@ use rox_core::organise::{
     apply_plan, correct, plan_folder_with, undo_last,
 };
 use rox_core::outbound::{self, Jellyfin, Plex, PlexAccount, send_webhook};
-use rox_core::platform::EjectError;
+use rox_core::platform::{DiscLabel, EjectError, OpticalDrive};
 use rox_core::settings::Settings;
 use rox_core::source::scan_folder_with;
 use serde::Serialize;
@@ -80,6 +80,24 @@ impl Host for AppHost {
 
     async fn optical_view(&self) -> Option<String> {
         SystemHost.optical_view().await
+    }
+
+    // Without these the engine cannot follow the system's own records of
+    // the drives, and every disc waits for a MakeMKV drive listing.
+    async fn optical_drives(&self) -> Option<Vec<OpticalDrive>> {
+        SystemHost.optical_drives().await
+    }
+
+    async fn disc_label(&self, device: &str) -> DiscLabel {
+        SystemHost.disc_label(device).await
+    }
+
+    fn disc_present(&self, device: &str) -> Option<bool> {
+        SystemHost.disc_present(device)
+    }
+
+    async fn screen_locked(&self) -> bool {
+        SystemHost.screen_locked().await
     }
 }
 
