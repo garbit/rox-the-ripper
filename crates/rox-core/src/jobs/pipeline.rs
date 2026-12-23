@@ -37,6 +37,7 @@ use crate::settings::Settings;
 use crate::source::title_facts;
 
 use super::from_discdb::{self, DiscDbFinding};
+use super::model::{DiscItem, DiscItemKind};
 
 /// How far a ripped file's length may differ from the scan, as a fraction.
 const DURATION_TOLERANCE: f64 = 0.02;
@@ -488,6 +489,101 @@ pub struct Prepared {
     pub content_hash: Option<String>,
     /// How long reading the disc's layout took, in seconds.
     pub scan_secs: f64,
+    /// The language the film or series was made in, when it was matched
+    /// with confidence: its audio is kept whatever language is asked for.
+    pub original_language: Option<String>,
+    /// What else a film's disc holds that is not among `titles`: its other
+    /// cuts and its bonus features, each with where it would be filed, and
+    /// none of them in the library yet. Only for a film that is filed
+    /// unseen.
+    pub also_on_disc: Vec<DiscItem>,
+    /// Where the film is filed, when it is and something asked for with it
+    /// (another cut, the bonus features) is not: `titles` are then just
+    /// those. Whether the film is wanted again all the same, as a sharper
+    /// copy or another length, is for the caller, as with
+    /// [`FilingPlan::AlreadyInLibrary`]; see [`Prepared::film_alone`].
+    pub film_filed: Option<PathBuf>,
+}
+
+impl Prepared {
+    /// This disc as it is planned when nothing more is asked for with its
+    /// film, which is filed at [`Prepared::film_filed`]: as
+    /// [`FilingPlan::AlreadyInLibrary`], with the film as the one title to
+    /// rip should it be wanted again. `None` unless the film is filed so.
+    #[must_use]
+    pub fn film_alone(&self, settings: &Settings) -> Option<Self> {
+        let path = self.film_filed.clone()?;
+        let DiscKind::Movie { main, .. } = self.classification.kind else {
+            return None;
+        };
+        let titles = vec![main];
+        Some(Self {
+            selection_rule: track_rule(
+                settings,
+                self.original_language.as_deref(),
+                &self.scan,
+                &titles,
+            ),
+            titles,
+            plan: FilingPlan::AlreadyInLibrary { path },
+            also_on_disc: Vec::new(),
+            film_filed: None,
+            ..self.clone()
+        })
+    }
+
+    /// A copy of this for ripping, after the film, titles that were only
+    /// offered: `title_ids` are the ones now asked for, taken in that order
+    /// and passed over when [`Prepared::also_on_disc`] does not list them.
+    /// The copy's titles are just those, to be filed where each was offered,
+    /// and its track rule is worked out from their streams as
+    /// [`Pipeline::prepare`] works it out from the film's.
+    #[must_use]
+    pub fn for_later_pass(&self, title_ids: &[u32], settings: &Settings) -> Self {
+        let asked: Vec<&DiscItem> = title_ids
+            .iter()
+            .filter_map(|id| self.also_on_disc.iter().find(|item| item.title_id == *id))
+            .filter(|item| find_title(&self.scan, item.title_id).is_some())
+            .collect();
+        let titles: Vec<u32> = asked.iter().map(|item| item.title_id).collect();
+        Self {
+            selection_rule: track_rule(
+                settings,
+                self.original_language.as_deref(),
+                &self.scan,
+                &titles,
+            ),
+            plan: FilingPlan::File {
+                library: Library::Movies,
+                targets: asked.iter().map(|item| item.target.clone()).collect(),
+            },
+            titles,
+            ..self.clone()
+        }
+    }
+}
+
+/// The track selection rule for ripping `titles`: what the settings ask
+/// for, the language the film or series was made in, and the tracks those
+/// titles have.
+fn track_rule(
+    settings: &Settings,
+    original_language: Option<&str>,
+    scan: &DiscScan,
+    titles: &[u32],
+) -> String {
+    let preferred = [settings.language.clone()];
+    selection_rule(
+        settings.tracks,
+        SelectionContext {
+            preferred: &preferred,
+            original: original_language,
+        },
+        titles
+            .iter()
+            .filter_map(|id| find_title(scan, *id))
+            .flat_map(|t| t.streams.iter()),
+    )
 }
 
 /// Everything that happened to one disc.
@@ -511,6 +607,9 @@ pub struct DiscReport {
     /// How many times MakeMKV said the disc could not be read properly
     /// while copying the titles that were kept.
     pub read_errors: u32,
+    /// What else a film's disc holds that was not ripped: its other cuts
+    /// and its bonus features.
+    pub also_on_disc: Vec<DiscItem>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -535,6 +634,22 @@ pub enum PipelineError {
     File(#[from] MoveError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+}
+
+impl PipelineError {
+    /// True when what went wrong was with one title alone: MakeMKV could
+    /// not copy it, or the file it wrote is not whole. That says nothing of
+    /// the rest of the disc. A stall does: a drive stuck on one title often
+    /// sticks on the next.
+    pub fn concerns_one_title(&self) -> bool {
+        match self {
+            Self::Verify { .. } => true,
+            Self::Rip { source, .. } => {
+                concerns_one_title(source) && !matches!(source, makemkv::Error::Stalled(..))
+            }
+            _ => false,
+        }
+    }
 }
 
 /// A title that was wanted and could not be ripped, while others could.
@@ -612,6 +727,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
             tv,
             selection_rule,
             discdb,
+            also_on_disc,
             ..
         } = prepared;
         let report = DiscReport {
@@ -628,6 +744,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
             discdb,
             failed_titles,
             read_errors,
+            also_on_disc,
         };
         match &report.outcome {
             Outcome::Filed { .. } => remove_empty_dirs(&job_dir),
@@ -690,7 +807,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                     });
                 }
                 Decided {
-                    next_part: None,
+                    kind: None,
                     titles: plan.main.iter().map(|(id, _)| *id).collect(),
                     identification: plan.identification,
                     tv: plan.tv,
@@ -698,39 +815,96 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                     filing: Some(Destinations {
                         library: plan.library,
                         main: plan.main,
-                        extras: plan.extras,
+                        also: plan.also,
+                        offered: plan.offered,
+                        filed_before: plan.filed_before,
                     }),
                     original_language: plan.original_language,
                 }
             }
             None => self.identify(&scan, &classification, on_event).await?,
         };
-        if let Some(main) = decided.next_part {
-            classification.kind = DiscKind::Movie {
-                main,
-                alternates: Vec::new(),
-            };
+        if let Some(kind) = decided.kind {
+            classification.kind = kind;
         }
 
-        let (titles, plan) = match (decided.review, decided.filing) {
-            (Some(reason), _) => (decided.titles, FilingPlan::Review { reason }),
+        let mut film_filed = None;
+        let (titles, plan, also_on_disc) = match (decided.review, decided.filing) {
+            (Some(reason), _) => (decided.titles, FilingPlan::Review { reason }, Vec::new()),
             (
                 None,
                 Some(Destinations {
                     library,
                     main,
-                    extras,
+                    also,
+                    offered,
+                    filed_before,
                 }),
             ) => {
                 let main_ids: Vec<u32> = main.iter().map(|(id, _)| *id).collect();
-                let present: Vec<PathBuf> = main
+                let mut present: Vec<PathBuf> = main
                     .iter()
                     .filter_map(|(_, target)| already_filed(target))
                     .collect();
+                let cuts: Vec<u32> = match &classification.kind {
+                    DiscKind::Movie { alternates, .. } => alternates.clone(),
+                    _ => Vec::new(),
+                };
+                // Where a cut was filed as a version before only one was
+                // copied as the film, if it still is. Only the very path
+                // that cut went to counts: any other version beside the
+                // film may be another disc's cut.
+                let filed_as_version = |id: u32| {
+                    filed_before
+                        .iter()
+                        .filter(|(cut, _)| *cut == id)
+                        .flat_map(|(_, paths)| paths)
+                        .find(|path| path.is_file())
+                        .cloned()
+                };
+                if library == Library::Movies
+                    && present.is_empty()
+                    && let [(film, _)] = main.as_slice()
+                {
+                    present.extend(filed_as_version(*film));
+                }
+                // An extra or another cut already filed is simply not
+                // ripped again, nor offered.
+                let filed = |id: u32, target: &Path| {
+                    already_filed(target).is_some()
+                        || (cuts.contains(&id) && filed_as_version(id).is_some())
+                };
+                let also: Vec<(u32, PathBuf)> = also
+                    .into_iter()
+                    .filter(|(id, target)| !filed(*id, target))
+                    .collect();
+                let offered: Vec<DiscItem> = offered
+                    .into_iter()
+                    .filter(|item| !filed(item.title_id, &item.target))
+                    .collect();
+                let file = |wanted: Vec<(u32, PathBuf)>| {
+                    (
+                        wanted.iter().map(|(id, _)| *id).collect(),
+                        FilingPlan::File {
+                            library,
+                            targets: wanted.into_iter().map(|(_, target)| target).collect(),
+                        },
+                        offered,
+                    )
+                };
                 if present.len() == main.len() {
-                    // Ripping would only produce a file with nowhere to go.
-                    let path = present[0].clone();
-                    (main_ids, FilingPlan::AlreadyInLibrary { path })
+                    if library == Library::Movies && !also.is_empty() {
+                        // The film is filed and something asked for with
+                        // it is not: another cut or the bonus features,
+                        // wanted since the disc was last in. Those alone
+                        // are ripped, unless the film is wanted again too.
+                        film_filed = Some(present[0].clone());
+                        file(also)
+                    } else {
+                        // Ripping would only produce a file with nowhere to go.
+                        let path = present[0].clone();
+                        (main_ids, FilingPlan::AlreadyInLibrary { path }, Vec::new())
+                    }
                 } else if let Some(first) = present.first() {
                     // Part of the disc is filed and part is not: do not guess.
                     let path = first.clone();
@@ -739,24 +913,10 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                         FilingPlan::Review {
                             reason: ReviewReason::DestinationExists { path },
                         },
+                        Vec::new(),
                     )
                 } else {
-                    // An extra already filed is simply not ripped again.
-                    let wanted: Vec<(u32, PathBuf)> = main
-                        .into_iter()
-                        .chain(
-                            extras
-                                .into_iter()
-                                .filter(|(_, target)| already_filed(target).is_none()),
-                        )
-                        .collect();
-                    (
-                        wanted.iter().map(|(id, _)| *id).collect(),
-                        FilingPlan::File {
-                            library,
-                            targets: wanted.into_iter().map(|(_, target)| target).collect(),
-                        },
-                    )
+                    file(main.into_iter().chain(also).collect())
                 }
             }
             (None, None) => (
@@ -764,20 +924,15 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                 FilingPlan::Review {
                     reason: ReviewReason::NoMatch,
                 },
+                Vec::new(),
             ),
         };
 
-        let preferred = [self.settings.language.clone()];
-        let rule = selection_rule(
-            self.settings.tracks,
-            SelectionContext {
-                preferred: &preferred,
-                original: decided.original_language.as_deref(),
-            },
-            titles
-                .iter()
-                .filter_map(|id| find_title(&scan, *id))
-                .flat_map(|t| t.streams.iter()),
+        let rule = track_rule(
+            self.settings,
+            decided.original_language.as_deref(),
+            &scan,
+            &titles,
         );
 
         Ok(Prepared {
@@ -791,6 +946,9 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
             discdb,
             content_hash,
             scan_secs,
+            original_language: decided.original_language,
+            also_on_disc,
+            film_filed,
         })
     }
 
@@ -804,6 +962,8 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
         let (mut titles, mut review) = titles_to_rip(scan, classification)?;
         let label = best_label(scan.labels());
         let mut next_part = None;
+        // Set when one of several cuts is picked as the film.
+        let mut picked: Option<DiscKind> = None;
         let mut identification = None;
         let mut tv = None;
         let mut filing: Option<Destinations> = None;
@@ -811,14 +971,41 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
         let mut original_language: Option<String> = None;
 
         match &classification.kind {
-            DiscKind::Movie { main, .. } => {
+            DiscKind::Movie { main, alternates } => {
                 let main = find_title(scan, *main);
-                let evidence = MovieEvidence {
-                    label: &label,
-                    duration_secs: main.and_then(|t| t.duration_secs),
-                    frame_rate: main.and_then(Title::frame_rate),
-                };
-                match identify_movie(self.meta, &evidence).await {
+                let cuts: Vec<&Title> = main
+                    .into_iter()
+                    .chain(alternates.iter().filter_map(|id| find_title(scan, *id)))
+                    .collect();
+                // The film is looked up by how long the disc's main title
+                // runs. Of several cuts the longest is often an extended
+                // one, which no film on TMDB runs as long as, so each cut
+                // is tried until one fits.
+                let mut looked_up: Option<Result<MovieIdentification, _>> = None;
+                let after_main = alternates.iter().filter_map(|id| find_title(scan, *id));
+                for cut in std::iter::once(main).chain(after_main.map(Some)) {
+                    let evidence = MovieEvidence {
+                        label: &label,
+                        duration_secs: cut.and_then(|t| t.duration_secs),
+                        frame_rate: cut.and_then(Title::frame_rate),
+                    };
+                    match identify_movie(self.meta, &evidence).await {
+                        Ok(found) if found.confident => {
+                            looked_up = Some(Ok(found));
+                            break;
+                        }
+                        // What the main title found stands unless another
+                        // cut finds the film for certain.
+                        Ok(found) => {
+                            looked_up.get_or_insert(Ok(found));
+                        }
+                        Err(e) => {
+                            looked_up.get_or_insert(Err(e));
+                            break;
+                        }
+                    }
+                }
+                match looked_up.unwrap_or_else(|| Ok(MovieIdentification::default())) {
                     Ok(found) => {
                         on_event(PipelineEvent::Identified {
                             identification: found.clone(),
@@ -826,36 +1013,85 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                         match (found.best().filter(|_| found.confident), main) {
                             (Some(film), Some(main)) => {
                                 original_language.clone_from(&film.movie.original_language);
+                                let movies = &self.settings.movies_dir;
                                 let name = MovieName {
                                     title: &film.movie.title,
                                     year: film.movie.year,
                                     tmdb_id: film.movie.id,
                                     server: self.settings.media_server,
                                 };
-                                let target = name.file_path(&self.settings.movies_dir, None, "mkv");
-                                let extras = if self.settings.extras {
-                                    unnamed_extras(scan, classification)
+                                // Of several cuts, the one that runs
+                                // nearest the film's time is the film.
+                                let nearness: Vec<(Option<f32>, Option<u32>)> = cuts
+                                    .iter()
+                                    .map(|cut| {
+                                        let off = cut.duration_secs.zip(film.runtime_mins).map(
+                                            |(secs, mins)| {
+                                                runtime_delta_mins(secs, cut.frame_rate(), mins)
+                                            },
+                                        );
+                                        (off, cut.duration_secs)
+                                    })
+                                    .collect();
+                                let the_film = from_discdb::nearest_cut(&nearness)
+                                    .map_or(main, |nth| cuts[nth]);
+                                let target = name.file_path(movies, None, "mkv");
+                                // Nothing names the other cuts, so each
+                                // goes by its length against the film's.
+                                let other_cuts: Vec<(u32, Option<String>)> = cuts
+                                    .iter()
+                                    .filter(|cut| cut.id != the_film.id)
+                                    .map(|cut| (cut.id, None))
+                                    .collect();
+                                let mut others = from_discdb::name_cuts(
+                                    scan,
+                                    &name,
+                                    movies,
+                                    (the_film.id, &target),
+                                    &other_cuts,
+                                );
+                                let cut_ids: Vec<u32> = cuts.iter().map(|cut| cut.id).collect();
+                                others.extend(
+                                    unnamed_extras(scan, classification, &cut_ids)
                                         .into_iter()
                                         .enumerate()
-                                        .map(|(i, id)| {
+                                        .map(|(i, title)| {
                                             let extra = format!("Extra {}", i + 1);
                                             let path = name.extra_path(
-                                                &self.settings.movies_dir,
+                                                movies,
                                                 ExtraKind::Extras,
                                                 &extra,
                                                 "mkv",
                                             );
-                                            (id, path)
-                                        })
-                                        .collect()
-                                } else {
-                                    Vec::new()
-                                };
+                                            DiscItem::offered(
+                                                title,
+                                                DiscItemKind::Extra,
+                                                extra,
+                                                None,
+                                                path,
+                                            )
+                                        }),
+                                );
+                                let (also, offered) =
+                                    from_discdb::wanted_and_offered(others, self.settings);
                                 filing = Some(Destinations {
                                     library: Library::Movies,
-                                    main: vec![(main.id, target)],
-                                    extras,
+                                    main: vec![(the_film.id, target)],
+                                    also,
+                                    offered,
+                                    // Without a record no cut was filed
+                                    // as a version.
+                                    filed_before: Vec::new(),
                                 });
+                                if !other_cuts.is_empty() {
+                                    // Its length told the film from its
+                                    // other cuts, so nobody has to choose.
+                                    review = None;
+                                    picked = Some(DiscKind::Movie {
+                                        main: the_film.id,
+                                        alternates: other_cuts.iter().map(|(id, _)| *id).collect(),
+                                    });
+                                }
                             }
                             _ => {
                                 // The next disc of a film that is waiting
@@ -934,7 +1170,9 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                                 filing = Some(Destinations {
                                     library: Library::Shows,
                                     main,
-                                    extras: Vec::new(),
+                                    also: Vec::new(),
+                                    offered: Vec::new(),
+                                    filed_before: Vec::new(),
                                 });
                             }
                             _ => {
@@ -956,7 +1194,10 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
         }
 
         Ok(Decided {
-            next_part,
+            kind: picked.or(next_part.map(|main| DiscKind::Movie {
+                main,
+                alternates: Vec::new(),
+            })),
             titles: titles.iter().map(|t| t.id).collect(),
             identification,
             tv,
@@ -1374,9 +1615,10 @@ fn next_part_of_held(
 
 /// What identification settled, before checking the library.
 struct Decided {
-    /// The title to rip as the film, when it is not the one the disc's shape
-    /// pointed to: the rest of a film held for its next disc.
-    next_part: Option<u32>,
+    /// What the disc is, when that is not what its shape alone pointed to:
+    /// a film whose title is the rest of one held for its next disc, or the
+    /// one of several cuts that is the film.
+    kind: Option<DiscKind>,
     /// The titles to rip if the disc goes to review.
     titles: Vec<u32>,
     identification: Option<MovieIdentification>,
@@ -1386,17 +1628,31 @@ struct Decided {
     original_language: Option<String>,
 }
 
-/// Where each title goes: the film or episodes, then any bonus features.
+/// Where each title goes: the film or episodes, then what goes with them.
 struct Destinations {
     library: Library,
+    /// The film, or the episodes.
     main: Vec<(u32, PathBuf)>,
-    extras: Vec<(u32, PathBuf)>,
+    /// What is ripped along with them, as the settings ask: a film's other
+    /// cuts, then bonus features.
+    also: Vec<(u32, PathBuf)>,
+    /// What else a film's disc holds that the settings did not ask for.
+    offered: Vec<DiscItem>,
+    /// Where a film's cuts were filed when each went in as a version; see
+    /// [`from_discdb::DbPlan::filed_before`].
+    filed_before: Vec<(u32, Vec<PathBuf>)>,
 }
 
 /// Titles set aside as too short or unlike the film that are still long
 /// enough to be bonus features, in the disc's own order. Without TheDiscDB
-/// nothing more is known about them.
-fn unnamed_extras(scan: &DiscScan, classification: &Classification) -> Vec<u32> {
+/// nothing more is known about them. `cuts` are the film and its other
+/// cuts: on a Blu-ray, titles that only show parts of those again are left
+/// out (see [`without_pieces_of_the_film`]).
+fn unnamed_extras<'s>(
+    scan: &'s DiscScan,
+    classification: &Classification,
+    cuts: &[u32],
+) -> Vec<&'s Title> {
     let mut extras: Vec<&Title> = classification
         .dropped
         .iter()
@@ -1405,7 +1661,102 @@ fn unnamed_extras(scan: &DiscScan, classification: &Classification) -> Vec<u32> 
         .filter(|t| t.duration_secs.is_some_and(|secs| secs >= MIN_EXTRA_SECS))
         .collect();
     extras.sort_by_key(|t| t.original_title_id.unwrap_or(t.id));
-    extras.into_iter().map(|t| t.id).collect()
+    // A playlist set aside as a repeat of another title may repeat a bare
+    // clip kept as an extra, which it must not then take away.
+    let repeats: Vec<u32> = classification
+        .dropped
+        .iter()
+        .filter(|(_, reason)| *reason == DropReason::Duplicate)
+        .map(|(id, _)| *id)
+        .collect();
+    without_pieces_of_the_film(scan, cuts, &repeats, extras)
+}
+
+/// Leave out of a Blu-ray's `extras` the titles that hold nothing of their
+/// own. A Blu-ray's film is a playlist of clips, and MakeMKV lists a good
+/// many of those clips, and shorter playlists of them, as titles too: on
+/// one disc of two cuts, 42 of the 45 short titles were pieces of the film.
+/// A title is left out when every clip it plays is part of the film (in any
+/// of its `cuts`), when it is one bare clip that a playlist on the disc
+/// already plays, or when it plays just what a title already kept does.
+///
+/// Only a Blu-ray says this much: its segment maps number the disc's clips,
+/// and its titles name the playlist or clip they come from. A DVD's maps
+/// count cells within each title's own title set, which says nothing of
+/// what two titles share, so its extras are all kept, as is any title
+/// without a map that can be read. The playlists in `repeats`, set aside as
+/// repeats of other titles, are not counted as playing anything.
+fn without_pieces_of_the_film<'s>(
+    scan: &'s DiscScan,
+    cuts: &[u32],
+    repeats: &[u32],
+    extras: Vec<&'s Title>,
+) -> Vec<&'s Title> {
+    let film: Option<Vec<Vec<u32>>> = cuts
+        .iter()
+        .map(|id| find_title(scan, *id).and_then(clips_of))
+        .collect();
+    let Some(film) = film.map(|maps| maps.concat()).filter(|f| !f.is_empty()) else {
+        return extras;
+    };
+    let in_playlists: Vec<u32> = scan
+        .titles
+        .iter()
+        .filter(|t| source_ends(t, ".mpls") && !repeats.contains(&t.id))
+        .filter_map(clips_of)
+        .flatten()
+        .collect();
+    let mut kept: Vec<(&Title, Option<Vec<u32>>)> = Vec::new();
+    for title in extras {
+        let clips = clips_of(title);
+        if let Some(clips) = &clips {
+            let piece = clips.iter().all(|clip| film.contains(clip));
+            let inside =
+                source_ends(title, ".m2ts") && clips.iter().all(|clip| in_playlists.contains(clip));
+            let repeat = kept.iter().any(|(_, other)| other.as_ref() == Some(clips));
+            if piece || inside || repeat {
+                continue;
+            }
+        }
+        kept.push((title, clips));
+    }
+    kept.into_iter().map(|(title, _)| title).collect()
+}
+
+/// True when the playlist or clip a Blu-ray title comes from has a name
+/// ending `ending`.
+fn source_ends(title: &Title, ending: &str) -> bool {
+    title
+        .source_file
+        .as_deref()
+        .is_some_and(|source| source.trim().to_ascii_lowercase().ends_with(ending))
+}
+
+/// The longest run of clips a segment map may give as a range before it is
+/// taken to be something other than a list of clips.
+const MAX_CLIP_RANGE: u32 = 10_000;
+
+/// The clips a Blu-ray title plays, in order, from its segment map
+/// (`800,512-514`). `None` for a title that names no playlist or clip of
+/// its own, as on a DVD, and for a map that is missing or cannot be read.
+fn clips_of(title: &Title) -> Option<Vec<u32>> {
+    title.source_file.as_ref()?;
+    let mut clips = Vec::new();
+    for part in title.segments_map.as_deref()?.split(',') {
+        let part = part.trim_matches(|c: char| c.is_whitespace() || c == '(' || c == ')');
+        let (first, last) = match part.split_once('-') {
+            Some((first, last)) => (first.trim().parse().ok()?, last.trim().parse().ok()?),
+            None => {
+                let clip: u32 = part.parse().ok()?;
+                (clip, clip)
+            }
+        };
+        if last < first || last - first > MAX_CLIP_RANGE {
+            return None;
+        }
+        clips.extend(first..=last);
+    }
+    (!clips.is_empty()).then_some(clips)
 }
 
 /// Which titles to rip, and a reason for review if the disc's shape alone
@@ -1883,6 +2234,7 @@ mod tests {
             (634, "Bridget Jones's Diary", 2001, Some(97)),
             (9001, "Bridget Jones: The Edge of Reason", 2004, Some(108)),
             (9500, "Amélie", 2001, Some(122)),
+            (348, "Alien", 1979, Some(117)),
         ])
         .with_original_language(9500, "fr")
     }
@@ -2301,13 +2653,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn two_feature_length_titles_are_both_ripped_for_review() {
+    async fn two_feature_length_titles_of_an_uncertain_film_are_both_ripped_for_review() {
         let w = world();
-        let run = run(
-            &w,
-            disc("BRIDGET_JONES_DIARY", "BRIDGET_JONES_DIARY", &[93.1, 93.1]),
-        )
-        .await;
+        // The name fits two films and neither title runs as long as either,
+        // so nothing says which title is the film.
+        let run = run(&w, disc("BRIDGET_JONES", "BRIDGET_JONES", &[140.0, 139.0])).await;
         let report = run.result.unwrap();
         assert!(matches!(
             report.outcome,
@@ -2317,10 +2667,277 @@ mod tests {
             }
         ));
         assert_eq!(run.reader.one_runs(), 1, "nothing else on the disc");
+        assert!(report.also_on_disc.is_empty(), "nothing is offered unseen");
         assert!(
             w.settings.movies_dir.read_dir().unwrap().count() == 1,
             "only the marker"
         );
+    }
+
+    /// The last two parts of a path: its folder and file.
+    fn tail(path: &Path) -> String {
+        let parts: Vec<String> = path
+            .components()
+            .rev()
+            .take(2)
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        parts.into_iter().rev().collect::<Vec<_>>().join("/")
+    }
+
+    /// What a report offers from the rest of the disc: each title, what it
+    /// is called, and the file it would be.
+    fn on_offer(report: &DiscReport) -> Vec<(u32, DiscItemKind, &str, String)> {
+        report
+            .also_on_disc
+            .iter()
+            .map(|item| {
+                assert_eq!(item.state, crate::jobs::DiscItemState::Offered);
+                let file = item.target.file_name().unwrap().to_string_lossy();
+                (
+                    item.title_id,
+                    item.kind,
+                    item.name.as_str(),
+                    file.into_owned(),
+                )
+            })
+            .collect()
+    }
+
+    const BRIDGET: &str = "Bridget Jones's Diary (2001) [tmdbid-634]";
+    const ALIEN: &str = "Alien (1979) [tmdbid-348]";
+
+    #[tokio::test]
+    async fn of_two_cuts_the_one_that_runs_as_long_as_the_film_is_ripped_and_the_other_offered() {
+        // An extended cut comes first and is the longer, so it is what the
+        // disc's shape points to; the film runs 97 minutes (93.1 at PAL
+        // speed).
+        let w = world();
+        let scan = disc("BRIDGET_JONES_DIARY", "BRIDGET_JONES_DIARY", &[110.0, 93.1]);
+        let longer = scan.titles[0].clone();
+        let run = run(&w, scan).await;
+        let report = run.result.unwrap();
+
+        assert_eq!(run.reader.ripped_titles(), [1], "only the film is copied");
+        assert_eq!(filed(&report), [format!("{BRIDGET}/{BRIDGET}.mkv")]);
+        assert_eq!(
+            report.classification.kind,
+            DiscKind::Movie {
+                main: 1,
+                alternates: vec![0]
+            }
+        );
+        assert_eq!(
+            report.also_on_disc,
+            [DiscItem {
+                title_id: 0,
+                kind: DiscItemKind::Cut,
+                name: "Longer Cut".into(),
+                group: None,
+                duration_secs: longer.duration_secs,
+                size_bytes: longer.size_bytes,
+                target: w
+                    .settings
+                    .movies_dir
+                    .join(BRIDGET)
+                    .join(format!("{BRIDGET} - Longer Cut.mkv")),
+                state: crate::jobs::DiscItemState::Offered,
+            }]
+        );
+
+        // The film first and a shorter cut after it.
+        let w = world();
+        let run = self::run(
+            &w,
+            disc("BRIDGET_JONES_DIARY", "BRIDGET_JONES_DIARY", &[93.1, 75.0]),
+        )
+        .await;
+        let report = run.result.unwrap();
+        assert_eq!(run.reader.ripped_titles(), [0]);
+        assert_eq!(
+            on_offer(&report),
+            [(
+                1,
+                DiscItemKind::Cut,
+                "Shorter Cut",
+                format!("{BRIDGET} - Shorter Cut.mkv")
+            )]
+        );
+
+        // Two that run the same: the first is taken, and the other has no
+        // better name.
+        let w = world();
+        let run = self::run(
+            &w,
+            disc("BRIDGET_JONES_DIARY", "BRIDGET_JONES_DIARY", &[93.1, 93.1]),
+        )
+        .await;
+        let report = run.result.unwrap();
+        assert_eq!(run.reader.ripped_titles(), [0]);
+        assert_eq!(run.reader.one_runs(), 0, "the other cut is not copied");
+        assert_eq!(filed(&report), [format!("{BRIDGET}/{BRIDGET}.mkv")]);
+        assert_eq!(
+            on_offer(&report),
+            [(
+                1,
+                DiscItemKind::Cut,
+                "Other Version",
+                format!("{BRIDGET} - Other Version.mkv")
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_record_every_cut_is_ripped_when_other_cuts_are_wanted() {
+        let mut w = world();
+        w.settings.other_cuts = true;
+        let run = run(
+            &w,
+            disc("BRIDGET_JONES_DIARY", "BRIDGET_JONES_DIARY", &[110.0, 93.1]),
+        )
+        .await;
+        let report = run.result.unwrap();
+        // The film first, under its plain name, then the other cut.
+        assert_eq!(
+            filed(&report),
+            [
+                format!("{BRIDGET}/{BRIDGET}.mkv"),
+                format!("{BRIDGET}/{BRIDGET} - Longer Cut.mkv"),
+            ]
+        );
+        assert!(report.also_on_disc.is_empty());
+    }
+
+    /// A Blu-ray of two cuts as MakeMKV lists it: the cuts, then playlists
+    /// and bare clips, most of them pieces of the film.
+    fn blu_ray_of_two_cuts() -> DiscScan {
+        let titles: [(f64, &str, &str); 9] = [
+            (116.6, "00800.mpls", "1,2,3,5"),
+            (115.8, "00801.mpls", "1,2,4,5"),
+            // Something of its own.
+            (4.8, "00020.mpls", "20"),
+            // A scene of the film, as a playlist and as a bare clip.
+            (3.0, "00503.mpls", "2-3"),
+            (5.0, "00005.m2ts", "5"),
+            // A clip no playlist plays.
+            (2.2, "01114.m2ts", "1114"),
+            // The clip the playlist above plays.
+            (2.4, "00020.m2ts", "20"),
+            // Two playlists of the same clips.
+            (6.0, "00030.mpls", "30,31"),
+            (6.0, "00031.mpls", "30,31"),
+        ];
+        let minutes: Vec<f64> = titles.iter().map(|(minutes, _, _)| *minutes).collect();
+        let mut scan = disc("ALIEN", "ALIEN", &minutes);
+        scan.disc_type = Some("Blu-ray disc".into());
+        for (title, (_, source, map)) in scan.titles.iter_mut().zip(titles) {
+            title.source_file = Some(source.to_owned());
+            title.segments_map = Some(map.to_owned());
+            title.original_title_id = None;
+        }
+        scan
+    }
+
+    #[tokio::test]
+    async fn pieces_of_the_film_on_a_blu_ray_are_not_offered_as_extras() {
+        let w = world();
+        let run = run(&w, blu_ray_of_two_cuts()).await;
+        let report = run.result.unwrap();
+
+        // The cuts run within a minute of each other and of the film, so
+        // the shorter is taken.
+        assert_eq!(run.reader.ripped_titles(), [1]);
+        assert_eq!(filed(&report), [format!("{ALIEN}/{ALIEN}.mkv")]);
+        assert_eq!(
+            on_offer(&report),
+            [
+                (
+                    0,
+                    DiscItemKind::Cut,
+                    "Other Version",
+                    format!("{ALIEN} - Other Version.mkv")
+                ),
+                (2, DiscItemKind::Extra, "Extra 1", "Extra 1.mkv".to_owned()),
+                (5, DiscItemKind::Extra, "Extra 2", "Extra 2.mkv".to_owned()),
+                (7, DiscItemKind::Extra, "Extra 3", "Extra 3.mkv".to_owned()),
+            ]
+        );
+        assert_eq!(
+            tail(&report.also_on_disc[1].target),
+            "extras/Extra 1.mkv",
+            "in the film's extras folder"
+        );
+
+        // The same titles are what "extras" rips.
+        let mut w = world();
+        w.settings.extras = true;
+        let run = self::run(&w, blu_ray_of_two_cuts()).await;
+        let report = run.result.unwrap();
+        assert_eq!(
+            filed(&report),
+            [
+                format!("{ALIEN}/{ALIEN}.mkv"),
+                "extras/Extra 1.mkv".to_owned(),
+                "extras/Extra 2.mkv".to_owned(),
+                "extras/Extra 3.mkv".to_owned(),
+            ]
+        );
+        assert_eq!(
+            on_offer(&report),
+            [(
+                0,
+                DiscItemKind::Cut,
+                "Other Version",
+                format!("{ALIEN} - Other Version.mkv")
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dvds_short_titles_are_all_offered_as_extras() {
+        // The same titles with nothing to say what each is made of: a DVD
+        // names no playlists, and its segment maps count cells within each
+        // title's own title set.
+        let mut scan = blu_ray_of_two_cuts();
+        for (number, title) in scan.titles.iter_mut().enumerate() {
+            title.source_file = None;
+            title.original_title_id = Some(number as u32 + 1);
+        }
+        let w = world();
+        let report = run(&w, scan).await.result.unwrap();
+        let extras: Vec<u32> = report
+            .also_on_disc
+            .iter()
+            .filter(|item| item.kind == DiscItemKind::Extra)
+            .map(|item| item.title_id)
+            .collect();
+        assert_eq!(extras, [2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(report.also_on_disc.last().unwrap().name, "Extra 7");
+    }
+
+    #[test]
+    fn a_segment_map_is_read_as_the_clips_a_blu_ray_title_plays() {
+        let mut scan = disc("D", "D", &[100.0]);
+        let title = &mut scan.titles[0];
+        let mut clips = |source: Option<&str>, map: Option<&str>| {
+            title.source_file = source.map(str::to_owned);
+            title.segments_map = map.map(str::to_owned);
+            clips_of(title)
+        };
+        let playlist = Some("00800.mpls");
+        assert_eq!(clips(playlist, Some("800")), Some(vec![800]));
+        assert_eq!(
+            clips(playlist, Some("5, 7-9,12")),
+            Some(vec![5, 7, 8, 9, 12])
+        );
+        // A DVD's map says nothing of what titles share.
+        assert_eq!(clips(None, Some("1-30")), None);
+        // Nothing is concluded from a map that cannot be read.
+        assert_eq!(clips(playlist, None), None);
+        assert_eq!(clips(playlist, Some("")), None);
+        assert_eq!(clips(playlist, Some("a,b")), None);
+        assert_eq!(clips(playlist, Some("9-7")), None);
+        assert_eq!(clips(playlist, Some("1-4000000000")), None);
     }
 
     /// The titles of a German *Beauty and the Beast* DVD (2026-12-06): two
@@ -2917,9 +3534,8 @@ mod tests {
         assert!(matches!(report.outcome, Outcome::Filed { .. }));
     }
 
-    #[tokio::test]
-    async fn cuts_of_a_film_are_filed_as_versions() {
-        let w = world_with(bridget_record(&[
+    fn extended_and_plain() -> DiscRecord {
+        bridget_record(&[
             described(
                 1,
                 110.0,
@@ -2927,17 +3543,265 @@ mod tests {
                 "Bridget Jones's Diary (Extended Cut)",
             ),
             described(2, 93.1, ItemKind::MainMovie, "Bridget Jones's Diary"),
-        ]));
+        ])
+    }
+
+    #[tokio::test]
+    async fn every_cut_of_a_film_is_filed_as_a_version_when_other_cuts_are_wanted() {
+        let mut w = world_with(extended_and_plain());
+        w.settings.other_cuts = true;
         let run = run_mounted(&w, disc("DVD_VIDEO", "DVD_VIDEO", &[110.0, 93.1])).await;
         let report = run.result.unwrap();
-        // The one matching TMDB's running time is the film itself.
+        // The one the record calls by the film's name alone is the film
+        // itself, and comes first.
         assert_eq!(
             filed(&report),
             [
-                "Bridget Jones's Diary (2001) [tmdbid-634]/Bridget Jones's Diary (2001) [tmdbid-634].mkv",
-                "Bridget Jones's Diary (2001) [tmdbid-634]/Bridget Jones's Diary (2001) [tmdbid-634] - Extended Cut.mkv",
+                format!("{BRIDGET}/{BRIDGET}.mkv"),
+                format!("{BRIDGET}/{BRIDGET} - Extended Cut.mkv"),
             ]
         );
+        assert!(report.also_on_disc.is_empty(), "nothing is left to offer");
+    }
+
+    #[tokio::test]
+    async fn of_a_film_and_its_extended_cut_only_the_film_is_ripped() {
+        let w = world_with(extended_and_plain());
+        let run = run_mounted(&w, disc("DVD_VIDEO", "DVD_VIDEO", &[110.0, 93.1])).await;
+        let report = run.result.unwrap();
+        assert_eq!(run.reader.ripped_titles(), [1]);
+        assert_eq!(run.reader.one_runs(), 0);
+        assert_eq!(filed(&report), [format!("{BRIDGET}/{BRIDGET}.mkv")]);
+        assert_eq!(
+            on_offer(&report),
+            [(
+                0,
+                DiscItemKind::Cut,
+                "Extended Cut",
+                format!("{BRIDGET} - Extended Cut.mkv")
+            )]
+        );
+        assert_eq!(
+            report.classification.kind,
+            DiscKind::Movie {
+                main: 1,
+                alternates: vec![0]
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn the_film_named_alone_is_the_film_even_when_another_cut_runs_nearer() {
+        // TMDB's time is the extended cut's here: 97 minutes. What the
+        // record calls the film is still the film.
+        let w = world_with(bridget_record(&[
+            described(
+                1,
+                97.0,
+                ItemKind::MainMovie,
+                "Bridget Jones's Diary (Extended Cut)",
+            ),
+            described(2, 90.0, ItemKind::MainMovie, "Bridget Jones's Diary"),
+        ]));
+        let run = run_mounted(&w, disc("DVD_VIDEO", "DVD_VIDEO", &[97.0, 90.0])).await;
+        let report = run.result.unwrap();
+        assert_eq!(run.reader.ripped_titles(), [1]);
+        assert_eq!(filed(&report), [format!("{BRIDGET}/{BRIDGET}.mkv")]);
+        assert_eq!(on_offer(&report)[0].2, "Extended Cut");
+    }
+
+    /// The Alien Blu-ray's record: both cuts marked as the film, each named
+    /// with the film's title in front.
+    fn alien_record() -> DiscRecord {
+        record(
+            MediaKind::Movie,
+            "Alien",
+            348,
+            &[
+                described(
+                    1,
+                    116.6,
+                    ItemKind::MainMovie,
+                    "Alien 1979 Theatrical Release",
+                ),
+                described(2, 115.8, ItemKind::MainMovie, "Alien Director's Cut"),
+            ],
+        )
+    }
+
+    fn alien_disc() -> DiscScan {
+        disc("ALIEN_WW", "ALIEN_WW", &[116.6, 115.8])
+    }
+
+    #[tokio::test]
+    async fn of_two_cuts_the_theatrical_one_is_ripped_and_filed_under_the_plain_name() {
+        let w = world_with(alien_record());
+        let scan = alien_disc();
+        let directors = scan.titles[1].clone();
+        let run = run_mounted(&w, scan).await;
+        let report = run.result.unwrap();
+
+        assert_eq!(run.reader.ripped_titles(), [0], "one cut, not 60 GB");
+        assert_eq!(run.reader.one_runs(), 0);
+        assert_eq!(filed(&report), [format!("{ALIEN}/{ALIEN}.mkv")]);
+        assert!(report.discdb.as_ref().unwrap().used);
+        assert_eq!(
+            report.also_on_disc,
+            [DiscItem {
+                title_id: 1,
+                kind: DiscItemKind::Cut,
+                name: "Director's Cut".into(),
+                group: None,
+                duration_secs: directors.duration_secs,
+                size_bytes: directors.size_bytes,
+                target: w
+                    .settings
+                    .movies_dir
+                    .join(ALIEN)
+                    .join(format!("{ALIEN} - Director's Cut.mkv")),
+                state: crate::jobs::DiscItemState::Offered,
+            }]
+        );
+        assert_eq!(
+            report.classification.kind,
+            DiscKind::Movie {
+                main: 0,
+                alternates: vec![1]
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn both_cuts_are_ripped_when_other_cuts_are_wanted_and_the_film_keeps_its_plain_name() {
+        let mut w = world_with(alien_record());
+        w.settings.other_cuts = true;
+        let run = run_mounted(&w, alien_disc()).await;
+        let report = run.result.unwrap();
+        assert_eq!(
+            filed(&report),
+            [
+                format!("{ALIEN}/{ALIEN}.mkv"),
+                format!("{ALIEN}/{ALIEN} - Director's Cut.mkv"),
+            ]
+        );
+        assert!(report.also_on_disc.is_empty());
+    }
+
+    #[tokio::test]
+    async fn with_no_cut_called_theatrical_the_one_nearest_tmdbs_time_is_the_film() {
+        // Neither is the plain film by name, so the one that runs as long
+        // as the film is taken, and keeps the name the record gives it.
+        let w = world_with(bridget_record(&[
+            described(
+                1,
+                110.0,
+                ItemKind::MainMovie,
+                "Bridget Jones's Diary (Extended Cut)",
+            ),
+            described(
+                2,
+                93.1,
+                ItemKind::MainMovie,
+                "Bridget Jones's Diary - Director's Cut",
+            ),
+        ]));
+        let run = run_mounted(&w, disc("DVD_VIDEO", "DVD_VIDEO", &[110.0, 93.1])).await;
+        let report = run.result.unwrap();
+        assert_eq!(run.reader.ripped_titles(), [1]);
+        assert_eq!(
+            filed(&report),
+            [format!("{BRIDGET}/{BRIDGET} - Director's Cut.mkv")]
+        );
+        assert_eq!(
+            on_offer(&report),
+            [(
+                0,
+                DiscItemKind::Cut,
+                "Extended Cut",
+                format!("{BRIDGET} - Extended Cut.mkv")
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_film_already_filed_is_ripped_only_for_the_cut_that_is_missing() {
+        let mut w = world_with(alien_record());
+        w.settings.other_cuts = true;
+        let folder = w.settings.movies_dir.join(ALIEN);
+        std::fs::create_dir_all(&folder).unwrap();
+        let film = folder.join(format!("{ALIEN}.mkv"));
+        std::fs::write(&film, "filed when the disc was first in").unwrap();
+
+        // Other cuts were turned on and the disc put back in.
+        let run = run_mounted(&w, alien_disc()).await;
+        let report = run.result.unwrap();
+        assert_eq!(
+            run.reader.ripped_titles(),
+            [1],
+            "the film is not copied again"
+        );
+        assert_eq!(
+            filed(&report),
+            [format!("{ALIEN}/{ALIEN} - Director's Cut.mkv")]
+        );
+        assert_eq!(
+            std::fs::read_to_string(&film).unwrap(),
+            "filed when the disc was first in"
+        );
+        assert_eq!(
+            report.classification.kind,
+            DiscKind::Movie {
+                main: 0,
+                alternates: vec![1]
+            },
+            "the film is still known to be title 0"
+        );
+
+        // In again with both filed: there is nothing to do.
+        let again = run_mounted(&w, alien_disc()).await;
+        assert_eq!(
+            again.result.unwrap().outcome,
+            Outcome::AlreadyInLibrary { path: film.clone() }
+        );
+        assert!(again.reader.ripped_titles().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_film_already_filed_is_passed_over_when_its_other_cut_is_not_wanted() {
+        let w = world_with(alien_record());
+        let folder = w.settings.movies_dir.join(ALIEN);
+        std::fs::create_dir_all(&folder).unwrap();
+        let film = folder.join(format!("{ALIEN}.mkv"));
+        std::fs::write(&film, "filed earlier").unwrap();
+
+        let run = run_mounted(&w, alien_disc()).await;
+        let report = run.result.unwrap();
+        assert_eq!(
+            report.outcome,
+            Outcome::AlreadyInLibrary { path: film.clone() }
+        );
+        assert!(run.reader.ripped_titles().is_empty());
+        assert!(
+            report.also_on_disc.is_empty(),
+            "nothing is offered from a disc that is not ripped"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cut_already_filed_is_not_offered() {
+        let w = world_with(alien_record());
+        let folder = w.settings.movies_dir.join(ALIEN);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join(format!("{ALIEN} - Director's Cut.mkv")),
+            "filed earlier",
+        )
+        .unwrap();
+
+        let run = run_mounted(&w, alien_disc()).await;
+        let report = run.result.unwrap();
+        assert_eq!(run.reader.ripped_titles(), [0]);
+        assert!(report.also_on_disc.is_empty());
     }
 
     #[tokio::test]
@@ -2957,9 +3821,10 @@ mod tests {
         assert!(matches!(report.outcome, Outcome::NeedsReview { .. }));
     }
 
-    #[tokio::test]
-    async fn extras_are_filed_by_kind_when_wanted() {
-        let mut w = world_with(bridget_record(&[
+    /// A film with a featurette, its trailer, a trailer for another film,
+    /// two deleted-scene titles (one of them "play all") and a logo.
+    fn bridget_with_extras() -> DiscRecord {
+        bridget_record(&[
             described(1, 93.1, ItemKind::MainMovie, "Bridget Jones's Diary"),
             described(2, 12.0, ItemKind::Featurette, "The Making Of"),
             described(3, 4.0, ItemKind::Trailer, "Theatrical Trailer"),
@@ -2967,17 +3832,22 @@ mod tests {
             described(5, 9.0, ItemKind::DeletedScene, "Deleted Scenes - Play All"),
             described(6, 3.0, ItemKind::DeletedScene, "Daniel's Office"),
             described(7, 2.0, ItemKind::Other, "Studio Logo"),
-        ]));
-        w.settings.extras = true;
-        let run = run_mounted(
-            &w,
-            disc(
-                "DVD_VIDEO",
-                "DVD_VIDEO",
-                &[93.1, 12.0, 4.0, 2.5, 9.0, 3.0, 2.0],
-            ),
+        ])
+    }
+
+    fn disc_with_extras() -> DiscScan {
+        disc(
+            "DVD_VIDEO",
+            "DVD_VIDEO",
+            &[93.1, 12.0, 4.0, 2.5, 9.0, 3.0, 2.0],
         )
-        .await;
+    }
+
+    #[tokio::test]
+    async fn extras_are_filed_by_kind_when_wanted() {
+        let mut w = world_with(bridget_with_extras());
+        w.settings.extras = true;
+        let run = run_mounted(&w, disc_with_extras()).await;
         let report = run.result.unwrap();
         assert_eq!(
             filed(&report),
@@ -2987,6 +3857,101 @@ mod tests {
                 "trailers/Theatrical Trailer.mkv",
                 "deleted scenes/Daniel's Office.mkv",
             ]
+        );
+        assert!(report.also_on_disc.is_empty(), "all of it was ripped");
+    }
+
+    #[tokio::test]
+    async fn extras_the_record_names_are_offered_when_they_are_not_wanted() {
+        let w = world_with(bridget_with_extras());
+        let run = run_mounted(&w, disc_with_extras()).await;
+        let report = run.result.unwrap();
+
+        assert_eq!(run.reader.ripped_titles(), [0], "only the film is copied");
+        assert_eq!(filed(&report), [format!("{BRIDGET}/{BRIDGET}.mkv")]);
+        // The trailer for another film, the "play all" title and the logo
+        // are no more offered than they would be ripped.
+        let offered: Vec<(u32, &str, Option<&str>, String)> = report
+            .also_on_disc
+            .iter()
+            .map(|item| {
+                assert_eq!(item.kind, DiscItemKind::Extra);
+                (
+                    item.title_id,
+                    item.name.as_str(),
+                    item.group.as_deref(),
+                    tail(&item.target),
+                )
+            })
+            .collect();
+        assert_eq!(
+            offered,
+            [
+                (
+                    1,
+                    "The Making Of",
+                    Some("Featurette"),
+                    "featurettes/The Making Of.mkv".to_owned()
+                ),
+                (
+                    2,
+                    "Theatrical Trailer",
+                    Some("Trailer"),
+                    "trailers/Theatrical Trailer.mkv".to_owned()
+                ),
+                (
+                    5,
+                    "Daniel's Office",
+                    Some("Deleted scene"),
+                    "deleted scenes/Daniel's Office.mkv".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(report.also_on_disc[0].duration_secs, Some(12 * 60));
+    }
+
+    #[tokio::test]
+    async fn an_extra_already_filed_is_not_offered() {
+        let w = world_with(bridget_with_extras());
+        let folder = w.settings.movies_dir.join(BRIDGET).join("featurettes");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("The Making Of.mkv"), "filed earlier").unwrap();
+
+        let report = run_mounted(&w, disc_with_extras()).await.result.unwrap();
+        let names: Vec<&str> = report
+            .also_on_disc
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect();
+        assert_eq!(names, ["Theatrical Trailer", "Daniel's Office"]);
+    }
+
+    #[tokio::test]
+    async fn a_film_already_filed_is_ripped_only_for_the_extras_that_are_missing() {
+        let mut w = world_with(bridget_with_extras());
+        w.settings.extras = true;
+        let folder = w.settings.movies_dir.join(BRIDGET);
+        std::fs::create_dir_all(folder.join("trailers")).unwrap();
+        std::fs::write(folder.join(format!("{BRIDGET}.mkv")), "the film").unwrap();
+        std::fs::write(folder.join("trailers/Theatrical Trailer.mkv"), "old").unwrap();
+
+        // Extras were turned on and the disc put back in.
+        let run = run_mounted(&w, disc_with_extras()).await;
+        let report = run.result.unwrap();
+        assert_eq!(
+            filed(&report),
+            [
+                "featurettes/The Making Of.mkv",
+                "deleted scenes/Daniel's Office.mkv",
+            ]
+        );
+        assert!(
+            !run.reader.ripped_titles().contains(&0) && run.reader.one_runs() == 0,
+            "the film is not copied again"
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.join(format!("{BRIDGET}.mkv"))).unwrap(),
+            "the film"
         );
     }
 
@@ -3003,6 +3968,46 @@ mod tests {
                 "extras/Extra 2.mkv",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn without_the_disc_db_extras_are_offered_as_plain_extras() {
+        let w = world();
+        let run = run(&w, bridget()).await;
+        let report = run.result.unwrap();
+        assert_eq!(run.reader.ripped_titles(), [0]);
+        assert_eq!(
+            on_offer(&report),
+            [
+                (1, DiscItemKind::Extra, "Extra 1", "Extra 1.mkv".to_owned()),
+                (2, DiscItemKind::Extra, "Extra 2", "Extra 2.mkv".to_owned()),
+            ]
+        );
+        assert_eq!(report.also_on_disc[0].group, None);
+        assert_eq!(tail(&report.also_on_disc[0].target), "extras/Extra 1.mkv");
+    }
+
+    #[tokio::test]
+    async fn without_the_disc_db_a_filed_film_is_ripped_only_for_its_missing_extras() {
+        let mut w = world();
+        w.settings.extras = true;
+        let folder = w.settings.movies_dir.join(BRIDGET);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(format!("{BRIDGET}.mkv")), "the film").unwrap();
+
+        let run = run(&w, bridget()).await;
+        let report = run.result.unwrap();
+        assert_eq!(filed(&report), ["extras/Extra 1.mkv", "extras/Extra 2.mkv"]);
+        assert!(!run.reader.ripped_titles().contains(&0));
+
+        // With those filed too the disc has nothing more to give.
+        let again = self::run(&w, bridget()).await;
+        assert!(matches!(
+            again.result.unwrap().outcome,
+            Outcome::AlreadyInLibrary { .. }
+        ));
+        assert!(again.reader.ripped_titles().is_empty());
+        assert_eq!(again.reader.one_runs(), 0);
     }
 
     #[tokio::test]
@@ -3072,6 +4077,120 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn offered_titles_can_be_ripped_in_a_later_pass() {
+        let w = world_with(bridget_with_extras());
+        let mut scan = disc_with_extras();
+        // The deleted scene has only French sound.
+        scan.titles[5].streams = vec![stream("Video", None), stream("Audio", Some("fre"))];
+        let mut reader = FakeReader::new(scan.clone());
+        reader.fingerprint = Some(HASH.to_owned());
+        let tray = FakeTray::default();
+        let probe = FakeProbe {
+            scan: scan.clone(),
+            short_by_secs: 0,
+        };
+        let meta = meta();
+        let pipeline = Pipeline {
+            reader: &reader,
+            meta: &meta,
+            tray: &tray,
+            probe: &probe,
+            discdb: &w.discdb,
+            settings: &w.settings,
+            held: &[],
+        };
+        let cancel = CancellationToken::new();
+        let mut sink = |_| {};
+        let prepared = pipeline
+            .prepare(&w.drive, &cancel, &mut sink)
+            .await
+            .unwrap();
+        assert_eq!(prepared.titles, [0]);
+        let offered: Vec<u32> = prepared.also_on_disc.iter().map(|i| i.title_id).collect();
+        assert_eq!(offered, [1, 2, 5]);
+
+        // The film first, as ever.
+        let job_dir = w.settings.staging_dir.join("job-9");
+        let film = pipeline
+            .rip(&w.drive, &prepared, &job_dir, &cancel, &mut sink)
+            .await
+            .unwrap();
+        assert_eq!(film.files, [Some(job_dir.join("t00/title_t00.mkv"))]);
+
+        // Then what was asked for meanwhile, in the order asked. Title 3 is
+        // on the disc but was never offered, and 99 is not on it at all.
+        let later = prepared.for_later_pass(&[5, 3, 1, 99], &w.settings);
+        assert_eq!(later.titles, [5, 1]);
+        let movies = w.settings.movies_dir.join(BRIDGET);
+        assert_eq!(
+            later.plan,
+            FilingPlan::File {
+                library: Library::Movies,
+                targets: vec![
+                    movies.join("deleted scenes/Daniel's Office.mkv"),
+                    movies.join("featurettes/The Making Of.mkv"),
+                ],
+            }
+        );
+        // The tracks to keep are worked out from these titles, not the film.
+        let preferred = [w.settings.language.clone()];
+        let rule = |titles: &[usize]| {
+            selection_rule(
+                w.settings.tracks,
+                SelectionContext {
+                    preferred: &preferred,
+                    original: Some("en"),
+                },
+                titles.iter().flat_map(|&t| scan.titles[t].streams.iter()),
+            )
+        };
+        assert_eq!(prepared.original_language.as_deref(), Some("en"));
+        assert_eq!(prepared.selection_rule, rule(&[0]));
+        assert_eq!(later.selection_rule, rule(&[5, 1]));
+        let french_only = prepared.for_later_pass(&[5], &w.settings);
+        assert_eq!(french_only.selection_rule, rule(&[5]));
+        assert_ne!(french_only.selection_rule, prepared.selection_rule);
+        // Everything else is as it was prepared.
+        assert_eq!(later.scan, prepared.scan);
+        assert_eq!(later.classification, prepared.classification);
+        assert_eq!(later.identification, prepared.identification);
+        assert_eq!(later.also_on_disc, prepared.also_on_disc);
+        assert_eq!(later.content_hash, prepared.content_hash);
+
+        let more = pipeline
+            .rip(&w.drive, &later, &job_dir, &cancel, &mut sink)
+            .await
+            .unwrap();
+        assert_eq!(
+            more.files,
+            [
+                Some(job_dir.join("t05/title_t05.mkv")),
+                Some(job_dir.join("t01/title_t01.mkv")),
+            ]
+        );
+        assert!(more.failed.is_empty());
+        assert!(
+            job_dir.join("t00/title_t00.mkv").is_file(),
+            "the film is left where it was"
+        );
+        assert!(
+            !job_dir.join(SCAN_LOG_FILE).exists(),
+            "a later pass is no disc for review"
+        );
+
+        // Nothing asked for that was offered: nothing to rip.
+        let none = prepared.for_later_pass(&[3, 99], &w.settings);
+        assert!(none.titles.is_empty());
+        assert_eq!(
+            none.plan,
+            FilingPlan::File {
+                library: Library::Movies,
+                targets: Vec::new(),
+            }
+        );
+    }
+
+    #[tokio::test]
     async fn a_disc_for_review_keeps_makemkvs_description_for_the_disc_db() {
         let w = world();
         let mut scan = disc("DVD_VIDEO", "DVD_VIDEO", &[93.1]);
@@ -3082,5 +4201,319 @@ mod tests {
             std::fs::read_to_string(report.job_dir.join(SCAN_LOG_FILE)).unwrap(),
             "CINFO:2,0,\"DVD_VIDEO\"\nTCOUNT:1\n"
         );
+    }
+
+    /// What `prepare` makes of a disc with TheDiscDB's fingerprint, in
+    /// `world`.
+    async fn prepare_mounted(world: &World, scan: DiscScan) -> Prepared {
+        let mut reader = FakeReader::new(scan.clone());
+        reader.fingerprint = Some(HASH.to_owned());
+        let tray = FakeTray::default();
+        let probe = FakeProbe {
+            scan,
+            short_by_secs: 0,
+        };
+        let meta = meta();
+        Pipeline {
+            reader: &reader,
+            meta: &meta,
+            tray: &tray,
+            probe: &probe,
+            discdb: &world.discdb,
+            settings: &world.settings,
+            held: &[],
+        }
+        .prepare(&world.drive, &CancellationToken::new(), &mut |_| {})
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_film_filed_as_versions_of_every_cut_is_known_to_be_filed() {
+        // How Alien's two cuts were filed before only one was copied as the
+        // film: both as versions, neither under the plain name.
+        let w = world_with(alien_record());
+        let folder = w.settings.movies_dir.join(ALIEN);
+        std::fs::create_dir_all(&folder).unwrap();
+        let theatrical = folder.join(format!("{ALIEN} - Alien 1979 Theatrical Release.mkv"));
+        std::fs::write(&theatrical, "filed before").unwrap();
+        std::fs::write(
+            folder.join(format!("{ALIEN} - Alien Director's Cut.mkv")),
+            "filed before",
+        )
+        .unwrap();
+
+        let run = run_mounted(&w, alien_disc()).await;
+        let report = run.result.unwrap();
+        assert!(run.reader.ripped_titles().is_empty(), "not copied again");
+        assert_eq!(
+            report.outcome,
+            Outcome::AlreadyInLibrary {
+                path: theatrical.clone()
+            },
+            "the cut called theatrical is the film"
+        );
+        assert!(report.also_on_disc.is_empty(), "nor is the other offered");
+        assert!(!folder.join(format!("{ALIEN}.mkv")).exists());
+
+        // Nor is the other cut copied again when other cuts are wanted, as
+        // it was filed with the film.
+        let mut w = w;
+        w.settings.other_cuts = true;
+        let run = run_mounted(&w, alien_disc()).await;
+        assert!(run.reader.ripped_titles().is_empty());
+        assert_eq!(
+            run.result.unwrap().outcome,
+            Outcome::AlreadyInLibrary { path: theatrical }
+        );
+    }
+
+    #[test]
+    fn a_stall_is_not_taken_for_trouble_with_one_title_alone() {
+        let rip = |source: makemkv::Error| PipelineError::Rip { title: 3, source };
+        let failed = makemkv::Error::RipFailed {
+            saved: 0,
+            failed: 1,
+            detail: None,
+        };
+        assert!(rip(failed).concerns_one_title());
+        assert!(
+            PipelineError::Verify {
+                title: 3,
+                detail: "short".into(),
+            }
+            .concerns_one_title()
+        );
+        // A drive stuck on one title often sticks on the next.
+        let stalled = makemkv::Error::Stalled(std::time::Duration::from_secs(300), None);
+        assert!(!rip(stalled).concerns_one_title());
+        assert!(!rip(makemkv::Error::Cancelled).concerns_one_title());
+        assert!(!PipelineError::NoRoom { needed: 2, free: 1 }.concerns_one_title());
+    }
+
+    #[tokio::test]
+    async fn another_discs_version_beside_the_film_is_not_taken_for_it() {
+        // Filed from other discs of Alien, or kept beside the film as a
+        // second copy: names this disc never filed its cuts under.
+        let beside = |w: &World, files: &[&str]| {
+            let folder = w.settings.movies_dir.join(ALIEN);
+            std::fs::create_dir_all(&folder).unwrap();
+            for file in files {
+                std::fs::write(folder.join(format!("{ALIEN} - {file}.mkv")), "x").unwrap();
+            }
+        };
+        let w = world_with(alien_record());
+        beside(&w, &["Special Edition"]);
+        let run = run_mounted(&w, alien_disc()).await;
+        assert_eq!(run.reader.ripped_titles(), [0], "the film is copied");
+        assert_eq!(
+            filed(&run.result.unwrap()),
+            [format!("{ALIEN}/{ALIEN}.mkv")]
+        );
+
+        // Nor do two such files say both cuts are filed.
+        let mut w = world_with(alien_record());
+        w.settings.other_cuts = true;
+        beside(&w, &["Special Edition", "1080p"]);
+        let run = run_mounted(&w, alien_disc()).await;
+        assert_eq!(
+            filed(&run.result.unwrap()),
+            [
+                format!("{ALIEN}/{ALIEN}.mkv"),
+                format!("{ALIEN}/{ALIEN} - Director's Cut.mkv"),
+            ],
+            "both cuts are copied"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cut_filed_as_a_version_is_filed_but_is_not_the_film() {
+        // Only the Director's Cut is left of how the disc was filed whole,
+        // and under its Plex name, though Jellyfin is used now.
+        let mut w = world_with(alien_record());
+        w.settings.other_cuts = true;
+        let folder = w.settings.movies_dir.join(ALIEN);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join(format!("{ALIEN} {{edition-Alien Director's Cut}}.mkv")),
+            "filed before",
+        )
+        .unwrap();
+
+        let run = run_mounted(&w, alien_disc()).await;
+        let report = run.result.unwrap();
+        assert_eq!(run.reader.ripped_titles(), [0], "the film is copied");
+        assert_eq!(filed(&report), [format!("{ALIEN}/{ALIEN}.mkv")]);
+        assert!(report.also_on_disc.is_empty(), "the cut is not offered");
+    }
+
+    fn alien_with_extras() -> DiscRecord {
+        record(
+            MediaKind::Movie,
+            "Alien",
+            348,
+            &[
+                described(
+                    1,
+                    116.6,
+                    ItemKind::MainMovie,
+                    "Alien 1979 Theatrical Release",
+                ),
+                described(2, 115.8, ItemKind::MainMovie, "Alien Director's Cut"),
+                described(3, 12.0, ItemKind::Featurette, "The Making Of"),
+            ],
+        )
+    }
+
+    #[tokio::test]
+    async fn a_film_filed_as_a_version_is_filed_for_its_bonus_features_too() {
+        let mut w = world_with(alien_with_extras());
+        w.settings.extras = true;
+        let folder = w.settings.movies_dir.join(ALIEN);
+        std::fs::create_dir_all(&folder).unwrap();
+        // Where a Plex library had the film's cut called theatrical.
+        let version = folder.join(format!(
+            "{ALIEN} {{edition-Alien 1979 Theatrical Release}}.mkv"
+        ));
+        std::fs::write(&version, "filed before").unwrap();
+
+        let prepared =
+            prepare_mounted(&w, disc("ALIEN_WW", "ALIEN_WW", &[116.6, 115.8, 12.0])).await;
+        assert_eq!(prepared.titles, [2], "only its bonus feature is ripped");
+        assert_eq!(prepared.film_filed, Some(version.clone()));
+        // Should the film be wanted again, it is planned as any film
+        // already filed is.
+        let alone = prepared.film_alone(&w.settings).unwrap();
+        assert_eq!(alone.titles, [0]);
+        assert_eq!(alone.plan, FilingPlan::AlreadyInLibrary { path: version });
+        assert!(alone.also_on_disc.is_empty());
+        assert_eq!(alone.film_filed, None);
+    }
+
+    #[tokio::test]
+    async fn a_film_filed_under_its_name_is_planned_for_its_missing_cut_and_alone() {
+        let mut w = world_with(alien_record());
+        w.settings.other_cuts = true;
+        let folder = w.settings.movies_dir.join(ALIEN);
+        std::fs::create_dir_all(&folder).unwrap();
+        let film = folder.join(format!("{ALIEN}.mkv"));
+        std::fs::write(&film, "filed").unwrap();
+
+        let prepared = prepare_mounted(&w, alien_disc()).await;
+        assert_eq!(prepared.titles, [1]);
+        assert_eq!(prepared.film_filed, Some(film.clone()));
+        let alone = prepared.film_alone(&w.settings).unwrap();
+        assert_eq!(alone.titles, [0]);
+        assert_eq!(alone.plan, FilingPlan::AlreadyInLibrary { path: film });
+
+        // With nothing missing, there is nothing to plan alone.
+        let w = world_with(alien_record());
+        let prepared = prepare_mounted(&w, alien_disc()).await;
+        assert_eq!(prepared.film_filed, None);
+        assert!(prepared.film_alone(&w.settings).is_none());
+    }
+
+    #[tokio::test]
+    async fn the_cut_called_theatrical_is_the_film_before_the_one_called_nothing() {
+        // The one called by the film's name alone runs nearer TMDB's time.
+        let w = world_with(record(
+            MediaKind::Movie,
+            "Alien",
+            348,
+            &[
+                described(1, 117.0, ItemKind::MainMovie, "Alien"),
+                described(2, 112.0, ItemKind::MainMovie, "Alien Theatrical Cut"),
+            ],
+        ));
+        let run = run_mounted(&w, disc("ALIEN_WW", "ALIEN_WW", &[117.0, 112.0])).await;
+        let report = run.result.unwrap();
+        assert_eq!(run.reader.ripped_titles(), [1]);
+        assert_eq!(filed(&report), [format!("{ALIEN}/{ALIEN}.mkv")]);
+        let offered = on_offer(&report);
+        assert_eq!(offered.len(), 1);
+        assert_eq!((offered[0].0, offered[0].1), (0, DiscItemKind::Cut));
+    }
+
+    #[tokio::test]
+    async fn a_cut_described_as_the_film_and_its_year_is_the_film() {
+        let w = world_with(record(
+            MediaKind::Movie,
+            "Alien",
+            348,
+            &[
+                described(1, 116.6, ItemKind::MainMovie, "Alien (1979)"),
+                described(2, 115.8, ItemKind::MainMovie, "Alien Director's Cut"),
+            ],
+        ));
+        let run = run_mounted(&w, alien_disc()).await;
+        let report = run.result.unwrap();
+        // Not the shorter cut, as it would be by running time alone.
+        assert_eq!(run.reader.ripped_titles(), [0]);
+        assert_eq!(filed(&report), [format!("{ALIEN}/{ALIEN}.mkv")]);
+        assert_eq!(
+            on_offer(&report),
+            [(
+                1,
+                DiscItemKind::Cut,
+                "Director's Cut",
+                format!("{ALIEN} - Director's Cut.mkv")
+            )]
+        );
+    }
+
+    /// A Blu-ray of two cuts and a few more titles, each with how big it
+    /// is.
+    fn blu_ray_with(titles: &[(f64, &str, &str)]) -> DiscScan {
+        let cuts = [
+            (116.6, "00800.mpls", "1,2,3,5"),
+            (115.8, "00801.mpls", "1,2,4,5"),
+        ];
+        let all: Vec<(f64, &str, &str)> = cuts.iter().chain(titles).copied().collect();
+        let minutes: Vec<f64> = all.iter().map(|(minutes, _, _)| *minutes).collect();
+        let mut scan = disc("ALIEN", "ALIEN", &minutes);
+        scan.disc_type = Some("Blu-ray disc".into());
+        for (title, (_, source, map)) in scan.titles.iter_mut().zip(all) {
+            title.source_file = Some(source.to_owned());
+            title.segments_map = Some(map.to_owned());
+            title.original_title_id = None;
+        }
+        scan
+    }
+
+    fn extras_offered(report: &DiscReport) -> Vec<u32> {
+        report
+            .also_on_disc
+            .iter()
+            .filter(|item| item.kind == DiscItemKind::Extra)
+            .map(|item| item.title_id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_bare_clip_a_playlist_of_extras_plays_is_not_offered_again() {
+        let w = world();
+        let scan = blu_ray_with(&[
+            // A playlist of two clips of its own, and the second of them
+            // bare: nothing of the film, and no other title plays just it.
+            (6.0, "00040.mpls", "40,41"),
+            (3.0, "00041.m2ts", "41"),
+        ]);
+        let report = run(&w, scan).await.result.unwrap();
+        assert_eq!(extras_offered(&report), [2]);
+    }
+
+    #[tokio::test]
+    async fn a_bare_clip_listed_before_its_own_playlist_is_still_offered() {
+        // The playlist of just that clip is set aside as a repeat of it, so
+        // it takes nothing away.
+        let w = world();
+        let mut scan = blu_ray_with(&[(4.8, "00020.m2ts", "20"), (4.8, "00020.mpls", "20")]);
+        for title in &mut scan.titles[2..] {
+            title.size_bytes = Some(900_000_000);
+        }
+        let classification = classify(&title_facts(&scan));
+        assert!(classification.dropped.contains(&(3, DropReason::Duplicate)));
+        let report = run(&w, scan).await.result.unwrap();
+        assert_eq!(extras_offered(&report), [2]);
     }
 }

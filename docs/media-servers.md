@@ -11,10 +11,14 @@ file, or `rox-cli library init --server plex`) chooses whose naming is used:
 | | Jellyfin | Plex |
 |---|---|---|
 | Film or series folder | `Heat (1995) [tmdbid-949]` | `Heat (1995) {tmdb-949}` |
-| A second cut of a film | `… [tmdbid-949] - Extended Cut.mkv` | `… {tmdb-949} {edition-Extended Cut}.mkv` |
+| Another cut of a film, when you copy one | `… [tmdbid-949] - Extended Cut.mkv` | `… {tmdb-949} {edition-Extended Cut}.mkv` |
 | Bonus features | `featurettes`, `extras`, … | `Featurettes`, `Other`, … |
 
 Episodes are named the same for both (`Season 02/Friends (1994) S02E03.mkv`).
+
+Of a disc with several cuts of a film, one is copied and filed as the film,
+under its plain name; the others are copied only when you ask (see
+[Other cuts and bonus features](usage.md#other-cuts-and-bonus-features)).
 
 Changing the setting affects what is filed from then on. Nothing already in
 the library is renamed, and a film or series that already has a folder, under

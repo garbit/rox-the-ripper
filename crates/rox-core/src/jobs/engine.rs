@@ -19,13 +19,14 @@ use tokio_util::sync::CancellationToken;
 
 use super::from_discdb;
 use super::model::{
-    Activity, Blocker, CopyFacts, DriveInfo, DriveStatus, Event, IfFilmFiled, InTheWay, Job,
-    JobKind, JobState, JoinOffer, MovieChoice, Notice, NoticeKind, OnTheBox, Progress,
-    ReviewReason, RippedTitle, Snapshot, Stage, Status, SubtitleSearch, SubtitleStep, season_note,
+    Activity, Blocker, CopyFacts, DiscItemKind, DiscItemState, DriveInfo, DriveStatus, Event,
+    IfFilmFiled, InTheWay, Job, JobKind, JobState, JoinOffer, MovieChoice, Notice, NoticeKind,
+    OnTheBox, Progress, ReviewReason, RippedTitle, Snapshot, Stage, Status, SubtitleSearch,
+    SubtitleStep, season_note,
 };
 use super::pipeline::{
     self, DiscReader, FileProbe, FilingPlan, FromBackup, HeldFilm, Library, Pipeline,
-    PipelineError, PipelineEvent, Ripped, SCAN_LOG_FILE, Tray, check_running_time,
+    PipelineError, PipelineEvent, Prepared, Ripped, SCAN_LOG_FILE, Tray, check_running_time,
 };
 use super::store;
 use crate::classify::{DiscKind, DropReason, MIN_FEATURE_SECS, TitleFacts, classify};
@@ -449,6 +450,11 @@ struct Shared {
     shares_noted: Option<(Instant, [PathBuf; 2])>,
     /// Jobs whose rip is being joined onto a film in the library right now.
     joining: BTreeSet<String>,
+    /// Films being copied whose disc's other titles can still be asked for
+    /// (see [`Engine::also_copy`]): from when the copy begins until nothing
+    /// more will be copied from the disc. Not kept between sessions, as the
+    /// disc's task is not either.
+    offers: BTreeSet<String>,
 }
 
 /// A finished disc left in the drive, as MakeMKV last confirmed it.
@@ -677,6 +683,7 @@ impl Engine {
                     reconnect_refused: false,
                     shares_noted: None,
                     joining: BTreeSet::new(),
+                    offers: BTreeSet::new(),
                 }),
                 save_lock: Mutex::new(()),
                 events,
@@ -836,7 +843,10 @@ impl Engine {
         self.inner.filing.notify_one();
     }
 
-    /// Stop the scan or rip of the job `job_id`, or of every disc.
+    /// Stop the scan or rip of the job `job_id`, or of every disc. A rip
+    /// stopped while its film is copying is deleted. Once the film is copied
+    /// and titles asked for with [`Engine::also_copy`] are being copied
+    /// after it, only that stops: the film is kept and filed.
     pub fn cancel_rip(&self, job_id: Option<&str>) {
         for (id, cancel) in self.lock().busy.values() {
             if job_id.is_none_or(|wanted| wanted == id) {
@@ -980,9 +990,12 @@ impl Engine {
             job.target = None;
             job.error = None;
             // Named afresh, so whatever was in the way of the old name and
-            // what was said about it no longer apply.
+            // what was said about it no longer apply. Nor does the list of
+            // what else the disc holds: it was drawn up for the old name,
+            // and what was copied of it has just been deleted.
             job.in_the_way = None;
             job.if_filed = None;
+            job.also_on_disc.clear();
             job.state = next;
             (job.clone(), leftovers)
         };
@@ -1446,15 +1459,24 @@ impl Engine {
         {
             return None;
         }
+        // Another cut that was copied for review is filed as a version of
+        // the film, wanted or not: it is off the disc already.
+        let copied_cuts = plan
+            .offered
+            .iter()
+            .filter(|item| item.kind == DiscItemKind::Cut)
+            .map(|item| (item.title_id, item.target.clone()));
         let targets: Vec<(u32, PathBuf)> = plan
             .main
             .iter()
+            .cloned()
             .chain(
-                plan.extras
+                plan.also
                     .iter()
+                    .cloned()
+                    .chain(copied_cuts)
                     .filter(|(id, path)| ripped(*id) && already_filed(path).is_none()),
             )
-            .cloned()
             .collect();
         let main = plan.main[0].0;
         let root = match plan.library {
@@ -2303,6 +2325,8 @@ impl Engine {
             }
             job.titles.retain(|t| t.target.is_some());
             job.library_root = Some(library_root.to_owned());
+            // Drawn up for what the disc was first taken to be.
+            job.also_on_disc.clear();
             change(job);
             job.review = None;
             job.error = None;
@@ -2368,6 +2392,114 @@ impl Engine {
         self.persist();
         self.emit(Event::Job(Box::new(job)));
         Ok(())
+    }
+
+    /// Say which of the other things on a film's disc (its other cuts and
+    /// bonus features, `Job::also_on_disc`) to copy after the film, before
+    /// the tray opens. `title_ids` is the whole set wanted: an item left out
+    /// is no longer wanted. Items already being copied, copied or tried keep
+    /// their state whatever is said.
+    ///
+    /// Refused once nothing more will be copied from the disc: the rip is
+    /// over or has been stopped, or the last look for ticked items found
+    /// none. A tick is therefore either copied or refused, never accepted
+    /// and then left. Refused too while a person says the film is not the
+    /// one it was matched to: the rip then waits in review to be named, and
+    /// whatever is not the film is deleted there.
+    pub fn also_copy(&self, job_id: &str, title_ids: &[u32]) -> Result<(), CommandError> {
+        {
+            let mut shared = self.lock();
+            let open = shared.offers.contains(job_id);
+            // Stopped, though the disc's task has yet to notice.
+            let stopped = shared
+                .busy
+                .values()
+                .any(|(id, cancel)| id == job_id && cancel.is_cancelled());
+            let job = find_job(&mut shared.jobs, job_id)?;
+            // A title the offer does not list is asked for from a view of
+            // the job that is out of date.
+            let unknown = title_ids
+                .iter()
+                .any(|id| job.also_on_disc.iter().all(|item| item.title_id != *id));
+            if job.state != JobState::Ripping || !open || stopped || unknown || job.doubted {
+                return Err(CommandError::WrongState);
+            }
+            for item in &mut job.also_on_disc {
+                if matches!(item.state, DiscItemState::Offered | DiscItemState::Wanted) {
+                    item.state = if title_ids.contains(&item.title_id) {
+                        DiscItemState::Wanted
+                    } else {
+                        DiscItemState::Offered
+                    };
+                }
+            }
+            // Sent under the lock that `take_wanted` changes the job under,
+            // so the window never hears of a tick after hearing it taken.
+            self.emit(Event::Job(Box::new(job.clone())));
+        }
+        self.persist();
+        Ok(())
+    }
+
+    /// Take the titles a person has ticked on job `id`'s offer, to copy
+    /// them now: each goes from wanted to being copied. With none ticked,
+    /// or `carry_on` false, or the rip stopped or its film said to be the
+    /// wrong one, nothing is taken and the offer is closed under the same
+    /// lock that [`Engine::also_copy`] ticks under, so a tick can never land
+    /// after the last look and be left.
+    ///
+    /// Also gives the names of the ticked titles that will not be copied
+    /// because `carry_on` is false: the disc or MakeMKV gave out. Those are
+    /// marked as not copied. Ticks left by a person's own stop, or by a
+    /// doubted film, go back on offer as they were.
+    fn take_wanted(
+        &self,
+        id: &str,
+        cancel: &CancellationToken,
+        carry_on: bool,
+    ) -> (Vec<u32>, Vec<String>) {
+        let mut shared = self.lock();
+        let mut batch = Vec::new();
+        let mut dropped = Vec::new();
+        let mut changed = false;
+        if let Some(job) = shared.jobs.iter_mut().find(|job| job.id == id) {
+            let stopped = cancel.is_cancelled() || job.doubted;
+            let take = carry_on && !stopped;
+            let before = job.also_on_disc.clone();
+            let ticked = job
+                .also_on_disc
+                .iter_mut()
+                .filter(|item| item.state == DiscItemState::Wanted)
+                // Never a title the job already has: its folder holds
+                // that title's finished file.
+                .filter(|item| job.titles.iter().all(|t| t.title_id != item.title_id));
+            for item in ticked {
+                if take {
+                    item.state = DiscItemState::Copying;
+                    batch.push(item.title_id);
+                } else if !stopped {
+                    item.state = DiscItemState::Failed;
+                    dropped.push(item.name.clone());
+                }
+            }
+            if batch.is_empty() {
+                // Ticked, and not to be copied after all.
+                withdraw_offer(job);
+            }
+            changed = job.also_on_disc != before;
+            if changed {
+                // Sent under the lock, as by `also_copy`.
+                self.emit(Event::Job(Box::new(job.clone())));
+            }
+        }
+        if batch.is_empty() {
+            shared.offers.remove(id);
+        }
+        drop(shared);
+        if changed {
+            self.persist();
+        }
+        (batch, dropped)
     }
 
     /// Send a finished rip whose film a person named while it was copying
@@ -2558,7 +2690,9 @@ impl Engine {
     /// Notice rips waiting for a person (for review, or for the library)
     /// whose files were deleted outside the app: a title whose file has gone
     /// is forgotten, and a rip with none left is marked discarded, so it
-    /// stops being offered for review.
+    /// stops being offered for review. One whose film had already been filed
+    /// (the copy was stopped, or the library went, before its other cuts or
+    /// bonus features followed) is done instead: the film is in the library.
     ///
     /// Nothing is concluded while the staging folder's own folder is missing:
     /// that is an unplugged drive, not deleted files.
@@ -2573,22 +2707,40 @@ impl Engine {
             )
         };
         // Looked at without holding the lock: a slow disk mustn't stall the app.
-        let candidates: Vec<(String, JobState, PathBuf, Vec<PathBuf>)> = self
+        /// A rip that is waiting, as it stood when it was looked at.
+        struct Waiting {
+            id: String,
+            state: JobState,
+            staging: PathBuf,
+            files: Vec<PathBuf>,
+            /// Where the film went, if it is no longer in staging.
+            film: Option<PathBuf>,
+        }
+        let candidates: Vec<Waiting> = self
             .lock()
             .jobs
             .iter()
             .filter(|job| waiting(job.state))
-            .map(|job| {
-                let files = job.titles.iter().filter_map(|t| t.file.clone()).collect();
-                (job.id.clone(), job.state, job.staging_dir.clone(), files)
+            .map(|job| Waiting {
+                id: job.id.clone(),
+                state: job.state,
+                staging: job.staging_dir.clone(),
+                files: job.titles.iter().filter_map(|t| t.file.clone()).collect(),
+                film: job
+                    .titles
+                    .iter()
+                    .find(|t| Some(t.title_id) == job.main_title && t.file.is_none())
+                    .and_then(|t| t.target.clone())
+                    .filter(|_| job.kind == Some(JobKind::Movie)),
             })
             .collect();
-        let mut gone: Vec<(String, JobState, Vec<PathBuf>)> = Vec::new();
-        for (id, state, staging, files) in candidates {
-            let reachable = staging.parent().is_some_and(Path::is_dir);
-            let missing: Vec<PathBuf> = files.into_iter().filter(|f| !f.exists()).collect();
+        let mut gone: Vec<(String, JobState, Vec<PathBuf>, Option<PathBuf>)> = Vec::new();
+        for rip in candidates {
+            let reachable = rip.staging.parent().is_some_and(Path::is_dir);
+            let missing: Vec<PathBuf> = rip.files.into_iter().filter(|f| !f.exists()).collect();
             if reachable && !missing.is_empty() {
-                gone.push((id, state, missing));
+                let film = rip.film.filter(|path| path.is_file());
+                gone.push((rip.id, rip.state, missing, film));
             }
         }
         if gone.is_empty() {
@@ -2598,7 +2750,7 @@ impl Engine {
         let mut changed = Vec::new();
         {
             let mut shared = self.lock();
-            for (id, state, missing) in gone {
+            for (id, state, missing, film) in gone {
                 // Settled meanwhile (filed, discarded): leave it be.
                 let Some(job) = shared
                     .jobs
@@ -2614,10 +2766,20 @@ impl Engine {
                 }
                 if job.titles.iter().all(|t| t.file.is_none()) {
                     remove_job_files(job);
-                    job.state = JobState::Discarded;
                     job.review = None;
                     job.finished_at = Some(unix_now());
-                    job.note = Some("Its files were deleted outside RoxTheRipper.".to_owned());
+                    if let Some(film) = film {
+                        // The film was filed before the rest went.
+                        job.state = JobState::Done;
+                        job.target = Some(film);
+                        job.note = Some(
+                            "The film is filed. What else was copied from its disc was deleted outside RoxTheRipper before it was filed."
+                                .to_owned(),
+                        );
+                    } else {
+                        job.state = JobState::Discarded;
+                        job.note = Some("Its files were deleted outside RoxTheRipper.".to_owned());
+                    }
                 }
                 changed.push(job.clone());
             }
@@ -3631,6 +3793,15 @@ impl Engine {
             prepared = pipeline.prepare(drive, cancel, &mut on_event) => prepared,
         }
         .map_err(|error| Stop::from_pipeline(error, settings))?;
+        // A film already filed when something asked for with it is not
+        // (another cut, the bonus features) is first a film already filed:
+        // should it be wanted again, as below, the disc is ripped for it
+        // just as it would be with nothing more asked for, and the rest
+        // waits for another time.
+        let prepared = match prepared.film_alone(settings) {
+            Some(alone) if self.film_wanted_again(&alone, drive, false).await.is_some() => alone,
+            _ => prepared,
+        };
 
         let scan = &prepared.scan;
         let label_is_generic = best_label(scan.labels()).generic;
@@ -3686,10 +3857,13 @@ impl Engine {
                     *dropped == id && matches!(why, DropReason::PlayAll | DropReason::Duplicate)
                 })
         };
+        // Nor is one that is offered: it is there for the asking.
+        let offered = |id: u32| prepared.also_on_disc.iter().any(|item| item.title_id == id);
         let longest = |chosen: bool| {
             scan.titles
                 .iter()
                 .filter(|t| prepared.titles.contains(&t.id) == chosen && !repeats(t.id))
+                .filter(|t| chosen || !offered(t.id))
                 .filter_map(|t| t.duration_secs)
                 .max()
                 .unwrap_or(0)
@@ -3727,52 +3901,25 @@ impl Engine {
             job.disc_hash.clone_from(&prepared.content_hash);
             job.library_root = library_root;
             job.tv.clone_from(&prepared.tv);
+            job.also_on_disc.clone_from(&prepared.also_on_disc);
         });
 
-        let insisted = {
-            let mut shared = self.lock();
-            let again = shared.insisted.remove(&drive.index);
-            shared.wanted_anyway.remove(&drive.disc_name) || again
-        };
         if let FilingPlan::AlreadyInLibrary { path } = &prepared.plan {
-            // The same film at a clearly different length is not this disc
-            // again: it is another disc of the film, or another cut. With
-            // a sharper picture it is a better copy of it: the Blu-ray of
-            // a film filed from its DVD. Either is ripped, as is a disc a
-            // person asked for again; filing then finds the file in its
-            // way and asks what to do, unless they have said by then.
-            let title = main.and_then(|id| scan.titles.iter().find(|t| t.id == id));
-            let rip = CopyFacts {
-                height: title.and_then(picture_height),
-                size_bytes: title.and_then(|title| title.size_bytes),
-                duration_secs: title.and_then(|title| title.duration_secs),
-            };
-            let found = if kind == JobKind::Movie {
-                let filed = path.clone();
-                tokio::task::spawn_blocking(move || CopyFacts::of_file(&filed))
-                    .await
-                    .ok()
-            } else {
-                None
-            };
-            let wanted = found.is_some_and(|filed| {
-                insisted
-                    || rip.sharper_than(&filed)
-                    || join::differs_in_length(filed.duration_secs, rip.duration_secs)
-            });
-            let Some(filed) = found.filter(|_| wanted) else {
+            let Some(in_the_way) = self.film_wanted_again(&prepared, drive, true).await else {
                 return Ok(Decision::AlreadyInLibrary(path.clone()));
             };
-            self.update_job(id, |job| {
-                job.in_the_way = Some(InTheWay {
-                    path: path.clone(),
-                    filed,
-                    rip,
-                });
-            });
+            self.update_job(id, |job| job.in_the_way = Some(in_the_way));
+        } else {
+            // Asked for again, and nothing was filed to ask it of.
+            let mut shared = self.lock();
+            shared.insisted.remove(&drive.index);
+            shared.wanted_anyway.remove(&drive.disc_name);
         }
 
         // Rip and verify: one `makemkvcon` run per title, or one for the lot.
+        // From here until nothing more will be copied from the disc, what
+        // else it holds can be asked for.
+        let _offer = Offer::open(self, id, !prepared.also_on_disc.is_empty());
         self.update_job(id, |job| {
             job.state = JobState::Ripping;
             job.rip_started_at = Some(unix_now());
@@ -3782,32 +3929,71 @@ impl Engine {
         let Ripped {
             files,
             failed,
-            read_errors,
-            hard_to_read,
+            mut read_errors,
+            mut hard_to_read,
         } = pipeline
             .rip(drive, &prepared, &staging, cancel, &mut |event| {
                 watch.event(event);
             })
             .await
             .map_err(|error| Stop::from_pipeline(error, settings))?;
-        // A film to be filed unseen is its main title, which comes first:
-        // bonus features without the film are not worth keeping.
+        // A film to be filed unseen is its main title: bonus features
+        // without the film are not worth keeping. It is looked for by its
+        // title, as a disc whose film is already filed is ripped for its
+        // other cuts or bonus features alone, and then the film is not
+        // among the titles at all.
         let film_missing = kind == JobKind::Movie
             && matches!(prepared.plan, FilingPlan::File { .. })
-            && files.first().is_some_and(Option::is_none);
+            && prepared
+                .titles
+                .iter()
+                .zip(&files)
+                .any(|(title, file)| Some(*title) == main && file.is_none());
         if film_missing {
             let detail = failed
                 .iter()
-                .find(|f| Some(f.title) == prepared.titles.first().copied())
+                .find(|f| Some(f.title) == main)
                 .map_or_else(String::new, |f| f.detail.clone());
             return Err(Stop::Failed(format!(
                 "The film itself could not be ripped: {detail}"
             )));
         }
-        self.update_job(id, |job| job.ripped_at = Some(unix_now()));
-        let scan_log = staging.join(SCAN_LOG_FILE);
-        if scan_log.is_file() {
-            self.update_job(id, |job| job.scan_log = Some(scan_log));
+        // Recorded at once and not when the disc is done with: what is
+        // copied after this must not cost the film, also when the app closes
+        // part-way (see `keep_or_redo`).
+        for (title_id, file) in prepared.titles.iter().zip(files) {
+            let Some(file) = file else {
+                continue;
+            };
+            let size = fs::metadata(&file).map(|m| m.len()).ok();
+            self.update_job(id, |job| {
+                if let Some(ripped) = job.titles.iter_mut().find(|t| t.title_id == *title_id) {
+                    ripped.size_bytes = size.or(ripped.size_bytes);
+                    ripped.file = Some(file);
+                }
+            });
+        }
+        // A disc whose film was filed before is ripped for the rest alone.
+        // The film is still what the job shows, where it is filed, as for
+        // one filed by an earlier try.
+        if let (Some(film), Some(path)) = (main, &prepared.film_filed)
+            && !prepared.titles.contains(&film)
+        {
+            let duration_secs = scan
+                .titles
+                .iter()
+                .find(|t| t.id == film)
+                .and_then(|t| t.duration_secs);
+            self.update_job(id, |job| {
+                job.titles.push(RippedTitle {
+                    replaces: None,
+                    title_id: film,
+                    duration_secs,
+                    size_bytes: None,
+                    file: None,
+                    target: Some(path.clone()),
+                });
+            });
         }
         if !failed.is_empty() {
             // Say which, by the name each would have been filed under.
@@ -3843,6 +4029,157 @@ impl Engine {
                 });
             }
         }
+
+        // The film is safe. Now what a person ticked of the disc's other
+        // cuts and bonus features, a batch at a time for as long as more is
+        // ticked. Nothing that goes wrong from here costs the film: the
+        // titles that did not come off are marked, and the rest is filed.
+        let mut tried = prepared.titles.len();
+        // By name, with what went wrong for the first of them.
+        let mut not_copied: Vec<String> = Vec::new();
+        let mut why_not = String::new();
+        let mut carry_on = true;
+        loop {
+            let (batch, dropped) = self.take_wanted(id, cancel, carry_on);
+            not_copied.extend(dropped);
+            if batch.is_empty() {
+                break;
+            }
+            let later = prepared.for_later_pass(&batch, settings);
+            tried += batch.len();
+            // A meter of its own, so that progress is of this pass alone.
+            let mut watch = Watch::new(self, id);
+            let ripped = pipeline
+                .rip(drive, &later, &staging, cancel, &mut |event| {
+                    watch.event(event);
+                })
+                .await;
+            let mut details: Vec<(u32, String)> = Vec::new();
+            let files: Vec<Option<PathBuf>> = match ripped {
+                Ok(ripped) => {
+                    read_errors += ripped.read_errors;
+                    hard_to_read.extend(ripped.hard_to_read);
+                    details.extend(ripped.failed.into_iter().map(|f| (f.title, f.detail)));
+                    ripped.files
+                }
+                Err(error) => {
+                    // Stopped, or the disc or MakeMKV gave out: no more is
+                    // asked of the disc. Not for a title that would not copy
+                    // or came out short, which says nothing of the others: a
+                    // pass of that one title alone fails so, and what was
+                    // ticked meanwhile is still copied. A title this pass
+                    // had finished before that is whole, and is kept.
+                    carry_on = error.concerns_one_title();
+                    let _ = fs::remove_dir_all(staging.join(pipeline::ALL_TITLES_DIR));
+                    let detail = match Stop::from_pipeline(error, settings) {
+                        Stop::Failed(detail) | Stop::NoRoom(detail) => detail,
+                        Stop::Refused(blocker) => refusal_text(blocker).to_owned(),
+                        Stop::Cancelled => String::new(),
+                    };
+                    details.extend(later.titles.iter().map(|title| (*title, detail.clone())));
+                    later
+                        .titles
+                        .iter()
+                        .map(|title| {
+                            let length = scan
+                                .titles
+                                .iter()
+                                .find(|t| t.id == *title)
+                                .and_then(|t| t.duration_secs);
+                            complete_title(&staging, *title, length)
+                        })
+                        .collect()
+                }
+            };
+            let copied = |title: u32| {
+                later
+                    .titles
+                    .iter()
+                    .zip(&files)
+                    .find_map(|(id, file)| file.clone().filter(|_| *id == title))
+            };
+            // A person who stopped the copy has not been let down by it.
+            let stopped = cancel.is_cancelled();
+            let mut left: Vec<u32> = Vec::new();
+            self.update_job(id, |job| {
+                for title_id in &batch {
+                    let Some(item) = job
+                        .also_on_disc
+                        .iter_mut()
+                        .find(|item| item.title_id == *title_id)
+                    else {
+                        continue;
+                    };
+                    let Some(file) = copied(*title_id) else {
+                        item.state = if stopped {
+                            DiscItemState::Offered
+                        } else {
+                            DiscItemState::Failed
+                        };
+                        left.push(*title_id);
+                        if !stopped {
+                            not_copied.push(item.name.clone());
+                        }
+                        continue;
+                    };
+                    item.state = DiscItemState::Copied;
+                    job.titles.push(RippedTitle {
+                        replaces: None,
+                        title_id: *title_id,
+                        duration_secs: item.duration_secs,
+                        size_bytes: fs::metadata(&file)
+                            .map(|m| m.len())
+                            .ok()
+                            .or(item.size_bytes),
+                        file: Some(file),
+                        target: Some(item.target.clone()),
+                    });
+                }
+            });
+            // Nothing half-written is left to be filed or mistaken for a rip.
+            for title_id in &left {
+                remove_title_folder(&staging, *title_id);
+                if why_not.is_empty()
+                    && !stopped
+                    && let Some((_, detail)) = details.iter().find(|(id, _)| id == title_id)
+                {
+                    why_not.clone_from(detail);
+                }
+            }
+        }
+
+        self.update_job(id, |job| job.ripped_at = Some(unix_now()));
+        let scan_log = staging.join(SCAN_LOG_FILE);
+        if scan_log.is_file() {
+            self.update_job(id, |job| job.scan_log = Some(scan_log));
+        }
+        if !not_copied.is_empty() {
+            let missing = format!(
+                "Ticked but not copied after the film: {}.",
+                not_copied.join(", ")
+            );
+            self.update_job(id, |job| {
+                job.missing = Some(match job.missing.take() {
+                    Some(earlier) => format!("{earlier} {missing}"),
+                    None => missing.clone(),
+                });
+            });
+            if let Some(job) = self.job(id) {
+                self.notify(Notice {
+                    kind: NoticeKind::Failed,
+                    title: format!("Part of {} could not be ripped", job.display_name()),
+                    body: format!(
+                        "{missing} The film was kept.{}",
+                        if why_not.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({why_not})")
+                        }
+                    ),
+                    job_id: Some(id.to_owned()),
+                });
+            }
+        }
         if read_errors > 0 {
             // MakeMKV says so for every attempt, also when the next one
             // works, so this is a warning and not a verdict: the rip is
@@ -3854,7 +4191,7 @@ impl Engine {
                 } else {
                     format!("{read_errors} times")
                 },
-                if prepared.titles.len() > 1 && hard_to_read.len() == 1 {
+                if tried > 1 && hard_to_read.len() == 1 {
                     format!(" title {}", hard_to_read[0])
                 } else {
                     String::new()
@@ -3870,24 +4207,63 @@ impl Engine {
                 });
             }
         }
-        for (title_id, file) in prepared.titles.iter().zip(files) {
-            let Some(file) = file else {
-                continue;
-            };
-            let size = fs::metadata(&file).map(|m| m.len()).ok();
-            self.update_job(id, |job| {
-                if let Some(ripped) = job.titles.iter_mut().find(|t| t.title_id == *title_id) {
-                    ripped.size_bytes = size.or(ripped.size_bytes);
-                    ripped.file = Some(file);
-                }
-            });
-        }
 
         Ok(match &prepared.plan {
             FilingPlan::Review { reason } => {
                 Decision::Review(review_reason(reason, label_is_generic))
             }
             FilingPlan::File { .. } | FilingPlan::AlreadyInLibrary { .. } => Decision::File,
+        })
+    }
+
+    /// Whether a film already filed is ripped again all the same, from a
+    /// disc `prepared` plans as [`FilingPlan::AlreadyInLibrary`], and if so
+    /// the copy in its way. The same film at a clearly different length is
+    /// not this disc again: it is another disc of the film, or another cut.
+    /// With a sharper picture it is a better copy of it: the Blu-ray of a
+    /// film filed from its DVD. Either is ripped, as is a disc a person
+    /// asked for again; filing then finds the file in its way and asks what
+    /// to do, unless they have said by then. `take` uses up the asking
+    /// again; without it, it is only looked at.
+    async fn film_wanted_again(
+        &self,
+        prepared: &Prepared,
+        drive: &Drive,
+        take: bool,
+    ) -> Option<InTheWay> {
+        let FilingPlan::AlreadyInLibrary { path } = &prepared.plan else {
+            return None;
+        };
+        let insisted = {
+            let mut shared = self.lock();
+            if take {
+                let again = shared.insisted.remove(&drive.index);
+                shared.wanted_anyway.remove(&drive.disc_name) || again
+            } else {
+                shared.insisted.contains(&drive.index)
+                    || shared.wanted_anyway.contains(&drive.disc_name)
+            }
+        };
+        let DiscKind::Movie { main, .. } = prepared.classification.kind else {
+            return None;
+        };
+        let title = prepared.scan.titles.iter().find(|t| t.id == main);
+        let rip = CopyFacts {
+            height: title.and_then(picture_height),
+            size_bytes: title.and_then(|title| title.size_bytes),
+            duration_secs: title.and_then(|title| title.duration_secs),
+        };
+        let filed_path = path.clone();
+        let filed = tokio::task::spawn_blocking(move || CopyFacts::of_file(&filed_path))
+            .await
+            .ok()?;
+        let wanted = insisted
+            || rip.sharper_than(&filed)
+            || join::differs_in_length(filed.duration_secs, rip.duration_secs);
+        wanted.then(|| InTheWay {
+            path: path.clone(),
+            filed,
+            rip,
         })
     }
 
@@ -3898,6 +4274,8 @@ impl Engine {
             for title in &mut job.titles {
                 title.file = None;
             }
+            // Whatever was ticked of the disc's other titles went with it.
+            withdraw_offer(job);
             job.state = state;
             job.error = error;
             job.finished_at = Some(unix_now());
@@ -3986,7 +4364,18 @@ impl Engine {
     /// Wait for a leftover `makemkvcon` to finish, showing how far it has got
     /// from the size of what it has written. False if the app closes first.
     async fn wait_for_leftover_rip<H: Host>(&self, host: &H, job: &Job) -> bool {
-        let expected: u64 = job.titles.iter().filter_map(|t| t.size_bytes).sum();
+        // Its titles, and whatever was being copied after the film.
+        let after_film = job
+            .also_on_disc
+            .iter()
+            .filter(|item| item.state == DiscItemState::Copying);
+        let expected: u64 = job
+            .titles
+            .iter()
+            .filter_map(|t| t.size_bytes)
+            .chain(after_film.clone().filter_map(|item| item.size_bytes))
+            .sum();
+        let title_count = (job.titles.len() + after_film.count()).max(1) as u32;
         let started = Instant::now();
         let at_start = staged_bytes(&job.staging_dir);
         while host.rip_running_into(&job.staging_dir).await {
@@ -4005,7 +4394,7 @@ impl Engine {
                     .to_owned(),
                 fraction,
                 title_index: 1,
-                title_count: job.titles.len().max(1) as u32,
+                title_count,
                 eta_secs,
                 elapsed_secs: watched.as_secs() as u32,
                 active_secs: None,
@@ -4014,6 +4403,7 @@ impl Engine {
                 bytes_per_sec: None,
                 bytes_done: Some(done),
                 bytes_total: (expected > 0).then_some(expected),
+                setup_secs: None,
             }));
             tokio::select! {
                 () = self.inner.shutdown.cancelled() => return false,
@@ -4024,33 +4414,70 @@ impl Engine {
     }
 
     /// Keep a left-behind rip whose every title is complete, or delete it.
+    ///
+    /// A film whose own copy was over when the app closed is kept whatever
+    /// became of the titles being copied after it (see [`Engine::also_copy`]):
+    /// of those, one that is whole is kept too, and one that is not is
+    /// deleted and marked as not copied.
     async fn keep_or_redo<H: Host>(&self, host: &H, id: &str) {
         let Some(job) = self.job(id) else {
             return;
         };
+        // A title's file is recorded as soon as the film's own pass is over,
+        // so one that is recorded says that pass had ended.
+        let film_safe = job.titles.iter().any(|t| t.file.is_some());
         // A one-run rip left everything in one folder: sort the wanted files
-        // into their title folders and drop the rest.
+        // into their title folders and drop the rest. Not once the film is
+        // safe: its folder holds the finished file, and such a run copies
+        // the film again.
         let all_dir = job.staging_dir.join(pipeline::ALL_TITLES_DIR);
         if all_dir.is_dir() {
-            for title in &job.titles {
-                pipeline::take_from_all(&all_dir, &job.staging_dir, title.title_id, None);
+            if !film_safe {
+                for title in &job.titles {
+                    pipeline::take_from_all(&all_dir, &job.staging_dir, title.title_id, None);
+                }
             }
             let _ = fs::remove_dir_all(&all_dir);
         }
-        let complete: Option<Vec<(u32, PathBuf)>> = job
-            .titles
-            .iter()
-            .map(|title| {
-                let file = only_video_in(&job.staging_dir.join(format!("t{:02}", title.title_id)))?;
-                check_running_time(&FileProbe, title.duration_secs, &file).ok()?;
-                Some((title.title_id, file))
-            })
-            .collect();
+        let complete: Option<Vec<(u32, PathBuf)>> = if film_safe {
+            Some(
+                job.titles
+                    .iter()
+                    .filter_map(|title| Some((title.title_id, title.file.clone()?)))
+                    .filter(|(_, file)| file.is_file())
+                    .collect(),
+            )
+        } else {
+            job.titles
+                .iter()
+                .map(|title| {
+                    let file =
+                        complete_title(&job.staging_dir, title.title_id, title.duration_secs)?;
+                    Some((title.title_id, file))
+                })
+                .collect()
+        };
         let Some(files) = complete.filter(|files| !files.is_empty()) else {
             // Short or missing: the disc is ripped again if it is still in.
             self.end_without_files(id, JobState::Interrupted, None);
             return;
         };
+        // What was being copied after the film when the app closed.
+        let after_film: Vec<(u32, Option<PathBuf>)> = job
+            .also_on_disc
+            .iter()
+            .filter(|item| item.state == DiscItemState::Copying)
+            .filter(|item| job.titles.iter().all(|t| t.title_id != item.title_id))
+            .map(|item| {
+                let file = complete_title(&job.staging_dir, item.title_id, item.duration_secs);
+                if file.is_none() {
+                    remove_title_folder(&job.staging_dir, item.title_id);
+                }
+                (item.title_id, file)
+            })
+            .collect();
+
+        let interrupted = !after_film.is_empty();
 
         let mut state = JobState::NeedsReview;
         let mut leftovers = Vec::new();
@@ -4064,13 +4491,43 @@ impl Engine {
                     title.file = Some(file);
                 }
             }
+            for (title_id, file) in after_film {
+                let item = job
+                    .also_on_disc
+                    .iter_mut()
+                    .find(|item| item.title_id == title_id);
+                if let (Some(item), Some(file)) = (item, file) {
+                    item.state = DiscItemState::Copied;
+                    job.titles.push(RippedTitle {
+                        replaces: None,
+                        title_id,
+                        duration_secs: item.duration_secs,
+                        size_bytes: fs::metadata(&file)
+                            .map(|m| m.len())
+                            .ok()
+                            .or(item.size_bytes),
+                        file: Some(file),
+                        target: Some(item.target.clone()),
+                    });
+                }
+            }
+            // No more is copied from this disc: what is still marked as
+            // being copied did not come off whole.
+            withdraw_offer(job);
             // Read as TV, and a person said which film it is instead.
             leftovers = film_said_during_rip(job).unwrap_or_default();
             let (next, review) = after_pick_up(job);
             state = next;
             job.state = next;
             job.review = review;
-            job.note = Some("MakeMKV finished this rip while the app was closed.".to_owned());
+            if interrupted {
+                job.note = Some(
+                    "The app closed while more was being copied from the disc after the film. The film was kept."
+                        .to_owned(),
+                );
+            } else if !film_safe {
+                job.note = Some("MakeMKV finished this rip while the app was closed.".to_owned());
+            }
         });
         for file in leftovers {
             let _ = fs::remove_file(file);
@@ -4502,6 +4959,16 @@ impl Engine {
         let count = moves.len() as u32;
         let mut duplicate = false;
         let mut filed_at: Option<PathBuf> = None;
+        // Where the film itself went. It is what the job shows, also when it
+        // was filed by an earlier try and only another cut or bonus features
+        // were left for this one.
+        let mut film_at: Option<PathBuf> = job
+            .titles
+            .iter()
+            .find(|t| Some(t.title_id) == job.main_title && t.file.is_none())
+            .and_then(|t| t.target.clone())
+            .map(rebase)
+            .filter(|_| !into_shows && job.titles.iter().any(|t| t.file.is_some()));
         for (index, (title_id, source, target)) in moves.into_iter().enumerate() {
             if !self.still_filing(id) {
                 return;
@@ -4573,6 +5040,9 @@ impl Engine {
                         duplicate = true;
                         let _ = fs::remove_file(&source);
                     }
+                    if Some(title_id) == job.main_title {
+                        film_at = Some(target.clone());
+                    }
                     filed_at.get_or_insert(target);
                     self.update_job(id, |job| {
                         if let Some(title) = job.titles.iter_mut().find(|t| t.title_id == title_id)
@@ -4637,11 +5107,15 @@ impl Engine {
         }
 
         tidy_staging(&job.staging_dir);
-        // A film's own path; for episodes, the season folder they went into.
-        let shown = filed_at.map(|path| match (into_shows, path.parent()) {
-            (true, Some(season)) => season.to_owned(),
-            _ => path,
-        });
+        // A film's own path, before that of anything else from its disc;
+        // for episodes, the season folder they went into.
+        let film_at = film_at.filter(|path| !into_shows && path.is_file());
+        let shown = film_at
+            .or(filed_at)
+            .map(|path| match (into_shows, path.parent()) {
+                (true, Some(season)) => season.to_owned(),
+                _ => path,
+            });
         self.update_job(id, |job| {
             job.state = JobState::Done;
             job.target = shown;
@@ -5353,6 +5827,9 @@ impl<'a> Meter<'a> {
             bytes_per_sec: self.rate.map(|r| r.round() as u64),
             bytes_done: self.bytes_done,
             bytes_total: self.bytes_total(),
+            setup_secs: self
+                .setup
+                .map(|setup| setup.as_secs().try_into().unwrap_or(u32::MAX)),
         }));
     }
 }
@@ -5387,6 +5864,30 @@ impl Drop for ReleaseDrive {
             drop(shared);
             self.engine.inner.wake.notify_one();
         }
+    }
+}
+
+/// Keeps open a film's offer of what else its disc holds (see
+/// [`Engine::also_copy`]) while its disc's task may still copy more, and
+/// closes it when that task leaves off, however it does.
+struct Offer<'a> {
+    engine: &'a Engine,
+    job_id: &'a str,
+}
+
+impl<'a> Offer<'a> {
+    /// `open` is whether there is anything to offer.
+    fn open(engine: &'a Engine, job_id: &'a str, open: bool) -> Self {
+        if open {
+            engine.lock().offers.insert(job_id.to_owned());
+        }
+        Self { engine, job_id }
+    }
+}
+
+impl Drop for Offer<'_> {
+    fn drop(&mut self) {
+        self.engine.lock().offers.remove(self.job_id);
     }
 }
 
@@ -5449,6 +5950,34 @@ fn after_pick_up(job: &Job) -> (JobState, Option<ReviewReason>) {
         Some(JobKind::Unknown) | None => ReviewReason::UnknownKind,
     };
     (JobState::NeedsReview, Some(reason))
+}
+
+/// Settle what was asked of a film's disc beyond the film, once nothing
+/// more will be copied from it: a title ticked and never started is on offer
+/// as before, and one caught part-way was not copied.
+fn withdraw_offer(job: &mut Job) {
+    for item in &mut job.also_on_disc {
+        item.state = match item.state {
+            DiscItemState::Wanted => DiscItemState::Offered,
+            DiscItemState::Copying => DiscItemState::Failed,
+            settled => settled,
+        };
+    }
+}
+
+/// Title `id`'s file in a job's folder, when it is the only one there and
+/// runs as long as the disc said: the check made after every rip, which a
+/// file MakeMKV did not finish cannot pass.
+fn complete_title(job_dir: &Path, id: u32, duration_secs: Option<u32>) -> Option<PathBuf> {
+    let file = only_video_in(&job_dir.join(format!("t{id:02}")))?;
+    check_running_time(&FileProbe, duration_secs, &file).ok()?;
+    Some(file)
+}
+
+/// Delete title `id`'s folder from a job's folder with whatever a copy
+/// that did not finish left in it. The job's other titles are not touched.
+fn remove_title_folder(job_dir: &Path, id: u32) {
+    let _ = fs::remove_dir_all(job_dir.join(format!("t{id:02}")));
 }
 
 /// The one video file MakeMKV wrote into a title's folder, if there is
@@ -6052,6 +6581,7 @@ mod tests {
             DiscDbError, DiscRecord, ItemKind, MediaKind, RecordItem, RecordMedia, RecordTitle,
         };
         use crate::identify::testing::{Fake, FakeBoth, FakeTv};
+        use crate::jobs::{DiscItem, DiscItemKind};
 
         const DRIVES_INSERTED: &str =
             include_str!("../../tests/fixtures/makemkv/drives-disc-inserted.txt");
@@ -6063,12 +6593,22 @@ mod tests {
 
         /// Stands in for `makemkvcon`: replays captured output and "rips" by
         /// copying a prepared file under the name the scan promised.
+        ///
+        /// Whatever title is asked for, it is the film (`film.mkv`, named as
+        /// title 0) that comes out, unless the test left a `title-N.mkv`
+        /// for title N: that title then comes out as that file under its
+        /// own name. `hold-title-N` keeps title N's copy open until the
+        /// file is taken away, and `fail-title-N` makes it fail. With
+        /// `unreadable-title-N` the disc cannot be opened for title N, as
+        /// when it has gone bad. The titles asked for are listed in
+        /// `ripped`, one run to a line.
         const SCRIPT: &str = r#"#!/bin/sh
 dir="$(dirname "$0")"
 mode=""
 for arg in "$@"; do
   case "$arg" in info|mkv|backup) mode="$arg" ;; esac
   case "$arg" in disc:9999) ;; disc:*|file:*) echo "$mode ${arg%%:*}" >> "$dir/calls" ;; esac
+  title="$last"
   last="$arg"
 done
 if [ "$mode" = "backup" ]; then
@@ -6087,6 +6627,7 @@ elif [ "$mode" = "info" ]; then
       fi ;;
   esac
 else
+  echo "$title" >> "$dir/ripped"
   if [ -f "$dir/open-delay" ]; then
     echo 'MSG:1005,0,1,"MakeMKV started","%1 started","MakeMKV"'
     sleep "$(cat "$dir/open-delay")"
@@ -6096,7 +6637,25 @@ else
     echo 'PRGT:5024,0,"Saving to MKV file"'
     sleep "$(cat "$dir/rip-delay")"
   fi
-  cp "$dir/film.mkv" "$last/The Fisher King-A5_t00.mkv"
+  if [ -f "$dir/hold-title-$title" ]; then
+    echo 'MSG:1005,0,1,"MakeMKV started","%1 started","MakeMKV"'
+    echo 'PRGT:5024,0,"Saving to MKV file"'
+    while [ -f "$dir/hold-title-$title" ]; do sleep 0.02; done
+  fi
+  if [ -f "$dir/fail-title-$title" ]; then
+    echo 'MSG:5003,0,2,"Failed to save title to file","Failed to save title %1 to file %2","0","x"'
+    echo 'MSG:5037,260,2,"Copy complete. 0 titles saved, 1 failed.","Copy complete. %1 titles saved, %2 failed.","0","1"'
+    exit 0
+  fi
+  if [ -f "$dir/unreadable-title-$title" ]; then
+    echo 'MSG:5010,0,1,"Failed to open disc","Failed to open disc"'
+    exit 0
+  fi
+  if [ -f "$dir/title-$title.mkv" ]; then
+    cp "$dir/title-$title.mkv" "$last/The Fisher King_t$(printf %02d "$title").mkv"
+  else
+    cp "$dir/film.mkv" "$last/The Fisher King-A5_t00.mkv"
+  fi
   cat "$dir/rip.txt"
 fi
 "#;
@@ -8213,6 +8772,37 @@ fi
         }
 
         #[tokio::test]
+        async fn a_films_bonus_features_are_listed_on_its_job_as_on_offer() {
+            let bench = Bench::start(&[FISHER_KING], true);
+
+            let job = bench.job_in(JobState::Done).await;
+
+            assert!(bench.movies.join(FILED_AS).is_file());
+            let copied: Vec<u32> = job.titles.iter().map(|t| t.title_id).collect();
+            assert_eq!(copied, [0], "only the film was copied");
+            let offered: Vec<(u32, &str, Option<u32>)> = job
+                .also_on_disc
+                .iter()
+                .map(|item| {
+                    assert_eq!(item.kind, crate::jobs::DiscItemKind::Extra);
+                    assert_eq!(item.state, crate::jobs::DiscItemState::Offered);
+                    assert!(item.target.starts_with(&bench.movies), "{:?}", item.target);
+                    (item.title_id, item.name.as_str(), item.duration_secs)
+                })
+                .collect();
+            assert_eq!(
+                offered,
+                [
+                    (1, "Extra 1", Some(136)),
+                    (2, "Extra 2", Some(164)),
+                    (3, "Extra 3", Some(149)),
+                    (4, "Extra 4", Some(129)),
+                ]
+            );
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
         async fn a_finished_disc_left_in_the_drive_is_not_kept_spinning() {
             let listings = |tools: &Path| {
                 fs::read_to_string(tools.join("listings"))
@@ -9010,6 +9600,1095 @@ fi
             let job = bench.job_in(JobState::Done).await;
             assert_eq!(job.id, "1700000000-dvd-video");
             assert!(bench.movies.join(FILED_AS).is_file());
+            bench.engine.shutdown();
+        }
+
+        /// The scan fixture with a second, longer cut of the film added to
+        /// the disc as title 5.
+        fn scan_with_a_longer_cut() -> String {
+            let mut scan = SCAN.replace("TCOUNT:5", "TCOUNT:6");
+            assert_ne!(scan, SCAN);
+            if !scan.ends_with('\n') {
+                scan.push('\n');
+            }
+            let of_the_film = SCAN
+                .lines()
+                .filter(|line| line.starts_with("TINFO:0,") || line.starts_with("SINFO:0,"));
+            for line in of_the_film {
+                let line = line
+                    .replacen("INFO:0,", "INFO:5,", 1)
+                    .replace("2:11:49", "2:27:10")
+                    .replace("\"7051618304\"", "\"7851618304\"")
+                    .replace("\"1-30\"", "\"1-34\"")
+                    .replace("A5_t00", "C1_t05");
+                scan.push_str(&line);
+                scan.push('\n');
+            }
+            scan
+        }
+
+        /// A disc holding the film (title 0), a longer cut of it (title 5)
+        /// and four bonus features (titles 1 to 4), each of which the fake
+        /// MakeMKV copies as itself.
+        fn disc_with_two_cuts(tools: &Path) {
+            fs::write(tools.join("scan.txt"), scan_with_a_longer_cut()).unwrap();
+            for (title, secs) in [(5, 8830), (1, 136), (2, 164), (3, 149), (4, 129)] {
+                fs::write(tools.join(format!("title-{title}.mkv")), mkv_claiming(secs)).unwrap();
+            }
+        }
+
+        const FILM_FOLDER: &str = "The Fisher King (1991) [tmdbid-177]";
+        const LONGER_CUT: &str = "The Fisher King (1991) [tmdbid-177]/The Fisher King (1991) [tmdbid-177] - Longer Cut.mkv";
+        /// How big the scan says the longer cut is.
+        const LONGER_CUT_BYTES: u64 = 7_851_618_304;
+
+        impl Bench {
+            /// The titles the fake MakeMKV was asked to copy, a run to each.
+            fn copied(&self) -> Vec<String> {
+                fs::read_to_string(self.tools().join("ripped"))
+                    .unwrap_or_default()
+                    .lines()
+                    .map(str::to_owned)
+                    .collect()
+            }
+
+            /// Wait until the fake MakeMKV has been asked for just these
+            /// titles, the last of which it is then copying.
+            async fn copying(&self, titles: &[&str]) {
+                let wait = async {
+                    while self.copied() != titles {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                };
+                tokio::time::timeout(Duration::from_secs(20), wait)
+                    .await
+                    .unwrap_or_else(|_| {
+                        panic!("never copying {titles:?}, but {:?}", self.copied())
+                    });
+            }
+
+            /// Wait until the only job is as `wanted` says.
+            async fn job_when(&self, what: &str, wanted: impl Fn(&Job) -> bool) -> Job {
+                let wait = async {
+                    loop {
+                        let jobs = self.engine.snapshot().jobs;
+                        if let Some(job) = jobs.first().filter(|job| wanted(job)) {
+                            return job.clone();
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                };
+                tokio::time::timeout(Duration::from_secs(20), wait)
+                    .await
+                    .unwrap_or_else(|_| {
+                        panic!("never {what}; jobs: {:#?}", self.engine.snapshot().jobs)
+                    })
+            }
+        }
+
+        /// How title `title` of what else a job's disc holds stands.
+        fn state_of(job: &Job, title: u32) -> Option<DiscItemState> {
+            job.also_on_disc
+                .iter()
+                .find(|item| item.title_id == title)
+                .map(|item| item.state)
+        }
+
+        fn title_ids(job: &Job) -> Vec<u32> {
+            job.titles.iter().map(|t| t.title_id).collect()
+        }
+
+        #[tokio::test]
+        async fn only_the_film_is_copied_from_a_disc_with_two_cuts_when_nothing_is_ticked() {
+            let mut bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                disc_with_two_cuts,
+            );
+
+            let job = bench.job_in(JobState::Done).await;
+
+            assert_eq!(bench.copied(), ["0"], "one run, for the film");
+            assert_eq!(
+                fs::read(bench.movies.join(FILED_AS)).unwrap(),
+                mkv_claiming(7909)
+            );
+            assert!(!bench.movies.join(LONGER_CUT).exists());
+            assert_eq!(
+                job.main_title,
+                Some(0),
+                "the cut that runs as long as the film"
+            );
+            assert_eq!(title_ids(&job), [0]);
+            let offered: Vec<(u32, DiscItemKind, &str, DiscItemState)> = job
+                .also_on_disc
+                .iter()
+                .map(|item| (item.title_id, item.kind, item.name.as_str(), item.state))
+                .collect();
+            assert_eq!(
+                offered,
+                [
+                    (5, DiscItemKind::Cut, "Longer Cut", DiscItemState::Offered),
+                    (1, DiscItemKind::Extra, "Extra 1", DiscItemState::Offered),
+                    (2, DiscItemKind::Extra, "Extra 2", DiscItemState::Offered),
+                    (3, DiscItemKind::Extra, "Extra 3", DiscItemState::Offered),
+                    (4, DiscItemKind::Extra, "Extra 4", DiscItemState::Offered),
+                ]
+            );
+            assert_eq!(job.also_on_disc[0].target, bench.movies.join(LONGER_CUT));
+            assert_eq!(bench.ejects.load(Ordering::SeqCst), 1, "the tray opened");
+            assert_eq!(bench.notices(), vec![NoticeKind::Done]);
+            // What else the disc holds is kept with the job on disk.
+            assert_eq!(
+                store::load(&bench.engine.paths().jobs).unwrap(),
+                bench.engine.snapshot().jobs
+            );
+
+            // The disc is done with: nothing more can be asked of it.
+            assert!(matches!(
+                bench.engine.also_copy(&job.id, &[5]),
+                Err(CommandError::WrongState)
+            ));
+            let after = job_named(&bench, &job.id);
+            assert_eq!(state_of(&after, 5), Some(DiscItemState::Offered));
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn what_is_ticked_while_the_film_copies_is_copied_after_it_and_filed_with_it() {
+            let mut bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    disc_with_two_cuts(tools);
+                    fs::write(tools.join("hold-title-0"), "").unwrap();
+                    fs::write(tools.join("hold-title-5"), "").unwrap();
+                },
+            );
+            let tools = bench.tools();
+            let ripping = bench.job_in(JobState::Ripping).await;
+
+            // A title the disc was not said to hold is not taken on trust.
+            assert!(matches!(
+                bench.engine.also_copy(&ripping.id, &[5, 9]),
+                Err(CommandError::WrongState)
+            ));
+            bench.engine.also_copy(&ripping.id, &[5]).unwrap();
+            let ticked = job_named(&bench, &ripping.id);
+            assert_eq!(state_of(&ticked, 5), Some(DiscItemState::Wanted));
+            assert_eq!(state_of(&ticked, 1), Some(DiscItemState::Offered));
+            assert_eq!(ticked.main_file(), None, "the film is still copying");
+
+            // The film finishes, and the cut is copied with the disc still in.
+            fs::remove_file(tools.join("hold-title-0")).unwrap();
+            let after = bench
+                .job_when("copying the cut", |job| {
+                    state_of(job, 5) == Some(DiscItemState::Copying)
+                })
+                .await;
+            assert_eq!(after.state, JobState::Ripping);
+            assert!(
+                after.main_file().is_some_and(|file| file.is_file()),
+                "the film is recorded as soon as it is copied"
+            );
+            assert_eq!(title_ids(&after), [0]);
+            assert_eq!(after.ripped_at, None, "the disc is not done with");
+            assert_eq!(bench.ejects.load(Ordering::SeqCst), 0, "the disc stays in");
+            assert!(!bench.movies.join(FILED_AS).exists());
+            // Progress starts again, and is of the cut alone.
+            let progress = async {
+                loop {
+                    match bench.events.recv().await {
+                        Ok(Event::Progress(progress))
+                            if progress.bytes_total == Some(LONGER_CUT_BYTES) =>
+                        {
+                            return progress;
+                        }
+                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => panic!("no more events"),
+                    }
+                }
+            };
+            let progress = tokio::time::timeout(Duration::from_secs(20), progress)
+                .await
+                .expect("progress of the cut's own copy");
+            assert_eq!((progress.title_index, progress.title_count), (1, 1));
+
+            // More can be ticked while that goes on. What is being copied
+            // is past changing: leaving it out does not untick it.
+            bench.engine.also_copy(&after.id, &[2]).unwrap();
+            let more = job_named(&bench, &after.id);
+            assert_eq!(state_of(&more, 5), Some(DiscItemState::Copying));
+            assert_eq!(state_of(&more, 2), Some(DiscItemState::Wanted));
+
+            fs::remove_file(tools.join("hold-title-5")).unwrap();
+            let done = bench.job_in(JobState::Done).await;
+
+            assert_eq!(bench.copied(), ["0", "5", "2"], "the film first");
+            let film = bench.movies.join(FILED_AS);
+            assert_eq!(fs::read(&film).unwrap(), mkv_claiming(7909));
+            assert_eq!(
+                fs::read(bench.movies.join(LONGER_CUT)).unwrap(),
+                mkv_claiming(8830)
+            );
+            let extra = done
+                .also_on_disc
+                .iter()
+                .find(|item| item.title_id == 2)
+                .unwrap();
+            assert!(extra.target.starts_with(bench.movies.join(FILM_FOLDER)));
+            assert_eq!(fs::read(&extra.target).unwrap(), mkv_claiming(164));
+            assert_eq!(state_of(&done, 5), Some(DiscItemState::Copied));
+            assert_eq!(state_of(&done, 2), Some(DiscItemState::Copied));
+            assert_eq!(state_of(&done, 1), Some(DiscItemState::Offered));
+            assert_eq!(title_ids(&done), [0, 5, 2]);
+            assert!(done.titles.iter().all(|t| t.file.is_none()), "all filed");
+            assert_eq!(
+                done.target.as_deref(),
+                Some(film.as_path()),
+                "the film is shown"
+            );
+            assert_eq!(done.missing, None);
+            assert!(done.rip_started_at.unwrap() <= done.ripped_at.expect("copy end kept"));
+            assert!(!done.staging_dir.exists(), "staging folder is cleared");
+            assert_eq!(
+                bench.ejects.load(Ordering::SeqCst),
+                1,
+                "the tray opened once, at the end"
+            );
+            assert_eq!(bench.notices(), vec![NoticeKind::Done]);
+            assert!(matches!(
+                bench.engine.also_copy(&done.id, &[1]),
+                Err(CommandError::WrongState)
+            ));
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_ticked_title_that_will_not_copy_is_marked_and_the_film_is_filed_with_the_rest() {
+            let mut bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    disc_with_two_cuts(tools);
+                    fs::write(tools.join("hold-title-0"), "").unwrap();
+                    fs::write(tools.join("fail-title-5"), "").unwrap();
+                },
+            );
+            let ripping = bench.job_in(JobState::Ripping).await;
+            bench.engine.also_copy(&ripping.id, &[1, 5]).unwrap();
+            fs::remove_file(bench.tools().join("hold-title-0")).unwrap();
+
+            let done = bench.job_in(JobState::Done).await;
+
+            assert_eq!(bench.copied(), ["0", "5", "1"]);
+            assert!(bench.movies.join(FILED_AS).is_file(), "the film is filed");
+            assert!(!bench.movies.join(LONGER_CUT).exists());
+            assert_eq!(state_of(&done, 5), Some(DiscItemState::Failed));
+            assert_eq!(state_of(&done, 1), Some(DiscItemState::Copied));
+            let extra = &done.also_on_disc[1];
+            assert_eq!(fs::read(&extra.target).unwrap(), mkv_claiming(136));
+            assert_eq!(title_ids(&done), [0, 1]);
+            let missing = done.missing.expect("the job says what is missing");
+            assert!(missing.contains("Longer Cut"), "{missing}");
+            assert!(!missing.contains("Extra 1"), "{missing}");
+            assert!(!done.staging_dir.exists(), "nothing is left in staging");
+            assert_eq!(bench.ejects.load(Ordering::SeqCst), 1);
+            assert_eq!(bench.notices(), vec![NoticeKind::Failed, NoticeKind::Done]);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn the_film_is_filed_when_nothing_ticked_after_it_can_be_copied() {
+            let mut bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    disc_with_two_cuts(tools);
+                    fs::write(tools.join("hold-title-0"), "").unwrap();
+                    fs::write(tools.join("fail-title-5"), "").unwrap();
+                },
+            );
+            let ripping = bench.job_in(JobState::Ripping).await;
+            bench.engine.also_copy(&ripping.id, &[5]).unwrap();
+            fs::remove_file(bench.tools().join("hold-title-0")).unwrap();
+
+            let done = bench.job_in(JobState::Done).await;
+
+            assert_eq!(bench.copied(), ["0", "5"]);
+            assert_eq!(
+                fs::read(bench.movies.join(FILED_AS)).unwrap(),
+                mkv_claiming(7909)
+            );
+            assert!(!bench.movies.join(LONGER_CUT).exists());
+            assert_eq!(state_of(&done, 5), Some(DiscItemState::Failed));
+            assert_eq!(title_ids(&done), [0]);
+            assert!(done.missing.unwrap().contains("Longer Cut"));
+            assert!(done.error.is_none());
+            assert!(done.ripped_at.is_some());
+            assert!(!done.staging_dir.exists(), "nothing is left in staging");
+            assert_eq!(bench.ejects.load(Ordering::SeqCst), 1);
+            assert_eq!(bench.notices(), vec![NoticeKind::Failed, NoticeKind::Done]);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn stopping_while_ticked_titles_are_copied_keeps_and_files_the_film() {
+            let mut bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    disc_with_two_cuts(tools);
+                    fs::write(tools.join("hold-title-0"), "").unwrap();
+                    fs::write(tools.join("hold-title-1"), "").unwrap();
+                },
+            );
+            let ripping = bench.job_in(JobState::Ripping).await;
+            bench.engine.also_copy(&ripping.id, &[5, 1, 2]).unwrap();
+            fs::remove_file(bench.tools().join("hold-title-0")).unwrap();
+            // The cut is copied, and the first bonus feature is under way.
+            bench.copying(&["0", "5", "1"]).await;
+            let copying = job_named(&bench, &ripping.id);
+            for title in [5, 1, 2] {
+                assert_eq!(state_of(&copying, title), Some(DiscItemState::Copying));
+            }
+            // What MakeMKV has written of it so far.
+            let partial = copying.staging_dir.join("t01");
+            fs::create_dir_all(&partial).unwrap();
+            fs::write(partial.join("The Fisher King_t01.mkv"), b"half of it").unwrap();
+
+            bench.engine.cancel_rip(Some(&ripping.id));
+
+            // Stopped: no more is taken on.
+            assert!(matches!(
+                bench.engine.also_copy(&ripping.id, &[3]),
+                Err(CommandError::WrongState)
+            ));
+            let done = bench.job_in(JobState::Done).await;
+            assert_eq!(
+                fs::read(bench.movies.join(FILED_AS)).unwrap(),
+                mkv_claiming(7909),
+                "the film is filed"
+            );
+            // The cut had come off whole before the stop, so it is kept.
+            assert_eq!(
+                fs::read(bench.movies.join(LONGER_CUT)).unwrap(),
+                mkv_claiming(8830)
+            );
+            assert_eq!(state_of(&done, 5), Some(DiscItemState::Copied));
+            // The rest is on offer as it was: nobody was let down.
+            assert_eq!(state_of(&done, 1), Some(DiscItemState::Offered));
+            assert_eq!(state_of(&done, 2), Some(DiscItemState::Offered));
+            assert_eq!(state_of(&done, 3), Some(DiscItemState::Offered));
+            assert_eq!(title_ids(&done), [0, 5]);
+            assert_eq!(bench.copied(), ["0", "5", "1"], "nothing more was started");
+            assert!(
+                !done
+                    .also_on_disc
+                    .iter()
+                    .any(|item| item.kind == DiscItemKind::Extra && item.target.exists()),
+                "no bonus feature was filed"
+            );
+            assert_eq!(done.missing, None);
+            assert!(
+                !done.staging_dir.exists(),
+                "the half-copied title is gone from staging"
+            );
+            assert_eq!(bench.ejects.load(Ordering::SeqCst), 1);
+            assert_eq!(bench.notices(), vec![NoticeKind::Done]);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn stopping_while_the_film_copies_deletes_the_rip_whatever_was_ticked() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    disc_with_two_cuts(tools);
+                    fs::write(tools.join("hold-title-0"), "").unwrap();
+                },
+            );
+            let ripping = bench.job_in(JobState::Ripping).await;
+            bench.engine.also_copy(&ripping.id, &[5, 1]).unwrap();
+            bench.copying(&["0"]).await;
+
+            bench.engine.cancel_rip(Some(&ripping.id));
+
+            let cancelled = bench.job_in(JobState::Cancelled).await;
+            assert_eq!(bench.copied(), ["0"], "nothing was copied after the stop");
+            assert!(!bench.movies.join(FILED_AS).exists());
+            assert!(!bench.movies.join(LONGER_CUT).exists());
+            assert!(cancelled.titles.iter().all(|t| t.file.is_none()));
+            assert!(
+                !cancelled.staging_dir.exists(),
+                "nothing is left in staging"
+            );
+            assert_eq!(state_of(&cancelled, 5), Some(DiscItemState::Offered));
+            assert_eq!(state_of(&cancelled, 1), Some(DiscItemState::Offered));
+            assert!(matches!(
+                bench.engine.also_copy(&cancelled.id, &[5]),
+                Err(CommandError::WrongState)
+            ));
+            bench.engine.shutdown();
+        }
+
+        /// Something else on the Fisher King disc, as a job lists it.
+        fn on_the_disc(
+            movies: &Path,
+            title_id: u32,
+            name: &str,
+            secs: u32,
+            state: DiscItemState,
+        ) -> DiscItem {
+            let folder = movies.join(FILM_FOLDER);
+            let (kind, target) = if title_id == 5 {
+                (DiscItemKind::Cut, movies.join(LONGER_CUT))
+            } else {
+                (
+                    DiscItemKind::Extra,
+                    folder.join(format!("extras/{name}.mkv")),
+                )
+            };
+            DiscItem {
+                title_id,
+                kind,
+                name: name.to_owned(),
+                group: None,
+                duration_secs: Some(secs),
+                size_bytes: Some(1_000_000),
+                target,
+                state,
+            }
+        }
+
+        #[tokio::test]
+        async fn a_film_is_kept_when_the_app_closed_while_more_was_being_copied_after_it() {
+            let mut bench = Bench::start_with(&[FISHER_KING], true, false, |movies, staging| {
+                let mut jobs = left_ripping(movies, staging, Some(&mkv_claiming(7909)));
+                let job = &mut jobs[0];
+                let dir = job.staging_dir.clone();
+                // The film's own copy was over, and recorded as it ended.
+                job.titles[0].file = Some(dir.join("t00/B1_t00.mkv"));
+                job.rip_started_at = Some(1_700_000_100);
+                job.also_on_disc = vec![
+                    on_the_disc(movies, 5, "Longer Cut", 8830, DiscItemState::Copying),
+                    on_the_disc(movies, 1, "Extra 1", 136, DiscItemState::Copying),
+                    on_the_disc(movies, 2, "Extra 2", 164, DiscItemState::Wanted),
+                    on_the_disc(movies, 3, "Extra 3", 149, DiscItemState::Offered),
+                ];
+                // MakeMKV had finished one of the two and was part-way
+                // through the other.
+                fs::create_dir_all(dir.join("t05")).unwrap();
+                fs::write(dir.join("t05/C1_t05.mkv"), b"half a cut").unwrap();
+                fs::create_dir_all(dir.join("t01")).unwrap();
+                fs::write(dir.join("t01/B1_t01.mkv"), mkv_claiming(136)).unwrap();
+                jobs
+            });
+
+            let job = bench.job_in(JobState::Done).await;
+
+            assert_eq!(
+                job.id, "1700000000-dvd-video",
+                "the earlier job, not a new one"
+            );
+            let film = bench.movies.join(FILED_AS);
+            assert_eq!(fs::read(&film).unwrap(), mkv_claiming(7909));
+            assert_eq!(job.target.as_deref(), Some(film.as_path()));
+            assert!(!bench.movies.join(LONGER_CUT).exists());
+            assert_eq!(state_of(&job, 5), Some(DiscItemState::Failed));
+            // The one that was whole is kept and filed too.
+            assert_eq!(state_of(&job, 1), Some(DiscItemState::Copied));
+            assert_eq!(
+                fs::read(&job.also_on_disc[1].target).unwrap(),
+                mkv_claiming(136)
+            );
+            // The disc is done with, so what was ticked and never begun is
+            // on offer as before.
+            assert_eq!(state_of(&job, 2), Some(DiscItemState::Offered));
+            assert_eq!(state_of(&job, 3), Some(DiscItemState::Offered));
+            assert_eq!(title_ids(&job), [0, 1]);
+            assert!(job.note.unwrap().contains("The film was kept"));
+            assert!(!job.staging_dir.exists(), "the half-copied cut is gone");
+            assert_eq!(
+                bench.ejects.load(Ordering::SeqCst),
+                1,
+                "the disc is ejected"
+            );
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert_eq!(bench.engine.snapshot().jobs.len(), 1, "not ripped again");
+            assert!(bench.notices().contains(&NoticeKind::Done));
+            assert!(matches!(
+                bench.engine.also_copy(&job.id, &[3]),
+                Err(CommandError::WrongState)
+            ));
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_film_already_filed_is_done_when_the_rest_of_its_rip_is_deleted_by_hand() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |movies, staging| {
+                    // Filing was stopped after the film and before its
+                    // other cut, which has since been deleted.
+                    let film = movies.join(FILED_AS);
+                    fs::create_dir_all(film.parent().unwrap()).unwrap();
+                    fs::write(&film, b"the film").unwrap();
+                    let mut jobs = left_ripping(movies, staging, None);
+                    let job = &mut jobs[0];
+                    fs::create_dir_all(&job.staging_dir).unwrap();
+                    job.state = JobState::FilingStopped;
+                    job.titles.push(RippedTitle {
+                        replaces: None,
+                        title_id: 5,
+                        duration_secs: Some(8830),
+                        size_bytes: None,
+                        file: Some(job.staging_dir.join("t05/C1_t05.mkv")),
+                        target: Some(movies.join(LONGER_CUT)),
+                    });
+                    jobs
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+
+            bench.engine.forget_deleted_rips();
+
+            let job = bench.job_in(JobState::Done).await;
+            assert_eq!(job.target, Some(bench.movies.join(FILED_AS)));
+            assert!(job.titles.iter().all(|t| t.file.is_none()));
+            assert!(job.note.unwrap().contains("The film is filed"));
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_tick_after_the_last_look_for_ticks_is_refused() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    disc_with_two_cuts(tools);
+                    fs::write(tools.join("hold-title-0"), "").unwrap();
+                },
+            );
+            let ripping = bench.job_in(JobState::Ripping).await;
+            // The disc's task looks for ticks and finds none: the offer is
+            // closed with that look.
+            let (taken, dropped) =
+                bench
+                    .engine
+                    .take_wanted(&ripping.id, &CancellationToken::new(), true);
+            assert!(taken.is_empty() && dropped.is_empty());
+            assert!(matches!(
+                bench.engine.also_copy(&ripping.id, &[5]),
+                Err(CommandError::WrongState)
+            ));
+            assert_eq!(
+                state_of(&job_named(&bench, &ripping.id), 5),
+                Some(DiscItemState::Offered)
+            );
+            fs::remove_file(bench.tools().join("hold-title-0")).unwrap();
+            bench.job_in(JobState::Done).await;
+            assert_eq!(bench.copied(), ["0"]);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_title_unticked_while_the_film_copies_is_not_copied() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    disc_with_two_cuts(tools);
+                    fs::write(tools.join("hold-title-0"), "").unwrap();
+                },
+            );
+            let ripping = bench.job_in(JobState::Ripping).await;
+            bench.engine.also_copy(&ripping.id, &[5, 1]).unwrap();
+            // The whole set is sent each time: one left out is unticked.
+            bench.engine.also_copy(&ripping.id, &[5]).unwrap();
+            let ticked = job_named(&bench, &ripping.id);
+            assert_eq!(state_of(&ticked, 5), Some(DiscItemState::Wanted));
+            assert_eq!(state_of(&ticked, 1), Some(DiscItemState::Offered));
+
+            fs::remove_file(bench.tools().join("hold-title-0")).unwrap();
+            let done = bench.job_in(JobState::Done).await;
+            assert_eq!(bench.copied(), ["0", "5"]);
+            assert_eq!(state_of(&done, 5), Some(DiscItemState::Copied));
+            assert_eq!(state_of(&done, 1), Some(DiscItemState::Offered));
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_tick_made_while_a_title_fails_to_copy_after_the_film_is_still_copied() {
+            let mut bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    disc_with_two_cuts(tools);
+                    fs::write(tools.join("hold-title-0"), "").unwrap();
+                    fs::write(tools.join("hold-title-5"), "").unwrap();
+                    fs::write(tools.join("fail-title-5"), "").unwrap();
+                },
+            );
+            let tools = bench.tools();
+            let ripping = bench.job_in(JobState::Ripping).await;
+            bench.engine.also_copy(&ripping.id, &[5]).unwrap();
+            fs::remove_file(tools.join("hold-title-0")).unwrap();
+            bench.copying(&["0", "5"]).await;
+            // Ticked while the cut's copy runs, alone in its pass.
+            bench.engine.also_copy(&ripping.id, &[2]).unwrap();
+            fs::remove_file(tools.join("hold-title-5")).unwrap();
+
+            let done = bench.job_in(JobState::Done).await;
+            // One title that would not copy says nothing of the disc.
+            assert_eq!(bench.copied(), ["0", "5", "2"]);
+            assert_eq!(state_of(&done, 5), Some(DiscItemState::Failed));
+            assert_eq!(state_of(&done, 2), Some(DiscItemState::Copied));
+            assert_eq!(
+                fs::read(&done.also_on_disc[2].target).unwrap(),
+                mkv_claiming(164)
+            );
+            assert!(bench.movies.join(FILED_AS).is_file());
+            let missing = done.missing.unwrap();
+            assert!(missing.contains("Longer Cut"), "{missing}");
+            assert!(!missing.contains("Extra 2"), "{missing}");
+            assert_eq!(bench.notices(), vec![NoticeKind::Failed, NoticeKind::Done]);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_disc_that_goes_bad_after_the_film_ends_the_copying_and_says_what_was_lost() {
+            let mut bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    disc_with_two_cuts(tools);
+                    fs::write(tools.join("hold-title-0"), "").unwrap();
+                    fs::write(tools.join("hold-title-5"), "").unwrap();
+                    fs::write(tools.join("unreadable-title-5"), "").unwrap();
+                },
+            );
+            let tools = bench.tools();
+            let ripping = bench.job_in(JobState::Ripping).await;
+            bench.engine.also_copy(&ripping.id, &[5]).unwrap();
+            fs::remove_file(tools.join("hold-title-0")).unwrap();
+            bench.copying(&["0", "5"]).await;
+            bench.engine.also_copy(&ripping.id, &[5, 1]).unwrap();
+            fs::remove_file(tools.join("hold-title-5")).unwrap();
+
+            let done = bench.job_in(JobState::Done).await;
+            // Tried once more, as any disc that will not open is, and then
+            // nothing more is asked of it.
+            assert_eq!(bench.copied(), ["0", "5", "5"]);
+            assert!(bench.movies.join(FILED_AS).is_file(), "the film is filed");
+            assert_eq!(state_of(&done, 5), Some(DiscItemState::Failed));
+            // Accepted, never begun, and not quietly put back on offer.
+            assert_eq!(state_of(&done, 1), Some(DiscItemState::Failed));
+            assert_eq!(title_ids(&done), [0]);
+            let missing = done.missing.unwrap();
+            assert!(missing.contains("Longer Cut"), "{missing}");
+            assert!(missing.contains("Extra 1"), "{missing}");
+            assert_eq!(bench.notices(), vec![NoticeKind::Failed, NoticeKind::Done]);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn nothing_more_is_copied_from_the_disc_of_a_film_said_to_be_wrong() {
+            let mut bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    disc_with_two_cuts(tools);
+                    fs::write(tools.join("hold-title-0"), "").unwrap();
+                },
+            );
+            let ripping = bench.job_in(JobState::Ripping).await;
+            bench.engine.also_copy(&ripping.id, &[5]).unwrap();
+            bench.engine.doubt_match(&ripping.id, true).unwrap();
+            // In review, whatever is not the film is deleted when it is
+            // named, so nothing more is taken on.
+            assert!(matches!(
+                bench.engine.also_copy(&ripping.id, &[5, 1]),
+                Err(CommandError::WrongState)
+            ));
+            fs::remove_file(bench.tools().join("hold-title-0")).unwrap();
+
+            let review = bench.job_in(JobState::NeedsReview).await;
+            assert_eq!(bench.copied(), ["0"]);
+            assert_eq!(state_of(&review, 5), Some(DiscItemState::Offered));
+            assert_eq!(title_ids(&review), [0]);
+            assert!(!bench.notices().contains(&NoticeKind::Failed));
+
+            // Named in review: what the disc was first taken to hold no
+            // longer stands.
+            let choice = review.choice.clone().unwrap();
+            bench.engine.resolve_review(&review.id, 0, choice).unwrap();
+            let done = bench.job_in(JobState::Done).await;
+            assert!(done.also_on_disc.is_empty());
+            bench.engine.shutdown();
+        }
+
+        /// The Fisher King filed before, with whatever `film` holds, and its
+        /// disc put back in with bonus features wanted.
+        fn filed_and_back_in(film: Vec<u8>, tools_setup: impl FnOnce(&Path)) -> Bench {
+            Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                move |movies, _| {
+                    let filed = movies.join(FILED_AS);
+                    fs::create_dir_all(filed.parent().unwrap()).unwrap();
+                    fs::write(&filed, film).unwrap();
+                    Vec::new()
+                },
+                |tools| {
+                    disc_with_two_cuts(tools);
+                    fs::write(tools.join("extras"), "").unwrap();
+                    tools_setup(tools);
+                },
+            )
+        }
+
+        #[tokio::test]
+        async fn a_filed_film_is_ripped_again_for_its_bonus_features_alone() {
+            // Nothing the app can read of the filed copy says it differs.
+            let mut bench = filed_and_back_in(b"the film".to_vec(), |_| {});
+
+            let done = bench.job_in(JobState::Done).await;
+
+            assert_eq!(bench.copied(), ["1", "2", "3", "4"]);
+            let film = bench.movies.join(FILED_AS);
+            assert_eq!(fs::read(&film).unwrap(), b"the film", "left alone");
+            for n in 1..=4 {
+                let extra = bench
+                    .movies
+                    .join(FILM_FOLDER)
+                    .join(format!("extras/Extra {n}.mkv"));
+                assert!(extra.is_file(), "{extra:?}");
+            }
+            assert_eq!(done.main_title, Some(0));
+            assert_eq!(
+                done.target.as_deref(),
+                Some(film.as_path()),
+                "the film is shown, where it was filed"
+            );
+            assert_eq!(state_of(&done, 5), Some(DiscItemState::Offered));
+            assert_eq!(done.error, None);
+            assert_eq!(bench.notices(), vec![NoticeKind::Done]);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_filed_film_is_filed_with_the_bonus_features_that_did_copy() {
+            let mut bench = filed_and_back_in(b"the film".to_vec(), |tools| {
+                fs::write(tools.join("fail-title-1"), "").unwrap();
+            });
+
+            let done = bench.job_in(JobState::Done).await;
+
+            // The film was not among what was ripped, so one bonus feature
+            // that would not copy is not the film going missing.
+            assert_eq!(done.error, None);
+            assert_eq!(fs::read(bench.movies.join(FILED_AS)).unwrap(), b"the film");
+            let extras = bench.movies.join(FILM_FOLDER).join("extras");
+            assert!(!extras.join("Extra 1.mkv").exists());
+            for n in 2..=4 {
+                assert!(extras.join(format!("Extra {n}.mkv")).is_file());
+            }
+            assert_eq!(done.target, Some(bench.movies.join(FILED_AS)));
+            assert!(done.missing.unwrap().contains("Extra 1"));
+            assert_eq!(bench.notices(), vec![NoticeKind::Failed, NoticeKind::Done]);
+            bench.engine.shutdown();
+        }
+
+        /// What becomes of a disc whose film was filed from another disc at
+        /// a clearly different length, with bonus features wanted or not.
+        async fn filed_at_another_length(extras: bool) -> (Job, Vec<String>) {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |movies, _| {
+                    let filed = movies.join(FILED_AS);
+                    fs::create_dir_all(filed.parent().unwrap()).unwrap();
+                    fs::write(&filed, mkv_claiming(5000)).unwrap();
+                    Vec::new()
+                },
+                move |tools| {
+                    disc_with_two_cuts(tools);
+                    if extras {
+                        fs::write(tools.join("extras"), "").unwrap();
+                    }
+                },
+            );
+            let job = bench
+                .job_when("settled", |job| {
+                    matches!(job.state, JobState::Done | JobState::NeedsReview)
+                })
+                .await;
+            let copied = bench.copied();
+            bench.engine.shutdown();
+            (job, copied)
+        }
+
+        #[tokio::test]
+        async fn a_film_filed_at_another_length_is_ripped_whatever_else_is_wanted() {
+            let (without, copied_without) = filed_at_another_length(false).await;
+            let (with, copied_with) = filed_at_another_length(true).await;
+            for (job, copied) in [(&without, &copied_without), (&with, &copied_with)] {
+                assert_eq!(job.state, JobState::NeedsReview);
+                assert_eq!(job.review, Some(ReviewReason::Conflict));
+                assert!(job.in_the_way.is_some(), "the filed copy is in its way");
+                assert_eq!(title_ids(job), [0]);
+                assert_eq!(copied, &["0"]);
+                assert!(job.also_on_disc.is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_film_asked_for_again_is_ripped_whatever_else_is_wanted() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |movies, _| {
+                    let filed = movies.join(FILED_AS);
+                    fs::create_dir_all(filed.parent().unwrap()).unwrap();
+                    fs::write(&filed, b"an earlier rip").unwrap();
+                    Vec::new()
+                },
+                disc_with_two_cuts,
+            );
+            // Bonus features are wanted from the next disc on. This one has
+            // begun with the settings as they were, so is passed over: the
+            // film is there, at no known difference. Saving now, not once it
+            // is done, leaves the drive loop no time to start the disc again
+            // with the old settings.
+            let wait = async {
+                while bench.engine.snapshot().jobs.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), wait)
+                .await
+                .unwrap();
+            let mut settings = bench.engine.settings();
+            settings.extras = true;
+            bench.engine.save_settings(settings).unwrap();
+            let skipped = bench.job_in(JobState::Done).await;
+            assert!(skipped.note.unwrap().contains("Already in the library"));
+            let wait = async {
+                while bench.engine.lock().finished_discs == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), wait)
+                .await
+                .unwrap();
+
+            // The film is asked for again before the disc goes back in.
+            // Looking at whether it is wanted again, before the bonus
+            // features are planned, must not use the asking up.
+            bench.engine.rip_anyway(&skipped.id).unwrap();
+            fs::write(bench.tools().join("disc-mark"), "second").unwrap();
+            fs::write(bench.tools().join("drives.txt"), DRIVES_INSERTED).unwrap();
+            let held = bench.job_in(JobState::NeedsReview).await;
+
+            assert_eq!(held.review, Some(ReviewReason::Conflict));
+            assert_eq!(
+                held.in_the_way.as_ref().unwrap().path,
+                bench.movies.join(FILED_AS)
+            );
+            assert_eq!(title_ids(&held), [0], "the film, as with nothing more");
+            assert_eq!(bench.copied(), ["0"], "and not the bonus features");
+            assert!(held.also_on_disc.is_empty());
+            assert!(!bench.movies.join(FILM_FOLDER).join("extras").exists());
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_film_is_kept_when_the_app_closed_after_the_film_and_a_bonus_feature_failed() {
+            let bench = Bench::start_with(&[FISHER_KING], true, false, |movies, staging| {
+                let mut jobs = left_ripping(movies, staging, Some(&mkv_claiming(7909)));
+                let job = &mut jobs[0];
+                let dir = job.staging_dir.clone();
+                job.titles[0].file = Some(dir.join("t00/B1_t00.mkv"));
+                job.rip_started_at = Some(1_700_000_100);
+                // Wanted from the start, and it did not come off.
+                job.titles.push(RippedTitle {
+                    replaces: None,
+                    title_id: 2,
+                    duration_secs: Some(164),
+                    size_bytes: None,
+                    file: None,
+                    target: Some(movies.join(FILM_FOLDER).join("extras/Extra 2.mkv")),
+                });
+                job.also_on_disc = vec![on_the_disc(
+                    movies,
+                    5,
+                    "Longer Cut",
+                    8830,
+                    DiscItemState::Copying,
+                )];
+                fs::create_dir_all(dir.join("t05")).unwrap();
+                fs::write(dir.join("t05/C1_t05.mkv"), b"half a cut").unwrap();
+                jobs
+            });
+
+            let job = bench.job_in(JobState::Done).await;
+
+            assert_eq!(job.id, "1700000000-dvd-video", "kept, not ripped again");
+            assert_eq!(
+                fs::read(bench.movies.join(FILED_AS)).unwrap(),
+                mkv_claiming(7909)
+            );
+            assert!(
+                !bench
+                    .movies
+                    .join(FILM_FOLDER)
+                    .join("extras/Extra 2.mkv")
+                    .exists()
+            );
+            assert_eq!(state_of(&job, 5), Some(DiscItemState::Failed));
+            assert!(!bench.movies.join(LONGER_CUT).exists());
+            assert!(!job.staging_dir.exists(), "the half-copied cut is gone");
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn looking_a_film_up_again_files_the_other_cut_it_copied_too() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |movies, staging| {
+                    let dir = staging.join("1-dvd-video");
+                    let film = dir.join("t00/title_t00.mkv");
+                    let cut = dir.join("t05/title_t05.mkv");
+                    for (file, what) in [(&film, "the film"), (&cut, "the other cut")] {
+                        fs::create_dir_all(file.parent().unwrap()).unwrap();
+                        fs::write(file, what).unwrap();
+                    }
+                    // Title 5 is its own title set on this disc.
+                    let log = dir.join(pipeline::SCAN_LOG_FILE);
+                    fs::write(
+                        &log,
+                        scan_with_a_longer_cut()
+                            .replace("TINFO:5,24,0,\"01\"", "TINFO:5,24,0,\"06\""),
+                    )
+                    .unwrap();
+                    let mut job = Job::new("1-dvd-video".into(), "DVD_VIDEO".into(), dir, 1);
+                    job.state = JobState::NeedsReview;
+                    job.review = Some(ReviewReason::SeveralFeatures);
+                    job.kind = Some(JobKind::Movie);
+                    job.main_title = Some(5);
+                    job.disc_hash = Some("0123456789ABCDEF".into());
+                    job.scan_log = Some(log);
+                    job.titles = [(0, film, 7909), (5, cut, 8830)]
+                        .into_iter()
+                        .map(|(id, file, secs)| RippedTitle {
+                            replaces: None,
+                            title_id: id,
+                            duration_secs: Some(secs),
+                            size_bytes: None,
+                            file: Some(file),
+                            target: None,
+                        })
+                        .collect();
+                    // Drawn up for the disc as first read.
+                    job.also_on_disc = vec![on_the_disc(
+                        movies,
+                        1,
+                        "Extra 1",
+                        136,
+                        DiscItemState::Offered,
+                    )];
+                    vec![job]
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let mut settings = bench.engine.settings();
+            settings.discdb = true;
+            bench.engine.save_settings(settings).unwrap();
+            let main = |index: u32, source: &str, secs: u32, title: &str| RecordTitle {
+                index,
+                source_file: Some(source.into()),
+                duration_secs: Some(secs),
+                size_bytes: None,
+                item: Some(RecordItem {
+                    title: title.into(),
+                    kind: ItemKind::MainMovie,
+                    season: None,
+                    episodes: None,
+                }),
+            };
+            let host = FakeHost {
+                tools: PathBuf::new(),
+                films: vec![FISHER_KING],
+                shows: FakeTv::default,
+                record: Some(DiscRecord {
+                    content_hash: "0123456789ABCDEF".into(),
+                    media: RecordMedia {
+                        title: "The Fisher King".into(),
+                        year: Some(1991),
+                        kind: MediaKind::Movie,
+                        tmdb_id: Some(177),
+                    },
+                    release: None,
+                    disc: None,
+                    titles: vec![
+                        main(0, "01", 7909, "The Fisher King"),
+                        main(1, "06", 8830, "The Fisher King Director's Cut"),
+                    ],
+                }),
+                ejects: Arc::default(),
+                leftover: Arc::default(),
+                stuck_tray: Arc::default(),
+                subtitles: None,
+            };
+
+            assert!(
+                bench
+                    .engine
+                    .identify_again(&host, "1-dvd-video")
+                    .await
+                    .unwrap()
+            );
+            let job = bench.job_in(JobState::Done).await;
+            assert_eq!(fs::read(bench.movies.join(FILED_AS)).unwrap(), b"the film");
+            // Already off the disc, so filed rather than thrown away, though
+            // other cuts are not asked for.
+            let cut = bench
+                .movies
+                .join(FILM_FOLDER)
+                .join(format!("{FILM_FOLDER} - Director's Cut.mkv"));
+            assert_eq!(fs::read(&cut).unwrap(), b"the other cut");
+            assert!(job.also_on_disc.is_empty());
             bench.engine.shutdown();
         }
 

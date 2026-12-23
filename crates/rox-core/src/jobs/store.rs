@@ -96,7 +96,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::jobs::model::JobState;
+    use crate::jobs::model::{DiscItem, DiscItemKind, DiscItemState, JobState};
 
     #[test]
     fn missing_file_is_an_empty_list() {
@@ -115,6 +115,143 @@ mod tests {
 
         assert_eq!(load(&path).unwrap(), vec![job]);
         assert!(!path.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn what_else_a_films_disc_holds_is_kept_with_its_job() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("jobs.json");
+        let mut job = Job::new("1-disc".into(), "DISC".into(), "/staging/1-disc".into(), 42);
+        job.state = JobState::Ripping;
+        let item = |title_id, kind, name: &str, group: Option<&str>, state| DiscItem {
+            title_id,
+            kind,
+            name: name.to_owned(),
+            group: group.map(str::to_owned),
+            duration_secs: Some(6949),
+            size_bytes: None,
+            target: format!("/films/Alien (1979)/{name}.mkv").into(),
+            state,
+        };
+        job.also_on_disc = vec![
+            item(
+                1,
+                DiscItemKind::Cut,
+                "Director's Cut",
+                None,
+                DiscItemState::Copying,
+            ),
+            item(
+                7,
+                DiscItemKind::Extra,
+                "Making Of",
+                Some("Featurette"),
+                DiscItemState::Wanted,
+            ),
+            item(
+                8,
+                DiscItemKind::Extra,
+                "Extra 1",
+                None,
+                DiscItemState::Copied,
+            ),
+            item(
+                9,
+                DiscItemKind::Extra,
+                "Extra 2",
+                None,
+                DiscItemState::Failed,
+            ),
+            item(
+                10,
+                DiscItemKind::Extra,
+                "Extra 3",
+                None,
+                DiscItemState::Offered,
+            ),
+        ];
+
+        save(&path, std::slice::from_ref(&job)).unwrap();
+
+        assert_eq!(load(&path).unwrap(), vec![job]);
+    }
+
+    #[test]
+    fn a_job_list_from_before_discs_offered_more_still_loads() {
+        // As a build without `also_on_disc` wrote a finished film.
+        let old = r#"{
+  "version": 1,
+  "jobs": [
+    {
+      "id": "1700000000-dvd-video",
+      "created_at": 1700000000,
+      "finished_at": 1700003600,
+      "rip_started_at": 1700000100,
+      "ripped_at": 1700003000,
+      "state": "done",
+      "label": "DVD_VIDEO",
+      "disc_name": "The Fisher King",
+      "kind": "movie",
+      "titles": [
+        {
+          "title_id": 0,
+          "duration_secs": 7909,
+          "size_bytes": 7051618304,
+          "file": null,
+          "target": "/films/The Fisher King (1991) [tmdbid-177]/The Fisher King (1991) [tmdbid-177].mkv"
+        }
+      ],
+      "main_title": 0,
+      "candidates": [],
+      "choice": {
+        "tmdb_id": 177,
+        "title": "The Fisher King",
+        "year": 1991,
+        "poster_path": null
+      },
+      "review": null,
+      "error": null,
+      "staging_dir": "/staging/1700000000-dvd-video",
+      "target": "/films/The Fisher King (1991) [tmdbid-177]/The Fisher King (1991) [tmdbid-177].mkv",
+      "note": null,
+      "missing": null,
+      "hard_to_read": null,
+      "chosen_during_rip": false,
+      "keep_for_next_disc": false,
+      "doubted": false,
+      "joined": false,
+      "joined_onto": null,
+      "discs": 0,
+      "discdb": null,
+      "scan_log": null,
+      "drive": 0,
+      "device": "/dev/rdisk5",
+      "drive_since": 1700000000,
+      "drive_disc": 1,
+      "tv": null,
+      "on_the_box": null,
+      "left_behind_secs": null,
+      "disc_hash": "0123456789ABCDEF",
+      "library_root": "/films",
+      "in_the_way": null,
+      "if_filed": null
+    }
+  ]
+}"#;
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("jobs.json");
+        fs::write(&path, old).unwrap();
+
+        let jobs = load(&path).unwrap();
+
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].state, JobState::Done);
+        assert_eq!(jobs[0].titles.len(), 1);
+        assert!(jobs[0].also_on_disc.is_empty());
+        // And it is written back without the list, as that build wrote it,
+        // so a job list this build has saved still loads in that one.
+        save(&path, &jobs).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("also_on_disc"));
     }
 
     #[test]

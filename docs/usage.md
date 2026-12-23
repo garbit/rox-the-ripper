@@ -9,10 +9,73 @@ naming, server scans and notifications see
 
 By default a rip keeps audio in your language plus the film's original
 language, and subtitles in your language only. If the film cannot be
-identified, all audio is kept. Extras are not ripped. These are settings.
+identified, all audio is kept. These are settings.
+
+From a film's disc, only the film is copied. When a disc holds more than one
+cut of the film (a director's cut beside the one shown in cinemas, say), one
+cut is copied: the theatrical cut when TheDiscDB says which that is,
+otherwise the cut that runs as long as TMDB says the film does. The disc's
+other cuts and its bonus features are not copied unless you ask for them, so
+a disc takes no longer than its film.
 
 A disc whose film or episodes are already in the library is not ripped again:
 the tray just opens.
+
+## Other cuts and bonus features
+
+While a film copies, the Rip screen lists what else its disc holds under
+**Also on this disc**: the film's other cuts and its bonus features, each
+with its length and size. Tick the ones you want. They are copied after the
+film, before the tray opens, and filed with it: another cut as a version of
+the film (`… [tmdbid-634] - Director's Cut.mkv`), and bonus features beside
+it. You can go on ticking until the copying is over. Once the disc is
+finished with, the offer is over for that time in the drive.
+
+Bonus features go in the folders your media server uses for each kind
+(`featurettes`, `deleted scenes`, `trailers` and so on; `Featurettes`,
+`Deleted Scenes`, `Trailers` for Plex) when TheDiscDB says what they are, and
+in `extras` otherwise. Trailers for other films, "play all" titles and pieces
+of the film itself are left out.
+
+Stopping a rip while its film is copying deletes the rip. Once the film is
+copied and what you ticked is being copied after it, **Stop copying** stops
+only that: the film is kept and filed, with anything ticked that had already
+finished. A ticked item that cannot be read from the disc is marked as not
+copied, and the film is filed without it. If the disc itself gives out
+partway, nothing more is copied from it: whatever you had ticked and not yet
+got is marked as not copied too, and History says what is missing.
+
+If you say **Not this film?** while it copies, nothing more is offered and
+nothing more you tick is taken: the rip waits in Needs review to be named,
+and there only the film is kept.
+
+Two settings copy these every time, with no ticking:
+
+- **Other cuts** copies every cut of a film and files each as a version of
+  it.
+- **Bonus features** copies a film's extras and files them beside it.
+
+Both are off to begin with, and both make every disc take longer.
+
+To fetch something later from a disc you have already ripped, turn on the
+setting for it (**Other cuts**, **Bonus features** or both) and put the disc
+back in. The film is found in the library and is not copied again: only what
+is missing is copied and filed. Turn the setting off again afterwards unless
+you want it for every disc. This changes nothing about a better copy (see
+below): if the disc's film is sharper than the library's, or runs clearly
+longer or shorter, the film is ripped as it would be with both settings off,
+and the rest can be fetched another time.
+
+A film filed by an older release of the app may have every cut filed as a
+version, with none under the film's plain name (`… [tmdbid-348] - Alien 1979
+Theatrical Release.mkv`). When the same disc goes back in, each cut still
+filed under the name that release gave it counts as filed: the film too, if
+its own cut is there. Other versions beside the film, from another disc or
+kept as a second copy, are not taken for this disc's film, which is then
+copied and filed under its plain name.
+
+A film the app cannot name with confidence is copied as before: every cut,
+to choose between in Needs review, and nothing is offered.
 
 ## A better copy of a film you have
 
@@ -24,11 +87,6 @@ new one filed beside it as a second version. The old copy is deleted only
 once the new one is in its place. A disc that was passed over can be ripped
 anyway. The Library page can show only what came from Blu-ray, or only from
 DVD.
-
-With extras turned on, a film's bonus features are filed beside it in the
-folders your media server uses for each kind (`featurettes`, `deleted scenes`,
-`trailers` and so on; `Featurettes`, `Deleted Scenes`, `Trailers` for Plex) when TheDiscDB says what they are, and in `extras`
-otherwise. Trailers for other films and "play all" titles are left out.
 
 ## Discs it is not sure about
 
@@ -93,7 +151,8 @@ disc you have.
 A record is only used when TMDB agrees with it: the film must run about as
 long as the disc's main title, and episodes must exist with matching names.
 It can then name a disc with a useless label, number a season's episodes,
-sort bonus features by kind, and file two cuts of a film as versions
+name bonus features and sort them by kind, and say which cut of a film is
+the theatrical one and what the others are called
 (`… [tmdbid-634] - Extended Cut.mkv`). Otherwise the disc is identified as
 usual.
 
@@ -127,6 +186,10 @@ file's running time against the disc, as it does after every rip. A complete
 file is filed as normal and the disc ejected; a partial one is deleted and the
 disc ripped again.
 
+If the app closes after the film was copied, while something you ticked was
+being copied after it, the film is kept and filed. A ticked item that was
+finished is filed too; one that was not is deleted.
+
 ## What has been tested
 
 RoxTheRipper is in early development, on macOS first. The desktop app and
@@ -135,8 +198,10 @@ filing films from DVD and Blu-ray. TV series on DVD, two drives at once and
 replacing a DVD copy with a Blu-ray have been used on real discs, but are
 newer. TheDiscDB fingerprints, Jellyfin refresh and everything to do with
 Plex have only been tested against simulated discs and servers (no Plex
-server was available to test against). 4K Ultra HD discs have not been
-tried. Windows and Linux build but are untested. Expect rough edges.
+server was available to test against). Copying only the film and offering
+the rest of its disc is the newest part, and has so far only been tested
+against a simulated MakeMKV. 4K Ultra HD discs have not been tried. Windows
+and Linux build but are untested. Expect rough edges.
 
 ## Still to come
 

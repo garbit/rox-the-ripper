@@ -755,6 +755,13 @@ fn doubt_match(app: State<'_, App>, job_id: String, doubted: bool) -> CommandRes
     app.engine.doubt_match(&job_id, doubted).map_err(text)
 }
 
+/// While a film copies: which of the other things on its disc to copy
+/// after it, before the tray opens. `title_ids` is the whole set wanted.
+#[tauri::command]
+fn also_copy(app: State<'_, App>, job_id: String, title_ids: Vec<u32>) -> CommandResult<()> {
+    app.engine.also_copy(&job_id, &title_ids).map_err(text)
+}
+
 /// Download MakeMKV from makemkv.com, check it against the published hash,
 /// and install it. The drive is left alone meanwhile. Returns where
 /// `makemkvcon` was installed.
@@ -1643,6 +1650,7 @@ pub fn run() {
             identify_again,
             choose_during_rip,
             doubt_match,
+            also_copy,
             install_makemkv,
             register_makemkv,
             discard_job,

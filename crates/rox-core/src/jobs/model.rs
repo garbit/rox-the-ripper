@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::from_discdb::DiscDbFinding;
 use crate::identify::{MovieCandidate, MovieSummary, SeriesSummary, TvIdentification};
-use crate::makemkv::DriveState;
+use crate::makemkv::{DriveState, Title};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -211,6 +211,78 @@ pub struct RippedTitle {
     pub replaces: Option<PathBuf>,
 }
 
+/// What a title a film's disc holds besides the film is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscItemKind {
+    /// Another cut of the film: a director's cut, an extended version.
+    Cut,
+    /// A bonus feature.
+    Extra,
+}
+
+/// How far a title that was offered has got.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscItemState {
+    /// On the disc, and nobody has asked for it.
+    #[default]
+    Offered,
+    /// Asked for: copied once the film is safe, before the tray opens.
+    Wanted,
+    /// Being copied now.
+    Copying,
+    /// Copied, and listed among the job's titles.
+    Copied,
+    /// Asked for, but it could not be copied.
+    Failed,
+}
+
+/// Something a film's disc holds besides the film, which was not copied
+/// with it: another cut, or a bonus feature. A person can ask for it while
+/// the film copies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscItem {
+    /// MakeMKV's title id from the scan.
+    pub title_id: u32,
+    pub kind: DiscItemKind,
+    /// What to call it: `Director's Cut`, `Making Of`, `Extra 1`.
+    pub name: String,
+    /// For a bonus feature TheDiscDB names, the kind it is, in words:
+    /// `Featurette`, `Trailer`, `Deleted scene`.
+    #[serde(default)]
+    pub group: Option<String>,
+    pub duration_secs: Option<u32>,
+    /// Size reported by the scan.
+    pub size_bytes: Option<u64>,
+    /// Where it would be filed.
+    pub target: PathBuf,
+    #[serde(default)]
+    pub state: DiscItemState,
+}
+
+impl DiscItem {
+    /// `title` as the disc's scan describes it, not yet asked for.
+    pub fn offered(
+        title: &Title,
+        kind: DiscItemKind,
+        name: String,
+        group: Option<String>,
+        target: PathBuf,
+    ) -> Self {
+        Self {
+            title_id: title.id,
+            kind,
+            name,
+            group,
+            duration_secs: title.duration_secs,
+            size_bytes: title.size_bytes,
+            target,
+            state: DiscItemState::Offered,
+        }
+    }
+}
+
 /// One disc's trip through the pipeline.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Job {
@@ -329,6 +401,11 @@ pub struct Job {
     /// library is touched.
     #[serde(default)]
     pub if_filed: Option<IfFilmFiled>,
+    /// What else a film's disc holds that was not copied with the film:
+    /// its other cuts and its bonus features, each with where it would be
+    /// filed. Only for a film that is filed unseen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_on_disc: Vec<DiscItem>,
 }
 
 impl Job {
@@ -373,6 +450,7 @@ impl Job {
             library_root: None,
             in_the_way: None,
             if_filed: None,
+            also_on_disc: Vec::new(),
         }
     }
 
@@ -506,6 +584,11 @@ pub struct Progress {
     pub bytes_done: Option<u64>,
     #[serde(default)]
     pub bytes_total: Option<u64>,
+    /// How long the latest run took to start copying, in seconds: MakeMKV
+    /// reads the disc's layout again for every run, so each run still to
+    /// come costs about as much.
+    #[serde(default)]
+    pub setup_secs: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -658,5 +741,59 @@ mod tests {
         .unwrap();
         assert_eq!(blocked["kind"], "blocked");
         assert_eq!(blocked["blocker"], "makemkv_missing");
+
+        // A job with nothing else to offer says nothing of it, so a job
+        // list written now reads as one written before there was such a
+        // thing; and one written before still loads.
+        let mut job = Job::new("1".into(), "ALIEN".into(), "/s/1".into(), 0);
+        let plain = serde_json::to_value(&job).unwrap();
+        assert!(plain.get("also_on_disc").is_none());
+        let loaded: Job = serde_json::from_value(plain).unwrap();
+        assert!(loaded.also_on_disc.is_empty());
+
+        job.also_on_disc = vec![DiscItem {
+            title_id: 1,
+            kind: DiscItemKind::Cut,
+            name: "Director's Cut".into(),
+            group: None,
+            duration_secs: Some(6949),
+            size_bytes: Some(32_131_178_496),
+            target: "/m/Alien (1979)/Alien (1979) - Director's Cut.mkv".into(),
+            state: DiscItemState::Offered,
+        }];
+        let json = serde_json::to_value(&job).unwrap();
+        let item = &json["also_on_disc"][0];
+        assert_eq!(item["title_id"], 1);
+        assert_eq!(item["kind"], "cut");
+        assert_eq!(item["name"], "Director's Cut");
+        assert_eq!(item["group"], serde_json::Value::Null);
+        assert_eq!(item["duration_secs"], 6949);
+        assert_eq!(item["size_bytes"], 32_131_178_496_u64);
+        assert_eq!(item["state"], "offered");
+        assert!(item["target"].is_string());
+        let states = [
+            (DiscItemState::Offered, "offered"),
+            (DiscItemState::Wanted, "wanted"),
+            (DiscItemState::Copying, "copying"),
+            (DiscItemState::Copied, "copied"),
+            (DiscItemState::Failed, "failed"),
+        ];
+        for (state, word) in states {
+            assert_eq!(serde_json::to_value(state).unwrap(), word);
+        }
+        assert_eq!(serde_json::to_value(DiscItemKind::Extra).unwrap(), "extra");
+
+        // An item with no state or group written is one still on offer.
+        let bare: DiscItem = serde_json::from_value(serde_json::json!({
+            "title_id": 4,
+            "kind": "extra",
+            "name": "Extra 1",
+            "duration_secs": null,
+            "size_bytes": null,
+            "target": "/m/extras/Extra 1.mkv",
+        }))
+        .unwrap();
+        assert_eq!(bare.state, DiscItemState::Offered);
+        assert_eq!(bare.group, None);
     }
 }

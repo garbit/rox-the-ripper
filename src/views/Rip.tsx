@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { AlsoOnDisc, copyingAfterFilm, filmInRip, offersMore } from "../components/AlsoOnDisc";
 import { Disc, type DiscMode } from "../components/Disc";
 import { FilmPicker } from "../components/FilmPicker";
 import { SeriesPicker, type SeriesPick } from "../components/SeriesPicker";
@@ -24,7 +25,7 @@ import {
   timeOfDay,
 } from "../lib/format";
 import { reviewQueue, useApp, type View } from "../lib/store";
-import type { Activity, DriveInfo, DriveStatus, Job, MovieChoice, Progress, Settings } from "../lib/types";
+import type { Activity, DiscItem, DriveInfo, DriveStatus, Job, MovieChoice, Progress, Settings } from "../lib/types";
 
 /** Everything the big panel at the top shows for one moment in time. */
 interface Scene {
@@ -181,6 +182,9 @@ export function Rip() {
       {!several && working.filter(canNameNow).map((job) => <NameWhileRipping key={job.id} job={job} bring />)}
       {!several && working.filter(canSayBoxNow).map((job) => <EpisodesOrFilm key={job.id} job={job} bring />)}
       {!several && working.filter(asksWhichCopy).map((job) => <CopyWhileRipping key={job.id} job={job} bring />)}
+      {/* An offer, not a question: it is not scrolled to, and nothing waits on it. */}
+      {!several &&
+        working.filter(offersMore).map((job) => <AlsoOnDisc key={job.id} job={job} progress={progress[job.id]} />)}
 
       {filing.length > 0 && <FilingNow jobs={filing} progress={progress} />}
 
@@ -337,6 +341,8 @@ function DriveRow({
       {job && canNameNow(job) && <NameWhileRipping job={job} />}
       {job && canSayBoxNow(job) && <EpisodesOrFilm job={job} />}
       {job && asksWhichCopy(job) && <CopyWhileRipping job={job} />}
+      {/* What else the disc holds is an offer: it never makes this the drive that needs you. */}
+      {job && offersMore(job) && <AlsoOnDisc job={job} progress={ctx.progress[job.id]} />}
     </li>
   );
 }
@@ -641,15 +647,41 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
       // the rip then waits in review instead of being filed under that name.
       const matched =
         current?.state === "ripping" && current.kind === "movie" && current.choice != null && !current.chosen_during_rip;
+      // Once the film is copied and something else from its disc is being copied after it,
+      // stopping costs only that: the film is kept, and filed, or waits in review when you have
+      // said it is the wrong film. When the film was filed before, what this rip copied first is
+      // what is kept. The button says which it is, and is a new one at each change, so a
+      // "delete" half-pressed can't become something else.
+      const kept =
+        copyingAfterFilm(current).length === 0 || !current
+          ? null
+          : current.doubted
+            ? "Stop and keep it for review"
+            : filmInRip(current)
+              ? "Stop and file the film"
+              : "Stop and file what is copied";
       return working(current, current ? progress[current.id] : undefined, now, (
         <>
-          <ConfirmButton
-            label="Stop ripping"
-            icon="stop"
-            outlined
-            confirmLabel="Stop and delete this rip"
-            onConfirm={run(() => backend.cancelRip(activity.job_id))}
-          />
+          {kept ? (
+            <ConfirmButton
+              key={kept}
+              label="Stop copying"
+              icon="stop"
+              outlined
+              confirmLabel={kept}
+              cancelLabel="Carry on"
+              onConfirm={run(() => backend.cancelRip(activity.job_id))}
+            />
+          ) : (
+            <ConfirmButton
+              key="film"
+              label="Stop ripping"
+              icon="stop"
+              outlined
+              confirmLabel="Stop and delete this rip"
+              onConfirm={run(() => backend.cancelRip(activity.job_id))}
+            />
+          )}
           {matched && current && (
             <button
               type="button"
@@ -696,7 +728,10 @@ function bytesRead(job: Job, progress: Progress | undefined): { done: number; to
   if (progress?.stage === "rip" && progress.bytes_done != null && progress.bytes_total) {
     return { done: progress.bytes_done, total: progress.bytes_total };
   }
-  const total = job.titles.reduce((sum, t) => sum + (t.size_bytes ?? 0), 0);
+  // After the film, progress starts again and measures only what is being copied now.
+  const after = copyingAfterFilm(job);
+  const copying: { size_bytes: number | null }[] = after.length > 0 ? after : job.titles;
+  const total = copying.reduce((sum, t) => sum + (t.size_bytes ?? 0), 0);
   const fraction = progress?.stage === "rip" ? progress.fraction : null;
   if (!total || fraction == null) return null;
   return { done: fraction * total, total };
@@ -733,6 +768,21 @@ function matchNote(job: Job): string {
   if (!job.choice) return "";
   if (job.doubted) return "You said this isn't the right film. It will wait in Needs review to be named.";
   return job.discdb?.used ? "Named by TheDiscDB." : "Matched on its name and running time.";
+}
+
+/**
+ * What is being copied once the film is done, for the line above its name: the one thing by
+ * name, or what they are, and how far through them when they take several runs.
+ */
+function copyingNow(items: DiscItem[], progress: Progress | undefined): string {
+  if (items.length === 1) return `Copying · ${items[0]!.name}`;
+  const what = items.every((item) => item.kind === "extra")
+    ? "the extras"
+    : items.every((item) => item.kind === "cut")
+      ? "the other cuts"
+      : "what you ticked";
+  const several = progress != null && progress.title_count > 1;
+  return `Copying ${what}${several ? ` · ${progress.title_index} of ${progress.title_count}` : ""}`;
 }
 
 /** `about 16:42`, for a copy with this many seconds to go. */
@@ -808,7 +858,14 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
   const active = progress?.active_secs ?? null;
   // The recent speed; failing that, the average since copying began.
   const rate = progress?.bytes_per_sec || (read && active && active >= 10 ? read.done / active : null);
-  const note = matchNote(job);
+  // The film is copied, and something else from its disc is being copied after it.
+  const after = copyingAfterFilm(job);
+  const note =
+    after.length > 0 && !job.doubted
+      ? filmInRip(job)
+        ? "The film is copied. Stopping now keeps it."
+        : "The film is already filed. Stopping now keeps what is copied."
+      : matchNote(job);
   const finish = fraction != null ? finishTime(now, progress?.eta_secs) : null;
   // Before the first figure arrives MakeMKV is opening (and maybe unlocking) the disc again.
   const before = fraction == null ? `${preparing(progress)}.` : null;
@@ -816,7 +873,12 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
   return {
     ...base,
     fraction,
-    eyebrow: many ? `Copying · title ${progress.title_index} of ${progress.title_count}` : "Copying",
+    eyebrow:
+      after.length > 0
+        ? copyingNow(after, progress)
+        : many
+          ? `Copying · title ${progress.title_index} of ${progress.title_count}`
+          : "Copying",
     headline: name,
     detail: [note, before ?? (job.doubted ? null : finish)].filter(Boolean).join(" ") || undefined,
     stats: [

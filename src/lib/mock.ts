@@ -16,8 +16,18 @@
 //   drives (three drives, one ripping), parts (the second disc of a film
 //   waiting in review to be joined on; `&mkvtoolnix=no` for it not installed),
 //   bluray (a Blu-ray of a film the library has from its DVD: one copying and
-//   one in review, each asking which copy to keep), demo (the website's demo: a disc goes
-//   in by itself and is filed in about half a minute)
+//   one in review, each asking which copy to keep), cuts (a film copying whose
+//   disc also holds a director's cut and five bonus features, offered to be
+//   ticked; what is ticked is copied after the film, then it is filed),
+//   drivescuts (the same with two drives, the other ripping too), demo (the
+//   website's demo: a disc goes in by itself and is filed in about half a minute)
+// With `cuts` and `drivescuts`, `&also=` sets the offer up, its parts separated
+// by commas: `open` shows the list open, numbers tick those items from the
+// start (1 is the director's cut, 2 to 6 the bonus features: `&also=1,3`),
+// `later` starts with the film copied and two bonus features being copied
+// after it, `filed` has the film filed before and the disc back in for the
+// bonus features Settings now asks for (only the director's cut is offered),
+// and `shut` refuses every tick, as the app does once it is too late.
 // Add `&server=plex` to start with files named for Plex and a Plex server
 // connected; signing in with Plex in the mock always finds two servers.
 
@@ -36,6 +46,7 @@ import type {
   Activity,
   AppEvent,
   Details,
+  DiscItem,
   DriveInfo,
   IfFilmFiled,
   Job,
@@ -315,6 +326,7 @@ export function mockBackend(): Backend {
     auto_eject: true,
     open_tray_when_idle: true,
     extras: false,
+    other_cuts: false,
     unlock_once: false,
     discdb: false,
     jellyfin_url: null,
@@ -406,6 +418,8 @@ export function mockBackend(): Backend {
     ];
   }
   if (scene === "demo") jobs = jobs.filter((j) => j.id !== "h-general" && j.id !== "r-sintel");
+  // The disc these two scenes copy is this film's, so it is not also waiting in review.
+  if (scene === "cuts" || scene === "drivescuts") jobs = jobs.filter((j) => j.id !== "r-phantom");
   let status: Status = {
     activity: { kind: "waiting_for_disc", tray_open: true },
     paused: false,
@@ -631,6 +645,235 @@ export function mockBackend(): Backend {
     }
   }
 
+  // `&also=`: how the `cuts` scenes' offer starts out.
+  const also = (new URLSearchParams(window.location.search).get("also") ?? "").split(",");
+  /** Jobs whose copying after the film a person has stopped. */
+  const stoppedAfterFilm = new Set<string>();
+
+  /**
+   * A Blu-ray of a film whose disc holds more: only the film is copied, and its other cut and
+   * bonus features are offered meanwhile. What is ticked is copied after the film, in a pass of
+   * its own that starts the progress again, and then the film is filed as usual.
+   */
+  function playCuts(id: string, at: DriveInfo) {
+    const f = FILMS.phantom;
+    const film = { title_id: 0, duration_secs: f.runtime * 60 - 11, size_bytes: 22_600_000_000 };
+    const startsLater = also.includes("later");
+    // The film was filed before, and the bonus features are what this rip copies.
+    const filedBefore = also.includes("filed");
+    const ticked = also.map(Number).filter((n) => n > 0);
+    const extra = (title_id: number, name: string, group: string | null, secs: number, bytes: number): DiscItem => ({
+      title_id,
+      kind: "extra",
+      name,
+      group,
+      duration_secs: secs,
+      size_bytes: bytes,
+      state: ticked.includes(title_id) ? "wanted" : "offered",
+    });
+    let inventory: DiscItem[] = [
+      { ...extra(1, "Director's Cut", null, 107 * 60 + 12, 25_300_000_000), kind: "cut" },
+      extra(2, "Behind the Mask", "Featurette", 28 * 60 + 40, 4_180_000_000),
+      extra(3, "Restoring the Colour", "Featurette", 12 * 60 + 5, 1_760_000_000),
+      extra(4, "The Unmasking, Alternate Take", "Deleted scene", 4 * 60 + 31, 655_000_000),
+      extra(5, "Theatrical Trailer", "Trailer", 2 * 60 + 8, 318_000_000),
+      // One TheDiscDB has no name for.
+      extra(6, "Extra 1", null, 6 * 60 + 17, 905_000_000),
+    ];
+    const extrasFolder = filedAt(f).replace(/\/[^/]*$/, "/extras");
+    const wantedFromStart = filedBefore ? inventory.filter((item) => item.kind === "extra") : [];
+    if (filedBefore) inventory = inventory.filter((item) => item.kind === "cut");
+    if (startsLater) {
+      // Every state at once: one copied, two being copied, one that could not be.
+      const states: Record<number, DiscItem["state"]> = { 1: "copied", 2: "copying", 3: "copying", 5: "failed" };
+      inventory = inventory.map((item) => ({ ...item, state: states[item.title_id] ?? item.state }));
+    }
+    const staged = (titleId: number) => `${STAGING}/${id}/title_t0${titleId}.mkv`;
+    const items = () => jobs.find((j) => j.id === id)?.also_on_disc ?? [];
+    const stopped = () => jobs.find((j) => j.id === id)?.state === "cancelled";
+    const started = Date.now();
+    // A Blu-ray drive at its usual pace. The bar moves faster than that: this is a mock.
+    const rate = 19_400_000;
+
+    putJob({
+      ...job(id, 0, {
+        state: "ripping",
+        kind: "movie",
+        label: "PHANTOM_OPERA",
+        disc_name: f.title,
+        main_title: 0,
+        choice: choice(f),
+        candidates: [candidate(f, 0.97, 0.2)],
+        titles: filedBefore
+          ? wantedFromStart.map((item) => ({
+              title_id: item.title_id,
+              duration_secs: item.duration_secs,
+              size_bytes: item.size_bytes,
+              file: null,
+              target: `${extrasFolder}/${item.name}.mkv`,
+            }))
+          : [
+          { ...film, file: startsLater ? staged(0) : null, target: filedAt(f) },
+          ...inventory
+            .filter((item) => item.state === "copied")
+            .map((item) => ({
+              title_id: item.title_id,
+              duration_secs: item.duration_secs,
+              size_bytes: item.size_bytes,
+              file: staged(item.title_id),
+            })),
+        ],
+        drive: at.index,
+        discdb: {
+          content_hash: "6EA135E733DB603765376D13F02A2D9D",
+          record: { title: f.title, year: f.year, release: "Blu-ray", disc: "Disc 1" },
+          used: true,
+          skipped: null,
+        },
+        also_on_disc: inventory,
+      }),
+      created_at: Math.floor(Date.now() / 1000),
+    });
+    setStatus({ kind: "working", job_id: id }, { ...at, state: "inserted" });
+
+    /** One run of copying: `bytes` in all, in `runs` runs of MakeMKV, starting part-way when `from` says so. */
+    const pass = (bytes: number, runs: number, from: number, step: number, then: (finished: boolean) => void) => {
+      let fraction = from;
+      let ticks = 0;
+      const say = (patch: Partial<Progress>) =>
+        emit({
+          type: "progress",
+          data: {
+            job_id: id,
+            stage: "rip",
+            task: "Saving to MKV file",
+            fraction: null,
+            title_index: 1,
+            title_count: runs,
+            eta_secs: null,
+            elapsed_secs: Math.round((Date.now() - started) / 1000) + 260,
+            active_secs: null,
+            phase_fraction: null,
+            phase_number: 3,
+            // As MakeMKV takes on a Blu-ray before it copies anything.
+            setup_secs: 82,
+            ...patch,
+          },
+        });
+      const figures = () => {
+        // The speed wanders a little, as a drive's does.
+        const speed = Math.round(rate * (1 + 0.04 * Math.sin(ticks / 3)));
+        say({
+          fraction,
+          title_index: Math.min(runs, Math.floor(fraction * runs) + 1),
+          eta_secs: Math.round(((1 - fraction) * bytes) / speed),
+          active_secs: Math.round((fraction * bytes) / rate),
+          phase_fraction: fraction,
+          bytes_per_sec: speed,
+          bytes_done: Math.round(fraction * bytes),
+          bytes_total: bytes,
+        });
+      };
+      // MakeMKV opens the disc afresh for each pass before any figure comes.
+      if (from > 0) figures();
+      else say({ task: "Opening Blu-ray disc", phase_fraction: 0.4, phase_number: 2 });
+      const tick = setInterval(() => {
+        ticks += 1;
+        fraction += step;
+        if (stopped() || stoppedAfterFilm.has(id) || fraction >= 1) {
+          clearInterval(tick);
+          if (!stopped()) then(fraction >= 1);
+          return;
+        }
+        figures();
+      }, 400);
+    };
+
+    /** What was ticked while the last pass ran is copied now; with nothing ticked, the disc is done. */
+    const next = () => {
+      const batch = items().filter((item) => item.state === "wanted");
+      // Said to be the wrong film: nothing more is copied, and what was ticked is on offer again.
+      if (jobs.find((j) => j.id === id)?.doubted) {
+        patchJob(id, {
+          also_on_disc: items().map((item) => (item.state === "wanted" ? { ...item, state: "offered" } : item)),
+        });
+        return finish();
+      }
+      if (batch.length === 0 || stoppedAfterFilm.has(id)) return finish();
+      patchJob(id, {
+        also_on_disc: items().map((item) => (item.state === "wanted" ? { ...item, state: "copying" } : item)),
+      });
+      after(batch, 0);
+    };
+    const after = (batch: DiscItem[], from: number) => {
+      const bytes = batch.reduce((sum, item) => sum + (item.size_bytes ?? 0), 0);
+      pass(bytes, batch.length, from, 0.03, (finished) => {
+        const now = jobs.find((j) => j.id === id);
+        if (!now) return;
+        patchJob(id, {
+          // Stopped by a person: what was being copied is on offer again, and the film is filed.
+          also_on_disc: items().map((item) =>
+            item.state === "copying" ? { ...item, state: finished ? "copied" : "offered" } : item,
+          ),
+          titles: finished
+            ? [
+                ...now.titles,
+                ...batch.map((item) => ({
+                  title_id: item.title_id,
+                  duration_secs: item.duration_secs,
+                  size_bytes: item.size_bytes,
+                  file: staged(item.title_id),
+                })),
+              ]
+            : now.titles,
+        });
+        next();
+      });
+    };
+    const finish = () => {
+      const done = jobs.find((j) => j.id === id);
+      setStatus({ kind: "waiting_for_disc", tray_open: true }, { ...at, state: "empty_open", disc_label: "" });
+      // The match was called wrong while it copied: it waits to be named.
+      if (done?.doubted) {
+        patchJob(id, { state: "needs_review", review: "not_confident" });
+        return;
+      }
+      patchJob(id, { state: "moving", ripped_at: Math.floor(Date.now() / 1000) });
+      setTimeout(() => {
+        patchJob(id, { state: "done", target: filedAt(f), finished_at: Math.floor(Date.now() / 1000) });
+        emit({
+          type: "notice",
+          data: { kind: "done", title: `Filed: ${f.title} (${f.year})`, body: "Saved in Movies.", job_id: id },
+        });
+      }, 2500);
+    };
+
+    if (startsLater) {
+      after(
+        items().filter((item) => item.state === "copying"),
+        0.42,
+      );
+    } else if (filedBefore) {
+      const bytes = wantedFromStart.reduce((sum, item) => sum + (item.size_bytes ?? 0), 0);
+      pass(bytes, wantedFromStart.length, 0.3, 0.01, () => {
+        const now = jobs.find((j) => j.id === id);
+        patchJob(id, {
+          titles: [
+            ...(now?.titles ?? []).map((t) => ({ ...t, file: staged(t.title_id) })),
+            // The film, where it was filed before.
+            { ...film, file: null, target: filedAt(f) },
+          ],
+        });
+        next();
+      });
+    } else {
+      pass(film.size_bytes, 1, 0.37, 0.004, () => {
+        patchJob(id, { titles: [{ ...film, file: staged(0), target: filedAt(f) }] });
+        next();
+      });
+    }
+  }
+
   // The demo's discs, in the order they go in: one named with confidence, one
   // that asks which film it is while it copies, then a short one.
   let demoDiscs = 0;
@@ -665,6 +908,23 @@ export function mockBackend(): Backend {
         });
       }, 0);
       break;
+    case "cuts":
+      // A film copying whose disc also holds another cut and bonus features, offered meanwhile.
+      setTimeout(() => playCuts("live-disc", { ...inDrive, disc_label: "PHANTOM_OPERA" }), 0);
+      break;
+    case "drivescuts": {
+      // The same with two drives, each ripping: the offer opens inside its drive's row.
+      const lg = { index: 1, name: "LG WH16NS40", state: "empty_open" as const, disc_label: "" };
+      status.drives = [
+        { drive: { ...inDrive, index: 0 }, activity: { kind: "waiting_for_disc", tray_open: true } },
+        { drive: lg, activity: { kind: "waiting_for_disc", tray_open: true } },
+      ];
+      setTimeout(() => {
+        playCuts("live-disc", { ...inDrive, index: 0, disc_label: "PHANTOM_OPERA" });
+        playDisc("ripping", false, FILMS.goldrush, "live-disc-2", { ...lg, state: "inserted", disc_label: "THE_GOLD_RUSH" });
+      }, 0);
+      break;
+    }
     case "naming":
       // A disc RoxTheRipper couldn't name, copying while it asks.
       setTimeout(() => playDisc("ripping", true), 0);
@@ -1168,12 +1428,40 @@ export function mockBackend(): Backend {
       }
       return later(undefined);
     },
-    cancelRip() {
+    cancelRip(jobId) {
       const { activity } = status;
-      if (activity.kind === "working") {
-        patchJob(activity.job_id, { state: "cancelled", finished_at: NOW });
-        setStatus({ kind: "waiting_for_disc", tray_open: true }, DRIVE);
+      const id = jobId ?? (activity.kind === "working" ? activity.job_id : undefined);
+      const slot = status.drives?.find((s) => s.activity.kind === "working" && s.activity.job_id === id);
+      const mine = slot != null || (activity.kind === "working" && activity.job_id === id);
+      if (id == null || !mine) return later(undefined);
+      // The film is copied and something else is being copied after it: only that stops.
+      if (jobs.find((j) => j.id === id)?.also_on_disc?.some((item) => item.state === "copying")) {
+        stoppedAfterFilm.add(id);
+        return later(undefined);
       }
+      patchJob(id, { state: "cancelled", finished_at: NOW });
+      setStatus(
+        { kind: "waiting_for_disc", tray_open: true },
+        slot ? { ...slot.drive, state: "empty_open", disc_label: "" } : DRIVE,
+      );
+      return later(undefined);
+    },
+    alsoCopy(jobId, titleIds) {
+      const held = jobs.find((j) => j.id === jobId);
+      if (!held) return Promise.reject("that disc is no longer in the list");
+      if (held.state !== "ripping" || !held.also_on_disc?.length || held.doubted || also.includes("shut")) {
+        return later(undefined).then(() =>
+          Promise.reject("this disc's copying is over, so nothing more can be added to it"),
+        );
+      }
+      patchJob(jobId, {
+        // Only what is still to be decided changes; the rest is under way or done.
+        also_on_disc: held.also_on_disc.map((item) =>
+          item.state === "offered" || item.state === "wanted"
+            ? { ...item, state: titleIds.includes(item.title_id) ? "wanted" : "offered" }
+            : item,
+        ),
+      });
       return later(undefined);
     },
     openTray(drive) {

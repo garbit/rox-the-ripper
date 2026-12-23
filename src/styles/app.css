@@ -1844,6 +1844,110 @@
   font-size: 12.5px;
 }
 
+/* ---- What else is on the disc, offered while the film copies ---- */
+
+/* An offer, not a question: no accent down its edge, and one line until it is
+   opened. The button that opens it stays where it is when it does. */
+.alsoon {
+  gap: 12px;
+  padding: 10px 12px 10px 18px;
+  border-color: var(--line);
+  box-shadow: none;
+}
+
+.alsoon--open {
+  padding-bottom: 16px;
+}
+
+.alsoon__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.alsoon__head .btn {
+  flex: none;
+}
+
+.alsoon__line {
+  min-width: 0;
+  margin: 0;
+  /* Level with the button beside it. */
+  padding: 4px 0;
+  font-size: 13px;
+}
+
+.alsoon__line strong {
+  font-weight: 600;
+}
+
+.alsoon__body {
+  display: grid;
+  gap: 12px;
+  /* The list lines up with the heading; only the button sits nearer the edge. */
+  padding-right: 6px;
+}
+
+/* A list to tick any number from, made of the same boxes as a list to pick one from. */
+.ticks {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ticks legend {
+  margin-bottom: 6px;
+  padding: 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* The box, what it is, how long it runs, how big it is: the figures in columns down the list. */
+.choice--tick {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 82px 58px;
+  column-gap: 10px;
+  padding: 7px 12px;
+  cursor: pointer;
+}
+
+.choice--tick:hover {
+  border-color: var(--line-strong);
+}
+
+.choice--tick.choice--on:hover {
+  border-color: var(--accent);
+}
+
+.choice--tick .choice__what {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  min-width: 0;
+}
+
+.choice--tick .choice__facts {
+  font-size: 12.5px;
+}
+
+.choice--tick .choice__figure {
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* Under way or over: no longer a choice, so it doesn't look like one. */
+.choice--fixed,
+.choice--fixed:hover,
+.choice--fixed.choice--on:hover {
+  border-color: var(--line);
+  background: transparent;
+  cursor: default;
+}
+
 .picker {
   display: grid;
   gap: 10px;

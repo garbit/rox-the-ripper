@@ -16,7 +16,7 @@ use rox_core::jobs::pipeline::{
     DiscReport, FileProbe, Outcome, Pipeline, PipelineEvent, ReviewReason, SCAN_LOG_FILE, Stage,
     SystemTray,
 };
-use rox_core::jobs::{DiscDbFinding, DiscDbSkip};
+use rox_core::jobs::{DiscDbFinding, DiscDbSkip, DiscItem, DiscItemKind};
 use rox_core::legal;
 use rox_core::library::{JournalEntry, MediaServer, SeriesName, UndoOutcome};
 use rox_core::library::{MovieName, check_library_root, mark_library_root};
@@ -835,6 +835,13 @@ fn print_report(report: &DiscReport) {
             }
         }
     }
+    if !report.also_on_disc.is_empty() {
+        println!("Also on the disc, and not copied:");
+        for item in &report.also_on_disc {
+            println!("  {}", describe_disc_item(item));
+        }
+        println!("{}", how_to_copy(&report.also_on_disc));
+    }
     if let Some(found) = &report.discdb {
         println!("{}", describe_discdb(found));
     }
@@ -853,6 +860,39 @@ fn print_report(report: &DiscReport) {
     if let Some(error) = &report.eject_error {
         println!("The tray did not open: {error}");
     }
+}
+
+/// One line on something a film's disc holds that was not copied.
+fn describe_disc_item(item: &DiscItem) -> String {
+    let what = match (item.kind, &item.group) {
+        (DiscItemKind::Cut, _) => "another cut of the film".to_owned(),
+        (DiscItemKind::Extra, Some(group)) => group.to_lowercase(),
+        (DiscItemKind::Extra, None) => "bonus feature".to_owned(),
+    };
+    let mut line = format!("{}: {what}", item.name);
+    if let Some(secs) = item.duration_secs {
+        line.push_str(&format!(", {}", format_duration(secs)));
+    }
+    if let Some(bytes) = item.size_bytes {
+        line.push_str(&format!(", {}", format_size(bytes)));
+    }
+    line
+}
+
+/// Which settings would have copied `items` with the film.
+fn how_to_copy(items: &[DiscItem]) -> String {
+    let has = |kind: DiscItemKind| items.iter().any(|item| item.kind == kind);
+    let settings = match (has(DiscItemKind::Cut), has(DiscItemKind::Extra)) {
+        (true, true) => {
+            "\"other_cuts\": true (for the other cuts) or \"extras\": true (for the bonus features)"
+        }
+        (true, false) => "\"other_cuts\": true",
+        (false, _) => "\"extras\": true",
+    };
+    format!(
+        "To copy them, put {settings} in the settings file and put the disc back in: only \
+         what is missing from the library is copied."
+    )
 }
 
 /// One line on what TheDiscDB said about the disc.
@@ -1642,6 +1682,51 @@ mod tests {
         assert_eq!(format_duration(59), "0:00:59");
         assert_eq!(format_size(5 * 1024 * 1024 * 1024), "5.00 GB");
         assert_eq!(format_size(10 * 1024 * 1024), "10 MB");
+    }
+
+    #[test]
+    fn what_else_a_disc_holds_is_listed_with_how_to_copy_it() {
+        let item = |kind, name: &str, group: Option<&str>, secs, bytes| DiscItem {
+            title_id: 1,
+            kind,
+            name: name.to_owned(),
+            group: group.map(str::to_owned),
+            duration_secs: secs,
+            size_bytes: bytes,
+            target: PathBuf::from("/m/x.mkv"),
+            state: rox_core::jobs::DiscItemState::Offered,
+        };
+        let cut = item(
+            DiscItemKind::Cut,
+            "Director's Cut",
+            None,
+            Some(6949),
+            Some(30 * 1024 * 1024 * 1024),
+        );
+        let scene = item(
+            DiscItemKind::Extra,
+            "Daniel's Office",
+            Some("Deleted scene"),
+            Some(180),
+            None,
+        );
+        let unnamed = item(DiscItemKind::Extra, "Extra 1", None, None, None);
+        assert_eq!(
+            describe_disc_item(&cut),
+            "Director's Cut: another cut of the film, 1:55:49, 30.00 GB"
+        );
+        assert_eq!(
+            describe_disc_item(&scene),
+            "Daniel's Office: deleted scene, 0:03:00"
+        );
+        assert_eq!(describe_disc_item(&unnamed), "Extra 1: bonus feature");
+
+        let hint = how_to_copy(&[cut.clone(), scene.clone()]);
+        assert!(hint.contains("\"other_cuts\": true") && hint.contains("\"extras\": true"));
+        let hint = how_to_copy(&[cut]);
+        assert!(hint.contains("\"other_cuts\": true") && !hint.contains("extras"));
+        let hint = how_to_copy(&[scene, unnamed]);
+        assert!(hint.contains("\"extras\": true") && !hint.contains("other_cuts"));
     }
 
     #[test]

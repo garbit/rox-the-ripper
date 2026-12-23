@@ -238,8 +238,18 @@ export function Settings() {
           <span className="muted">minutes</span>
         </Row>
         <Row
+          label="Other cuts"
+          help="Some discs hold more than one cut of a film, such as a director's cut. Off, only the film is copied, and its other cuts are offered while it copies. On, every cut is always copied and filed as a version of the film, and ripping takes longer."
+        >
+          <Switch
+            label="Other cuts"
+            checked={settings.other_cuts ?? false}
+            onChange={(other_cuts) => save({ other_cuts })}
+          />
+        </Row>
+        <Row
           label="Bonus features"
-          help="Rip a film's extras too, and file them beside it. With TheDiscDB on, they're sorted into featurettes, deleted scenes, trailers and so on. Ripping takes longer."
+          help="Off, a film's extras are offered while the film copies, for you to tick the ones you want. On, they are always copied and filed beside the film, and ripping takes longer. With TheDiscDB on, they're sorted into featurettes, deleted scenes, trailers and so on."
         >
           <Switch label="Bonus features" checked={settings.extras} onChange={(extras) => save({ extras })} />
         </Row>

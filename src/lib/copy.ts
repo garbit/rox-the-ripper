@@ -1,7 +1,7 @@
 // Words for things the Rust side reports as codes.
 
 import { plural } from "./format";
-import type { Blocker, Job, ReviewReason, TvDoubt } from "./types";
+import type { Blocker, DiscItem, Job, ReviewReason, TvDoubt } from "./types";
 
 export const MAKEMKV_DOWNLOAD = "https://www.makemkv.com/download/";
 export const TMDB_KEY_PAGE = "https://www.themoviedb.org/settings/api";
@@ -125,4 +125,39 @@ export function tvDoubtCopy(doubt: TvDoubt): string {
     case "runtimes_unknown":
       return "TMDB lists no running times for these episodes, so the match couldn't be checked.";
   }
+}
+
+/** Words of a cut's name that are written small in the middle of a sentence; any other keeps its capital. */
+const CUT_WORDS = new Set(
+  (
+    "cut version edition release director's directors theatrical extended unrated uncut final special " +
+    "longer shorter original international ultimate alternate alternative restored remastered"
+  ).split(" "),
+);
+
+/** One other cut as it reads in a sentence: "a director's cut", "an extended edition", "another version". */
+function aCut(name: string): string {
+  const words = name
+    .trim()
+    .split(/\s+/)
+    .map((word) => (CUT_WORDS.has(word.toLowerCase().replace("’", "'")) ? word.toLowerCase() : word));
+  // Only a name that is already a thing ("Director's Cut") is said as it stands: "an Unrated" is not English.
+  if (!/^(cut|version|edition|release)$/.test(words[words.length - 1] ?? "")) return "another cut";
+  // "The Final Cut" has its article already.
+  if (words[0]?.toLowerCase() === "the") return ["the", ...words.slice(1)].join(" ");
+  if (words[0]?.toLowerCase() === "other") return ["another", ...words.slice(1)].join(" ");
+  const first = words[0] ?? "";
+  const an = /^[aeiou]/i.test(first) && !/^(uni|use|usu|eu|one)/i.test(first);
+  return `${an ? "an" : "a"} ${words.join(" ")}`;
+}
+
+/** What else a film's disc holds, for a sentence: "a director's cut and 3 bonus features". */
+export function alsoOnDiscWords(items: DiscItem[]): string {
+  const cuts = items.filter((item) => item.kind === "cut");
+  const extras = items.length - cuts.length;
+  const parts = [
+    cuts.length === 1 ? aCut(cuts[0]!.name) : cuts.length > 1 ? `${cuts.length} other cuts` : null,
+    extras > 0 ? plural(extras, "bonus feature") : null,
+  ];
+  return parts.filter(Boolean).join(" and ");
 }

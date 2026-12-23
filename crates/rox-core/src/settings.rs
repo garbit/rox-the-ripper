@@ -56,6 +56,10 @@ pub struct Settings {
     pub compress: bool,
     /// Rip a film's or season's bonus features too, filed in its extras folders.
     pub extras: bool,
+    /// Rip every cut of a film a disc holds, each filed as a version of it.
+    /// Off, only the film itself is ripped and its other cuts are offered
+    /// while it copies.
+    pub other_cuts: bool,
     /// Copy each DVD whole, decrypted, before reading it, and scan and rip
     /// from that copy. MakeMKV then works out the disc's keys once rather
     /// than twice, which saves ten minutes on some discs; but the whole disc
@@ -112,6 +116,7 @@ impl Default for Settings {
             open_tray_when_idle: true,
             compress: false,
             extras: false,
+            other_cuts: false,
             unlock_once: false,
             discdb: false,
             jellyfin_url: None,
@@ -239,6 +244,7 @@ mod tests {
         assert_eq!(settings.shows_dir, base.join("Shows"));
         assert!(!settings.compress);
         assert!(!settings.extras);
+        assert!(!settings.other_cuts);
         assert_eq!(settings.min_length_secs, DEFAULT_MIN_LENGTH_SECS);
     }
 
@@ -251,6 +257,7 @@ mod tests {
             tmdb_credential: Some("secret".into()),
             language: "en-GB".into(),
             compress: true,
+            other_cuts: true,
             ..Settings::default()
         };
 

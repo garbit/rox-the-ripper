@@ -39,6 +39,15 @@ rox-cli run              # identify, rip, file, open the tray
 rox-cli run --watch      # the same, disc after disc; Ctrl-C stops
 ```
 
+From a film's disc, `rox-cli run` copies the film alone: one cut of it, and
+no bonus features. It then lists what else the disc holds, under "Also on the
+disc, and not copied". Nothing can be ticked from the terminal. To have a
+film's other cuts or its bonus features copied with it every time, put
+`"other_cuts": true` or `"extras": true` in the settings file. To fetch them
+from a disc you have already ripped, set that and run the disc again: the
+film is found in the library and is not copied again, and only what is
+missing is copied and filed.
+
 The steps are also available one at a time:
 
 ```sh

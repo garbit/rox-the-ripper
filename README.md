@@ -52,6 +52,9 @@ These are the ones that matter most; [Using it](docs/usage.md) has the detail.
 - **Several drives at once.** A disc in each, each with its own progress.
 - **Only the tracks you want.** It keeps audio in your language and the
   film's original language, and subtitles in your language.
+- **The film first.** From a disc with several cuts of a film, one is copied
+  as the film. Its other cuts and bonus features are listed while it copies,
+  for you to tick; what you tick is copied before the tray opens.
 - **Checked before it is filed.** Each rip's running time is compared with
   the disc's, so a partial copy never reaches the library, and free space is
   checked before copying starts.
@@ -72,8 +75,8 @@ These are the ones that matter most; [Using it](docs/usage.md) has the detail.
   [OpenSubtitles](https://www.opensubtitles.com) to find the episodes.
   Optional, with your own free account, and nothing is sent until you ask.
 - **TheDiscDB lookup.** Optionally asks [TheDiscDB](https://thediscdb.com)
-  what each title is, to name discs with useless labels and file alternate
-  cuts as versions.
+  what each title is, to name discs with useless labels, tell the theatrical
+  cut from the others and name bonus features.
 
 ### Looking after the library
 

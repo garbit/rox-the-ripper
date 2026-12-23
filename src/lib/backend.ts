@@ -91,7 +91,11 @@ export interface Backend {
   registerMakemkv(key: string): Promise<void>;
 
   setPaused(paused: boolean): Promise<void>;
-  /** Stop the rip of one job, or every rip. */
+  /**
+   * Stop the rip of one job, or every rip. While the film is copying, the rip is deleted. Once it
+   * is copied and other things from its disc are being copied after it, only that stops: the film
+   * is kept and filed.
+   */
   cancelRip(jobId?: string): Promise<void>;
   /** Open a drive's tray, by MakeMKV's number; by default the one the status is about. */
   openTray(drive?: number): Promise<void>;
@@ -160,6 +164,13 @@ export interface Backend {
    * in review is filed at once.
    */
   setIfFiled(jobId: string, how: IfFilmFiled | null): Promise<void>;
+  /**
+   * While a film copies: say which of the other things on its disc (`Job.also_on_disc`) to copy
+   * after it, before the disc comes out. `titleIds` is the whole set wanted, so leaving one out
+   * unticks it; items already copying, copied or failed stay as they are. Rejects once the film's
+   * copy is over and nothing more can be added.
+   */
+  alsoCopy(jobId: string, titleIds: number[]): Promise<void>;
   /** Rip a disc that was passed over because its film is already filed: now, or when it is next put in. */
   ripAnyway(jobId: string): Promise<void>;
   /** Join a rip in review onto the end of the film already filed under its name. */
@@ -292,6 +303,7 @@ async function tauriBackend(): Promise<Backend> {
     joinOffer: (jobId) => invoke("join_offer", { jobId }),
     inTheWay: (jobId) => invoke("in_the_way", { jobId }),
     setIfFiled: (jobId, how) => invoke("set_if_filed", { jobId, how }),
+    alsoCopy: (jobId, titleIds) => invoke("also_copy", { jobId, titleIds }),
     ripAnyway: (jobId) => invoke("rip_anyway", { jobId }),
     joinPart: (jobId) => invoke("join_part", { jobId }),
     discardJob: (jobId) => invoke("discard_job", { jobId }),

@@ -105,6 +105,27 @@ export interface RippedTitle {
   target?: string | null;
 }
 
+/**
+ * Where something else on a film's disc stands: there to be had, ticked by a person, being
+ * copied now (after the film), copied, or tried and not copied.
+ */
+export type DiscItemState = "offered" | "wanted" | "copying" | "copied" | "failed";
+
+/** Something a film's disc holds besides the film, which is copied only when asked for. */
+export interface DiscItem {
+  /** MakeMKV's number for the title on the disc. */
+  title_id: number;
+  /** Another cut of the film, or a bonus feature. */
+  kind: "cut" | "extra";
+  /** "Director's Cut", "Making Of", "Extra 1". */
+  name: string;
+  /** For an extra TheDiscDB names: "Featurette", "Trailer", "Deleted scene". */
+  group?: string | null;
+  duration_secs: number | null;
+  size_bytes: number | null;
+  state: DiscItemState;
+}
+
 /** What to do with a title whose episode is already in the library. */
 export type IfFiled = "keep" | "replace";
 
@@ -181,6 +202,12 @@ export interface Job {
   if_filed?: IfFilmFiled | null;
   /** TheDiscDB's fingerprint of the disc, kept even with the lookup off. */
   disc_hash?: string | null;
+  /**
+   * What else a film's disc holds: its other cuts and bonus features, none of them copied unless
+   * ticked while the film copies. A later pass is under way exactly when one is `copying`, and
+   * the film is then safe.
+   */
+  also_on_disc?: DiscItem[];
 }
 
 /** What a person read off a TV disc or its box. */
@@ -299,6 +326,8 @@ export interface Progress {
   /** Bytes copied so far, and in all (unwanted titles a one-run rip copies count too). */
   bytes_done?: number | null;
   bytes_total?: number | null;
+  /** How long the latest run took to start copying: MakeMKV reads the disc afresh for every run. */
+  setup_secs?: number | null;
   /** When the window received this (milliseconds), set by the window itself. */
   received_at?: number;
 }
@@ -373,8 +402,10 @@ export interface Settings {
   tracks: { audio: AudioPolicy; subtitles: SubtitlePolicy };
   auto_eject: boolean;
   open_tray_when_idle: boolean;
-  /** Rip bonus features and file them beside the film. */
+  /** Always rip bonus features and file them beside the film; off, they are offered while it copies. */
   extras: boolean;
+  /** Always rip a film's other cuts and file them as versions of it; off, they are offered while it copies. */
+  other_cuts?: boolean;
   /** Copy each DVD whole first, so MakeMKV unlocks it once rather than twice. */
   unlock_once?: boolean;
   /** Look discs up on TheDiscDB by a fingerprint of their files. */

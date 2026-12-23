@@ -1,6 +1,7 @@
 import { jobName, percent } from "../lib/format";
 import { reviewQueue, useApp, type View } from "../lib/store";
 import type { Job, Progress, Status } from "../lib/types";
+import { copyingAfterFilm } from "./AlsoOnDisc";
 import { Icon, type IconName } from "./Icon";
 
 interface Item {
@@ -51,8 +52,20 @@ function nowLine(
     case "working": {
       const name = job ? jobName(job) : "disc";
       if (job?.state === "ripping" && progress?.fraction != null) {
+        // After the film, progress starts again for what is copied after it, so say what that is.
+        const after = copyingAfterFilm(job);
+        const what =
+          after.length === 0
+            ? ""
+            : after.every((item) => item.kind === "extra")
+              ? "Extras "
+              : after.every((item) => item.kind === "cut")
+                ? after.length === 1
+                  ? "Other cut "
+                  : "Other cuts "
+                : "Extras and cuts ";
         return {
-          text: `${percent(progress.fraction)} · ${name}`,
+          text: `${what}${percent(progress.fraction)} · ${name}`,
           tone: "busy",
           fraction: progress.fraction,
         };
