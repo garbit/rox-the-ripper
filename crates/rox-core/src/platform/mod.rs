@@ -347,6 +347,10 @@ pub async fn eject(device: Option<&str>) -> Result<(), EjectError> {
     eject_impl(device).await
 }
 
+/// Whether [`eject`] with no device named reaches every drive connected, a
+/// drive reading a disc among them. On macOS `drutil` does.
+pub const UNNAMED_EJECT_REACHES_EVERY_DRIVE: bool = cfg!(target_os = "macos");
+
 #[cfg(target_os = "macos")]
 async fn eject_impl(device: Option<&str>) -> Result<(), EjectError> {
     // Without a drive named, `drutil` acts on every drive connected: with
@@ -530,6 +534,10 @@ pub struct OpticalDrive {
     pub id: String,
     /// The disc it has finished loading, if any.
     pub disc: Option<OpticalDisc>,
+    /// The registry id of a disc it has begun to load that has no device
+    /// node yet. The system's view counts the disc already, so a look that
+    /// lands in between must not take the drive to be empty.
+    pub loading: Option<String>,
 }
 
 /// A disc the system has finished loading.
@@ -584,14 +592,19 @@ fn drives_in_registry(listing: &str) -> Vec<OpticalDrive> {
         let (Some(reading), Some(drive)) = (reading, drives.last_mut()) else {
             return;
         };
-        if let Some(node) = reading
-            .node
-            .filter(|_| reading.whole && drive.disc.is_none())
-        {
-            drive.disc = Some(OpticalDisc {
-                id: reading.id,
-                device: format!("/dev/r{node}"),
-            });
+        if !reading.whole || drive.disc.is_some() {
+            return;
+        }
+        match reading.node {
+            Some(node) => {
+                drive.disc = Some(OpticalDisc {
+                    id: reading.id,
+                    device: format!("/dev/r{node}"),
+                });
+            }
+            None => {
+                drive.loading.get_or_insert(reading.id);
+            }
         }
     }
 
@@ -614,7 +627,11 @@ fn drives_in_registry(listing: &str) -> Vec<OpticalDrive> {
                 .trim()
                 .to_owned();
             if class == "IOSCSIPeripheralDeviceType05" {
-                drives.push(OpticalDrive { id, disc: None });
+                drives.push(OpticalDrive {
+                    id,
+                    disc: None,
+                    loading: None,
+                });
             } else if MEDIA.contains(&class) {
                 reading = Some(Reading {
                     id,
@@ -651,47 +668,96 @@ pub fn same_disc_node(a: &str, b: &str) -> bool {
     plain(a) == plain(b)
 }
 
+/// What the system calls a disc, going by where it has mounted it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiscLabel {
+    /// Not mounted yet, so not named yet.
+    NotMounted,
+    /// Mounted, under a name that may not be what MakeMKV calls the disc.
+    Doubtful,
+    /// Its volume label, which is what MakeMKV calls it too.
+    Named(String),
+}
+
 /// The volume label of the disc in `device` (as MakeMKV names it), which is
 /// also what MakeMKV calls the disc: read from where the system has mounted
-/// it, so nothing is asked of the drive. `None` until it is mounted.
-pub async fn disc_label(device: &str) -> Option<String> {
+/// it, so nothing is asked of the drive.
+pub async fn disc_label(device: &str) -> DiscLabel {
     label_impl(device).await
 }
 
 #[cfg(target_os = "macos")]
-async fn label_impl(device: &str) -> Option<String> {
-    let output = Command::new("mount").output().await.ok()?;
+async fn label_impl(device: &str) -> DiscLabel {
+    let Ok(output) = Command::new("mount").output().await else {
+        return DiscLabel::NotMounted;
+    };
     let device = device.replace("/dev/rdisk", "/dev/disk");
-    label_in_mounts(&String::from_utf8_lossy(&output.stdout), &device)
+    label_in_mounts(
+        &String::from_utf8_lossy(&output.stdout),
+        &device,
+        |folder| folder.exists(),
+    )
 }
 
 #[cfg(not(target_os = "macos"))]
-async fn label_impl(_device: &str) -> Option<String> {
-    None
+async fn label_impl(_device: &str) -> DiscLabel {
+    DiscLabel::NotMounted
 }
 
 /// The label of the disc `device` going by macOS's `mount` output: the name
 /// of the folder it is mounted at. A second volume of the same name is
 /// mounted as `NAME 1`, so a number after a space is dropped when the plain
-/// name is mounted as well.
+/// name is another disc's. Doubtful when the name cannot be trusted to be
+/// MakeMKV's too: the plain name taken by something else (a share, or a
+/// folder left behind), when `NAME 1` may be either; or a folder outside
+/// `/Volumes`. MakeMKV is asked then. `exists` says whether a folder is
+/// there.
 #[cfg(any(target_os = "macos", test))]
-fn label_in_mounts(table: &str, device: &str) -> Option<String> {
-    let mounted = find_mount(table, device)?;
+fn label_in_mounts(table: &str, device: &str, exists: impl Fn(&Path) -> bool) -> DiscLabel {
+    let Some(mounted) = find_mount(table, device) else {
+        return DiscLabel::NotMounted;
+    };
     let name = mounted
         .strip_prefix("/Volumes")
-        .ok()?
-        .to_str()
-        .filter(|name| !name.is_empty() && !name.contains('/'))?;
+        .ok()
+        .and_then(Path::to_str)
+        .filter(|name| !name.is_empty() && !name.contains('/'));
+    let Some(name) = name else {
+        return DiscLabel::Doubtful;
+    };
     let numbered = name
         .rsplit_once(' ')
         .filter(|(_, number)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
-    if let Some((plain, _)) = numbered {
-        let taken = format!(" on /Volumes/{plain} (");
-        if table.lines().any(|line| line.contains(&taken)) {
-            return Some(plain.to_owned());
+    let Some((plain, _)) = numbered else {
+        return DiscLabel::Named(name.to_owned());
+    };
+    let folder = Path::new("/Volumes").join(plain);
+    let holder = table.lines().find_map(|line| {
+        let (source, rest) = line.split_once(" on ")?;
+        let (target, options) = rest.rsplit_once(" (")?;
+        (Path::new(target) == folder).then_some((source, options))
+    });
+    match holder {
+        // Another disc of that name: this one was numbered for it.
+        Some((source, options)) if source != device && on_a_disc(source, options) => {
+            DiscLabel::Named(plain.to_owned())
         }
+        Some(_) => DiscLabel::Doubtful,
+        None if exists(&folder) => DiscLabel::Doubtful,
+        // Nothing has the plain name, so the number is the disc's own.
+        None => DiscLabel::Named(name.to_owned()),
     }
-    Some(name.to_owned())
+}
+
+/// Whether a `mount` line's source and options are a whole disc's, mounted
+/// with a disc's own file system, rather than a share's or a partition's.
+#[cfg(any(target_os = "macos", test))]
+fn on_a_disc(source: &str, options: &str) -> bool {
+    let whole = source
+        .strip_prefix("/dev/disk")
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
+    let kind = options.split([',', ')']).next().unwrap_or("").trim();
+    whole && matches!(kind, "udf" | "cd9660" | "cddafs")
 }
 
 /// Whether a disc is in the drive `device` (as MakeMKV names it), where that
@@ -1119,10 +1185,12 @@ mod tests {
                 OpticalDrive {
                     id: "0x10034ff61".to_owned(),
                     disc: disc("0x10034ffea", "/dev/rdisk6"),
+                    loading: None,
                 },
                 OpticalDrive {
                     id: "0x10034ff29".to_owned(),
                     disc: disc("0x100350b70", "/dev/rdisk5"),
+                    loading: None,
                 },
             ]
         );
@@ -1139,7 +1207,24 @@ mod tests {
         assert!(drives[0].disc.is_some());
         assert_eq!(drives[1].id, "0x10034ff29");
         assert_eq!(drives[1].disc, None);
+        assert_eq!(drives[1].loading, None);
         assert_eq!(drives_in_registry(""), []);
+    }
+
+    #[test]
+    fn a_disc_with_no_node_yet_is_still_loading() {
+        // The media entry is attached before it is given its `BSD Name`.
+        let listing: String = TWO_DRIVES
+            .lines()
+            .filter(|line| !line.contains("\"disk5\""))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let drives = drives_in_registry(&listing);
+        assert_eq!(drives[1].disc, None);
+        assert_eq!(drives[1].loading.as_deref(), Some("0x100350b70"));
+        // The drive with its disc named is not loading anything.
+        assert!(drives[0].disc.is_some());
+        assert_eq!(drives[0].loading, None);
     }
 
     #[test]
@@ -1175,15 +1260,51 @@ mod tests {
 /dev/disk8 on /Volumes/SEASON 2 (udf, local, nodev, nosuid, read-only, noowners)
 //user@nas/media on /Volumes/media (smbfs, nodev, nosuid, mounted by user)
 ";
-        let label = |device| label_in_mounts(table, device);
-        assert_eq!(label("/dev/disk6").as_deref(), Some("ALIEN_WW"));
-        assert_eq!(label("/dev/disk7").as_deref(), Some("DVD_VIDEO"));
+        let label = |device| label_in_mounts(table, device, |_| false);
+        let named = |name: &str| DiscLabel::Named(name.to_owned());
+        assert_eq!(label("/dev/disk6"), named("ALIEN_WW"));
+        assert_eq!(label("/dev/disk7"), named("DVD_VIDEO"));
         // The second disc of that name was mounted with a number after it.
-        assert_eq!(label("/dev/disk5").as_deref(), Some("DVD_VIDEO"));
+        assert_eq!(label("/dev/disk5"), named("DVD_VIDEO"));
         // A number that is part of the name stays.
-        assert_eq!(label("/dev/disk8").as_deref(), Some("SEASON 2"));
-        assert_eq!(label("/dev/disk9"), None, "not mounted yet");
-        assert_eq!(label("/dev/disk3s1s1"), None, "not a disc's own folder");
+        assert_eq!(label("/dev/disk8"), named("SEASON 2"));
+        assert_eq!(label("/dev/disk9"), DiscLabel::NotMounted);
+        // Mounted, but not at a disc's own folder.
+        assert_eq!(label("/dev/disk3s1s1"), DiscLabel::Doubtful);
+    }
+
+    #[test]
+    fn a_numbered_name_is_not_trusted_unless_another_disc_has_the_plain_one() {
+        let table = "\
+/dev/disk5 on /Volumes/ALIEN 3 (udf, local, nodev, nosuid, read-only, noowners)
+/dev/disk6 on /Volumes/ALIEN (1979) (udf, local, nodev, nosuid, read-only, noowners)
+/dev/disk7 on /Volumes/DVD_VIDEO 1 (udf, local, nodev, nosuid, read-only, noowners)
+/dev/disk8 on /Volumes/MEDIA 2 (udf, local, nodev, nosuid, read-only, noowners)
+//user@nas/media on /Volumes/MEDIA (smbfs, nodev, nosuid, mounted by user)
+";
+        let nothing_left = |_: &Path| false;
+        let named = |name: &str| DiscLabel::Named(name.to_owned());
+        // A neighbour whose name only starts the same is no reason.
+        assert_eq!(
+            label_in_mounts(table, "/dev/disk5", nothing_left),
+            named("ALIEN 3")
+        );
+        // A folder left behind under the plain name, not a disc: the disc
+        // may be called either, so MakeMKV is asked.
+        let left_behind = |folder: &Path| folder == Path::new("/Volumes/DVD_VIDEO");
+        assert_eq!(
+            label_in_mounts(table, "/dev/disk7", left_behind),
+            DiscLabel::Doubtful
+        );
+        assert_eq!(
+            label_in_mounts(table, "/dev/disk7", nothing_left),
+            named("DVD_VIDEO 1")
+        );
+        // A share holding the plain name is not a disc either.
+        assert_eq!(
+            label_in_mounts(table, "/dev/disk8", nothing_left),
+            DiscLabel::Doubtful
+        );
     }
 
     #[test]
