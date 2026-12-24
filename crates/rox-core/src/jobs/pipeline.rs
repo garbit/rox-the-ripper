@@ -29,7 +29,7 @@ use crate::library::{
 };
 use crate::makemkv::{
     self, DiscScan, Drive, MakeMkv, ProgressEvent, RipSummary, SelectionContext, Source, Title,
-    TitleSelection, selection_rule,
+    TitleSelection, clips_of, selection_rule,
 };
 use crate::media::{MediaInfo, ProbeError};
 use crate::platform::{self, EjectError};
@@ -1730,33 +1730,6 @@ fn source_ends(title: &Title, ending: &str) -> bool {
         .source_file
         .as_deref()
         .is_some_and(|source| source.trim().to_ascii_lowercase().ends_with(ending))
-}
-
-/// The longest run of clips a segment map may give as a range before it is
-/// taken to be something other than a list of clips.
-const MAX_CLIP_RANGE: u32 = 10_000;
-
-/// The clips a Blu-ray title plays, in order, from its segment map
-/// (`800,512-514`). `None` for a title that names no playlist or clip of
-/// its own, as on a DVD, and for a map that is missing or cannot be read.
-fn clips_of(title: &Title) -> Option<Vec<u32>> {
-    title.source_file.as_ref()?;
-    let mut clips = Vec::new();
-    for part in title.segments_map.as_deref()?.split(',') {
-        let part = part.trim_matches(|c: char| c.is_whitespace() || c == '(' || c == ')');
-        let (first, last) = match part.split_once('-') {
-            Some((first, last)) => (first.trim().parse().ok()?, last.trim().parse().ok()?),
-            None => {
-                let clip: u32 = part.parse().ok()?;
-                (clip, clip)
-            }
-        };
-        if last < first || last - first > MAX_CLIP_RANGE {
-            return None;
-        }
-        clips.extend(first..=last);
-    }
-    (!clips.is_empty()).then_some(clips)
 }
 
 /// Which titles to rip, and a reason for review if the disc's shape alone

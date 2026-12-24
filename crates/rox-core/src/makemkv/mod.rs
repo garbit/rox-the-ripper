@@ -11,7 +11,7 @@ pub mod robot;
 pub mod runner;
 pub mod selection;
 
-pub use model::{DiscScan, Drive, DriveState, Message, Stream, Title};
+pub use model::{DiscScan, Drive, DriveState, Message, Stream, Title, clips_of};
 pub use runner::{
     DEFAULT_MIN_LENGTH_SECS, Error, MakeMkv, ProgressEvent, RipSummary, Source, TitleSelection,
 };

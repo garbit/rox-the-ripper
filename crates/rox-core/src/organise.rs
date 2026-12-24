@@ -226,6 +226,7 @@ impl<M: Metadata + TvMetadata> Planner<'_, M> {
                     // Earlier rips carry no segment map, so duplicates and
                     // play-all titles are judged on length and size alone.
                     segments_map: None,
+                    clips: None,
                     order: file.title_index.unwrap_or(index as u32),
                 })
             })

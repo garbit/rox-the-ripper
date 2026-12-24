@@ -6354,6 +6354,7 @@ fn episode_titles(ripped: &[&RippedTitle]) -> Vec<EpisodeTitle> {
             duration_secs: t.duration_secs.unwrap_or(0),
             size_bytes: t.size_bytes,
             segments_map: None,
+            clips: None,
             order: t.title_id,
         })
         .collect();
