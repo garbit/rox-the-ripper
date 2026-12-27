@@ -178,6 +178,22 @@
   background: var(--warn-solid);
 }
 
+/* A newer version is out: above the drive's strip, on every screen. */
+.now--update {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.now--update:hover {
+  color: var(--accent);
+  filter: brightness(1.05);
+}
+
+.now--update + .now {
+  margin-top: 6px;
+}
+
 .now__text {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1539,6 +1555,41 @@
 
 .about section p + p {
   margin-top: 8px;
+}
+
+/* About: updates. */
+.update {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.update--new {
+  border-color: transparent;
+  background: var(--accent-soft);
+}
+
+.update--failed {
+  border-color: transparent;
+  background: var(--err-soft);
+}
+
+.update__text {
+  color: var(--text-2);
+}
+
+.update__text strong {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.update__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
 }
 
 .about__legal {

@@ -15,5 +15,8 @@ fn main() {
         let _ = fs::create_dir_all(&dist);
         let _ = fs::write(dist.join("index.html"), page);
     }
+    // A release build is told its full version (with a release candidate's
+    // suffix) by `scripts/release/build.sh`; see `updates::current_version`.
+    println!("cargo:rerun-if-env-changed=ROX_RELEASE_VERSION");
     tauri_build::build();
 }

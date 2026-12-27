@@ -33,6 +33,7 @@ import type {
   Snapshot,
   UndoReport,
   SubtitleAllowance,
+  UpdateStatus,
 } from "./types";
 
 /** The legal notice, and whether this version's has been accepted. */
@@ -222,6 +223,14 @@ export interface Backend {
   openUrl(url: string): Promise<void>;
   notify(title: string, body: string): Promise<void>;
   appVersion(): Promise<string>;
+  /** Where updating has got to now; `onChange` hears every change after. */
+  subscribeUpdates(onChange: (status: UpdateStatus) => void): Promise<UpdateStatus>;
+  /** Look for a newer version now. The answer arrives through `subscribeUpdates`. */
+  checkForUpdates(): Promise<void>;
+  /** Download the update found and install it once no disc is being ripped. */
+  installUpdate(): Promise<void>;
+  /** Stop waiting for a rip to finish before updating. */
+  cancelUpdate(): Promise<void>;
 }
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
@@ -233,12 +242,11 @@ export const demo = import.meta.env.MODE === "demo";
 export const onMac = /Mac/.test(navigator.platform || navigator.userAgent);
 
 async function tauriBackend(): Promise<Backend> {
-  const [{ invoke, Channel }, dialog, opener, notification, app] = await Promise.all([
+  const [{ invoke, Channel }, dialog, opener, notification] = await Promise.all([
     import("@tauri-apps/api/core"),
     import("@tauri-apps/plugin-dialog"),
     import("@tauri-apps/plugin-opener"),
     import("@tauri-apps/plugin-notification"),
-    import("@tauri-apps/api/app"),
   ]);
 
   // Ask once; a refusal just means no banners.
@@ -360,7 +368,16 @@ async function tauriBackend(): Promise<Backend> {
     async notify(title, body) {
       if (await notifyAllowed()) notification.sendNotification({ title, body });
     },
-    appVersion: () => app.getVersion(),
+    // Not the bundle's version, which leaves out a release candidate's suffix.
+    appVersion: () => invoke("app_version"),
+    subscribeUpdates(onChange) {
+      const channel = new Channel<UpdateStatus>();
+      channel.onmessage = onChange;
+      return invoke<UpdateStatus>("subscribe_updates", { channel });
+    },
+    checkForUpdates: () => invoke("check_for_updates"),
+    installUpdate: () => invoke("install_update"),
+    cancelUpdate: () => invoke("cancel_update"),
   };
 }
 

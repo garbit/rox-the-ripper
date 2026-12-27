@@ -4,6 +4,8 @@
 //! its events to the window, and turns each command from the window into one
 //! call on the engine.
 
+mod updates;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -127,6 +129,8 @@ struct App {
     reading: tokio::sync::Mutex<()>,
     /// How many reads of the library have begun.
     reads_begun: AtomicU64,
+    /// Newer versions of the app, and installing one.
+    updates: updates::Updates,
 }
 
 impl App {
@@ -334,6 +338,40 @@ fn subscribe(app: State<'_, App>, channel: Channel<Event>) -> Snapshot {
         }
     });
     snapshot
+}
+
+/// This build's version, with a release candidate's suffix.
+#[tauri::command]
+fn app_version() -> &'static str {
+    updates::current_version()
+}
+
+/// Where updating has got to now, and every change from now on.
+#[tauri::command]
+fn subscribe_updates(
+    app: State<'_, App>,
+    channel: Channel<updates::UpdateStatus>,
+) -> updates::UpdateStatus {
+    app.updates.subscribe(channel)
+}
+
+/// Look for a newer version now, because a person asked.
+#[tauri::command]
+async fn check_for_updates(handle: AppHandle) {
+    updates::check(&handle, true).await;
+}
+
+/// Download and install the update found, once no disc is being ripped.
+/// Returns at once: progress arrives through `subscribe_updates`.
+#[tauri::command]
+fn install_update(handle: AppHandle) {
+    tauri::async_runtime::spawn(async move { updates::install(&handle).await });
+}
+
+/// Stop waiting for a rip to finish before updating.
+#[tauri::command]
+fn cancel_update(handle: AppHandle) {
+    updates::cancel(&handle);
 }
 
 /// Something went wrong in the window's own code. Put it in the app's log,
@@ -1664,6 +1702,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(App {
             engine: engine.clone(),
             host,
@@ -1677,6 +1716,7 @@ pub fn run() {
             filling: tokio::sync::Mutex::new(()),
             reading: tokio::sync::Mutex::new(()),
             reads_begun: AtomicU64::new(0),
+            updates: updates::Updates::default(),
         })
         .menu(menu)
         .on_menu_event(|app, event| {
@@ -1691,12 +1731,26 @@ pub fn run() {
                 quit_when_sure(window.app_handle());
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
             // Nothing touches a drive until this version's legal notice has
             // been accepted; until then the window shows only the notice.
             let state = app.state::<App>();
             if legal::is_accepted(&state.legal_path) {
                 state.start_engine();
+            }
+            // Look for a newer version now and then, unless told not to. A
+            // development build or the test copy has nothing to update to.
+            if !cfg!(debug_assertions) && !test_copy {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(updates::FIRST_CHECK_AFTER).await;
+                    loop {
+                        if handle.state::<App>().engine.settings().check_for_updates {
+                            updates::check(&handle, false).await;
+                        }
+                        tokio::time::sleep(updates::CHECK_EVERY).await;
+                    }
+                });
             }
             Ok(())
         })
@@ -1764,6 +1818,11 @@ pub fn run() {
             library_catalogue,
             library_remembered,
             library_fill_details,
+            app_version,
+            subscribe_updates,
+            check_for_updates,
+            install_update,
+            cancel_update,
         ])
         .build(context)
         .expect("the app could not start");
@@ -1779,16 +1838,20 @@ pub fn run() {
             quit_when_sure(app);
         }
         if let RunEvent::Exit = event {
-            // Stop `makemkvcon` with the app: left running, it would keep the
-            // drive busy with nothing listening to it.
-            let state = app.state::<App>();
-            state.engine.shutdown();
-            let running = state.running.lock().ok().and_then(|mut slot| slot.take());
-            if let Some(running) = running {
-                tauri::async_runtime::block_on(async {
-                    let _ = tokio::time::timeout(SHUTDOWN_GRACE, running).await;
-                });
-            }
+            shut_down(app);
         }
     });
+}
+
+/// Stop `makemkvcon` with the app: left running, it would keep the drive
+/// busy with nothing listening to it.
+fn shut_down(app: &AppHandle) {
+    let state = app.state::<App>();
+    state.engine.shutdown();
+    let running = state.running.lock().ok().and_then(|mut slot| slot.take());
+    if let Some(running) = running {
+        tauri::async_runtime::block_on(async {
+            let _ = tokio::time::timeout(SHUTDOWN_GRACE, running).await;
+        });
+    }
 }

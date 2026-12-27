@@ -28,6 +28,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      # With a release candidate's suffix: what the app is told it is.
+      full: ${{ steps.version.outputs.full }}
     steps:
       - uses: actions/checkout@v5
       # The tag, Cargo.toml and package.json must all state the same version
@@ -40,6 +42,11 @@ jobs:
             version=$(scripts/release/check-version.sh)
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "full=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "full=$version" >> "$GITHUB_OUTPUT"
+          fi
 
   build:
     name: Build (${{ matrix.platform }})
@@ -97,6 +104,13 @@ jobs:
         env:
           # AppImage tools run without FUSE.
           APPIMAGE_EXTRACT_AND_RUN: 1
+          ROX_RELEASE_VERSION: ${{ needs.version.outputs.full }}
+          # Signs the downloads the app updates itself from. A tag is not
+          # built without it: a release the app cannot update from would
+          # strand everyone on it.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          REQUIRE_UPDATE_SIGNING: ${{ github.ref_type == 'tag' && '1' || '' }}
           # macOS signing and notarisation. Until these secrets exist the app
           # is signed ad hoc and not notarised.
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -128,6 +142,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.version.outputs.version }}
+      FULL_VERSION: ${{ needs.version.outputs.full }}
       TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v5
@@ -136,6 +151,10 @@ jobs:
           pattern: release-*
           path: release-assets
           merge-multiple: true
+
+      # Tells the app what this release is and where its signed downloads are.
+      - name: Update manifest
+        run: scripts/release/updater-manifest.sh "$FULL_VERSION" "$TAG" release-assets
 
       - name: Checksums
         working-directory: release-assets

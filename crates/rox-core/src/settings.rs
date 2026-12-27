@@ -94,6 +94,11 @@ pub struct Settings {
     /// Set once first-run setup has been finished in the desktop app. Until
     /// then the app does not touch the drive.
     pub setup_done: bool,
+    /// Let the desktop app look for a newer version now and then. It only
+    /// says so: nothing is downloaded until the person asks.
+    pub check_for_updates: bool,
+    /// Offer pre-releases (release candidates) as updates too.
+    pub prerelease_updates: bool,
 }
 
 impl Default for Settings {
@@ -129,6 +134,8 @@ impl Default for Settings {
             opensubtitles_username: None,
             opensubtitles_password: None,
             setup_done: false,
+            check_for_updates: true,
+            prerelease_updates: false,
         }
     }
 }

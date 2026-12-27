@@ -30,6 +30,10 @@
 // and `shut` refuses every tick, as the app does once it is too late.
 // Add `&server=plex` to start with files named for Plex and a Plex server
 // connected; signing in with Plex in the mock always finds two servers.
+// Add `&update=` for the app's own updates: `available` (a newer version is
+// out from the start), `none` (checking finds nothing), `noinstall` (one is
+// out but this copy cannot install it), `failed` (downloading it fails), or
+// `busy` (it waits for a rip to finish). Without it, checking finds one.
 
 import { demo, type Backend } from "./backend";
 import bunny from "./mock-posters/bunny.jpg";
@@ -61,6 +65,7 @@ import type {
   Status,
   SubtitleAllowance,
   SubtitleStep,
+  UpdateStatus,
 } from "./types";
 
 const HOME = "/Users/sam";
@@ -311,6 +316,24 @@ export function mockBackend(): Backend {
   const later = <T>(value: T, ms = 120) =>
     new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
 
+  const UPDATE_PAGE = "https://github.com/garbit/rox-the-ripper/releases/tag/v0.2.0";
+  const updateMode = new URLSearchParams(window.location.search).get("update");
+  const updateOffer = (): UpdateStatus => ({
+    state: "available",
+    version: "0.2.0",
+    notes_url: UPDATE_PAGE,
+    can_install: updateMode !== "noinstall",
+  });
+  let updateNow: UpdateStatus =
+    updateMode === "available" || updateMode === "noinstall" || updateMode === "failed" || updateMode === "busy"
+      ? updateOffer()
+      : { state: "idle", checked_at: null };
+  const updateListeners: ((status: UpdateStatus) => void)[] = [];
+  const setUpdate = (status: UpdateStatus) => {
+    updateNow = status;
+    for (const listener of updateListeners) listener(status);
+  };
+
   const plex = new URLSearchParams(window.location.search).get("server") === "plex";
   let plexPolls = 0;
   let settings: Settings = {
@@ -340,6 +363,8 @@ export function mockBackend(): Backend {
     opensubtitles_username: null,
     opensubtitles_password: null,
     setup_done: true,
+    check_for_updates: true,
+    prerelease_updates: false,
   };
   let moviesReady = true;
   let showsReady = true;
@@ -2049,6 +2074,45 @@ export function mockBackend(): Backend {
     openUrl: (url) => later(console.info("open", url)),
     notify: (title, body) => later(console.info("notify", title, body)),
     appVersion: () => later("0.1.0"),
+    subscribeUpdates: (onChange) => {
+      updateListeners.push(onChange);
+      return later(updateNow);
+    },
+    checkForUpdates: async () => {
+      setUpdate({ state: "checking" });
+      await later(undefined, 900);
+      setUpdate(
+        updateMode === "none"
+          ? { state: "idle", checked_at: Math.floor(Date.now() / 1000) }
+          : updateOffer(),
+      );
+    },
+    installUpdate: async () => {
+      if (updateNow.state !== "available" && updateNow.state !== "failed") return;
+      const version = "0.2.0";
+      const total = 18_400_000;
+      for (let downloaded = 0; downloaded <= total; downloaded += total / 10) {
+        setUpdate({ state: "downloading", version, downloaded, total });
+        await later(undefined, 300);
+        if (updateMode === "failed" && downloaded > total / 2) {
+          setUpdate({
+            state: "failed",
+            message: `Could not download version ${version}: the connection was closed.`,
+            version,
+            notes_url: UPDATE_PAGE,
+          });
+          return;
+        }
+      }
+      if (updateMode === "busy") {
+        setUpdate({ state: "waiting", version });
+        return;
+      }
+      setUpdate({ state: "installing", version });
+    },
+    cancelUpdate: async () => {
+      if (updateNow.state === "waiting") setUpdate(updateOffer());
+    },
     // The website's demo has no file to show.
     licencesFile: () =>
       later(demo ? null : "/Applications/RoxTheRipper.app/Contents/Resources/THIRD-PARTY-LICENSES.txt"),

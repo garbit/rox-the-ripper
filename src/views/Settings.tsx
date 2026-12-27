@@ -288,6 +288,35 @@ export function Settings() {
         <Webhook />
       </Group>
 
+      <Group title="Updates">
+        <Row
+          label="Look for updates"
+          help="Now and then RoxTheRipper asks GitHub whether a newer version is out, and tells you. Nothing is downloaded until you choose to update."
+        >
+          <Switch
+            label="Look for updates"
+            checked={settings.check_for_updates ?? true}
+            onChange={(check_for_updates) => save({ check_for_updates })}
+          />
+        </Row>
+        <Row
+          label="Include pre-releases"
+          help="Also offer release candidates: trial builds of the next version, which can have problems the release fixes."
+        >
+          <Switch
+            label="Include pre-releases"
+            checked={settings.prerelease_updates ?? false}
+            onChange={(prerelease_updates) =>
+              void action.run(async () => {
+                await saveSettings({ prerelease_updates });
+                // What counts as newer has changed.
+                await backend.checkForUpdates();
+              })
+            }
+          />
+        </Row>
+      </Group>
+
       <Group title="MakeMKV">
         <Row
           label="Program"

@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { errorText, loadBackend, type Backend } from "./backend";
-import type { AppEvent, Job, Preflight, Progress, Settings, Status, SubtitleStep } from "./types";
+import type { AppEvent, Job, Preflight, Progress, Settings, Status, SubtitleStep, UpdateStatus } from "./types";
 
 export type View = "rip" | "review" | "history" | "organise" | "library" | "setup" | "settings" | "about";
 
@@ -95,6 +95,8 @@ interface App {
   useMoviesFolder(path: string, create: boolean): Promise<void>;
   useShowsFolder(path: string, create: boolean): Promise<void>;
   refreshPreflight(): Promise<void>;
+  /** Where updating the app has got to. */
+  update: UpdateStatus;
 }
 
 const AppContext = createContext<App | null>(null);
@@ -228,6 +230,25 @@ function Ready({
     [backend, refreshPreflight],
   );
 
+  const [update, setUpdate] = useState<UpdateStatus>({ state: "idle", checked_at: null });
+  useEffect(() => {
+    let live = true;
+    // A change can arrive before the answer does, and is newer than it.
+    let heard = false;
+    backend
+      .subscribeUpdates((status) => {
+        heard = true;
+        if (live) setUpdate(status);
+      })
+      .then(
+        (now) => live && !heard && setUpdate(now),
+        () => undefined,
+      );
+    return () => {
+      live = false;
+    };
+  }, [backend]);
+
   // Coming back from installing MakeMKV or plugging a drive in: look again.
   useEffect(() => {
     const onFocus = () => {
@@ -249,8 +270,9 @@ function Ready({
       useMoviesFolder,
       useShowsFolder,
       refreshPreflight,
+      update,
     }),
-    [state, backend, view, focusJob, go, saveSettings, useMoviesFolder, useShowsFolder, refreshPreflight],
+    [state, backend, view, focusJob, go, saveSettings, useMoviesFolder, useShowsFolder, refreshPreflight, update],
   );
   return <AppContext.Provider value={app}>{children}</AppContext.Provider>;
 }

@@ -27,6 +27,9 @@
         },
         {
           "url": "https://www.opensubtitles.com/*"
+        },
+        {
+          "url": "https://github.com/garbit/rox-the-ripper/releases/*"
         }
       ]
     }

@@ -3,6 +3,7 @@ import { Icon } from "../components/Icon";
 import { Notice } from "../components/LegalGate";
 import type { LegalStatus } from "../lib/backend";
 import { Page } from "../components/ui";
+import { UpdatePanel } from "../components/Updates";
 import { useApp } from "../lib/store";
 
 export function About() {
@@ -33,6 +34,8 @@ export function About() {
             <p className="muted">{version ? `Version ${version}` : " "}</p>
           </div>
         </div>
+
+        <UpdatePanel />
 
         <p>
           Feed it DVDs and Blu-rays; get a tidy Jellyfin or Plex library. RoxTheRipper rips each disc with your copy
@@ -93,7 +96,8 @@ export function About() {
           <h3>Licence</h3>
           <p>
             RoxTheRipper is open-source software under the MIT licence; the legal notice above adds to it.
-            It collects nothing about you or your discs. RoxTheRipper is independent and is not affiliated with or
+            It collects nothing about you or your discs. When it looks for a newer version it asks GitHub,
+            where its releases are published, and sends nothing else. RoxTheRipper is independent and is not affiliated with or
             endorsed by MakeMKV, Jellyfin, Plex, TMDB or any film studio or rights holder.
           </p>
           <p>

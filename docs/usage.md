@@ -207,6 +207,6 @@ and Linux build but are untested. Expect rough edges.
 
 - Optional compression after ripping (the setting exists but does nothing
   yet).
-- Updating itself, and signed, notarised downloads.
+- Signed, notarised downloads for macOS and Windows.
 - Renaming a whole library from one media server's style to the other's.
 - Testing on Windows and Linux.

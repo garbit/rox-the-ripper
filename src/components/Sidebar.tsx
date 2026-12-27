@@ -3,6 +3,7 @@ import { reviewQueue, useApp, type View } from "../lib/store";
 import type { Job, Progress, Status } from "../lib/types";
 import { copyingAfterFilm } from "./AlsoOnDisc";
 import { Icon, type IconName } from "./Icon";
+import { updateLine } from "./Updates";
 
 interface Item {
   view: View;
@@ -124,7 +125,8 @@ function filingLine(jobs: Job[], progress: Record<string, Progress>): { text: st
 }
 
 export function Sidebar() {
-  const { state, view, go } = useApp();
+  const { state, view, go, update } = useApp();
+  const updating = updateLine(update);
   const waiting = reviewQueue(state.jobs).length;
   const setupNeeded = state.preflight != null && !state.preflight.ready;
 
@@ -167,6 +169,12 @@ export function Sidebar() {
         <ul>{MAIN.map(link)}</ul>
         <ul className="nav__foot">{FOOT.map(link)}</ul>
       </nav>
+      {updating && (
+        <button type="button" className="now now--update" onClick={() => go("about")} title="Go to About">
+          <Icon name="download" size={13} />
+          <span className="now__text">{updating}</span>
+        </button>
+      )}
       {filing && (
         <button type="button" className="now now--busy now--filing" onClick={() => go("rip")} title="Go to Rip">
           <span className="now__light" aria-hidden="true" />

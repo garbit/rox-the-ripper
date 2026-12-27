@@ -105,9 +105,12 @@ there first.
 2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
 
 To put out a release candidate first, leave the version as it is and push a
-tag with a suffix, such as `v0.2.0-rc.1`. It is built as version 0.2.0 and
+tag with a suffix, such as `v0.2.0-rc.1`. Its downloads are named and
+packaged as version 0.2.0, but the app inside knows it is `0.2.0-rc.1`: it
+shows that in About, and updates from it to the release itself. It is
 published as a pre-release, which GitHub does not count as the latest
-release, so the Download links keep pointing at the last full one.
+release, so the Download links keep pointing at the last full one, and only
+people who turned on **Include pre-releases** in Settings are offered it.
 
 The workflow then builds the downloads on GitHub's macOS, Windows and Linux
 machines: a universal DMG, a Windows installer, Linux AppImage, `.deb` and
@@ -132,6 +135,30 @@ of every Rust crate and JavaScript package built in, as
 About in the app shows where it is. A crate under a licence that
 `about.toml` does not accept stops the build, so add a licence there only
 after reading it.
+
+### Updates
+
+The app updates itself from GitHub's releases (see `src-tauri/src/updates.rs`).
+Each download it can update from is signed with a private key, and the app
+holds the public half, in `src-tauri/updater-key.pub`, and installs nothing
+that does not match it. Every release also carries `latest.json`, written by
+`scripts/release/updater-manifest.sh`, naming those downloads and their
+signatures.
+
+The private key is kept outside the repository and given to the workflow as
+two repository secrets: `TAURI_SIGNING_PRIVATE_KEY` (the key file's contents)
+and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (its password, if it has one). A tag
+is not built without them. To make a key, once:
+
+```sh
+pnpm tauri signer generate -w ~/.tauri/rox-the-ripper.key
+cp ~/.tauri/rox-the-ripper.key.pub src-tauri/updater-key.pub   # then commit it
+gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.tauri/rox-the-ripper.key
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD               # type the password
+```
+
+Keep the key and its password safe. With them lost, no update can be signed,
+and everyone would have to download the next version by hand.
 
 macOS builds are signed ad hoc and not notarised, so users approve the app
 once in Privacy & Security. To sign and notarise, add these repository

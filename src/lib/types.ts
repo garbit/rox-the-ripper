@@ -424,8 +424,23 @@ export interface Settings {
   opensubtitles_username?: string | null;
   opensubtitles_password?: string | null;
   setup_done: boolean;
+  /** Look for a newer version now and then; nothing is downloaded until asked. */
+  check_for_updates?: boolean;
+  /** Offer release candidates as updates too. */
+  prerelease_updates?: boolean;
   [other: string]: unknown;
 }
+
+/** Where updating the app has got to. */
+export type UpdateStatus =
+  | { state: "idle"; /** When GitHub was last asked, in seconds since 1970. */ checked_at: number | null }
+  | { state: "checking" }
+  | { state: "available"; version: string; notes_url: string; can_install: boolean }
+  | { state: "downloading"; version: string; downloaded: number; total: number | null }
+  /** Downloaded, waiting for the disc being ripped or filed. */
+  | { state: "waiting"; version: string }
+  | { state: "installing"; version: string }
+  | { state: "failed"; message: string; version: string | null; notes_url: string | null };
 
 /** What is left of today's OpenSubtitles downloads, as the service last said. */
 export interface SubtitleAllowance {
