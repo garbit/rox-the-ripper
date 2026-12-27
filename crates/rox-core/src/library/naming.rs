@@ -181,6 +181,28 @@ impl MovieName<'_> {
         extension: &str,
     ) -> PathBuf {
         let folder = folder_in(library_root, self.folder_name(), self.tmdb_id);
+        self.file_in(library_root, folder, version, extension)
+    }
+
+    /// The path `file_path` gives when the library has no folder for the
+    /// film yet, worked out without looking at the library: for a preview
+    /// when the library's disk is too slow to answer.
+    pub fn file_path_as_named(
+        &self,
+        library_root: &Path,
+        version: Option<&str>,
+        extension: &str,
+    ) -> PathBuf {
+        self.file_in(library_root, self.folder_name(), version, extension)
+    }
+
+    fn file_in(
+        &self,
+        library_root: &Path,
+        folder: String,
+        version: Option<&str>,
+        extension: &str,
+    ) -> PathBuf {
         let ext = clean_extension(extension);
         let version = version
             .map(|v| sanitize_component(&v.replace(['{', '}'], "")))
@@ -529,6 +551,18 @@ mod tests {
         // The name this app would give is unchanged; only filing follows
         // what is there.
         assert_eq!(heat.folder_name(), "Heat (1995) {tmdb-949}");
+        // Without looking, it is the name this app would give.
+        assert_eq!(
+            heat.file_path_as_named(root, Some("Extended"), "mkv"),
+            root.join("Heat (1995) {tmdb-949}/Heat (1995) {tmdb-949} {edition-Extended}.mkv")
+        );
+        assert_eq!(
+            heat.file_path_as_named(root, Some("Extended"), "mkv"),
+            heat.file_path(&root.join("empty"), Some("Extended"), "mkv")
+                .strip_prefix(root.join("empty"))
+                .map(|p| root.join(p))
+                .unwrap()
+        );
 
         let friends = SeriesName {
             title: "Friends",

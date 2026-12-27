@@ -350,21 +350,38 @@ fn get_settings(app: State<'_, App>) -> Settings {
 }
 
 /// Change some settings: `patch` holds only the fields to change, merged
-/// into the settings as they are now. The window never sends back a whole
+/// into the settings as they are now, one change at a time with every other
+/// writer of them. The window never sends back a whole
 /// copy, which could be stale: the app may have changed a setting itself
 /// (MakeMKV's location after installing it), or two quick edits could each
-/// undo the other. Not `async`, so changes are applied one at a time.
+/// undo the other.
 #[tauri::command]
 fn patch_settings(
     app: State<'_, App>,
     patch: serde_json::Map<String, serde_json::Value>,
 ) -> CommandResult<Settings> {
-    let mut merged = serde_json::to_value(app.engine.settings()).map_err(text)?;
-    if let Some(fields) = merged.as_object_mut() {
-        fields.extend(patch);
+    let mut bad = None;
+    let saved = app
+        .engine
+        .change_settings(|settings| {
+            let merged = serde_json::to_value(&*settings).map(|mut merged| {
+                if let Some(fields) = merged.as_object_mut() {
+                    fields.extend(patch);
+                }
+                merged
+            });
+            match merged.and_then(serde_json::from_value::<Settings>) {
+                Ok(patched) => *settings = patched,
+                Err(error) => bad = Some(text(error)),
+            }
+        })
+        .map_err(text);
+    // A patch that does not make sense changes nothing (the settings were
+    // saved as they were).
+    match bad {
+        Some(error) => Err(error),
+        None => saved,
     }
-    let settings: Settings = serde_json::from_value(merged).map_err(text)?;
-    app.engine.save_settings(settings).map_err(text)
 }
 
 #[tauri::command(rename = "preflight")]
@@ -426,18 +443,20 @@ struct PlexChoice {
 /// The app's account with Plex's sign-in service, under the name this copy
 /// of the app gives itself, which is made and saved the first time.
 fn plex_account(app: &App) -> CommandResult<PlexAccount> {
-    let mut settings = app.engine.settings();
-    let client_id = match settings
-        .plex_client_id
-        .clone()
-        .filter(|id| !id.trim().is_empty())
-    {
+    let usable = |id: &Option<String>| id.clone().filter(|id| !id.trim().is_empty());
+    let client_id = match usable(&app.engine.settings().plex_client_id) {
         Some(id) => id,
         None => {
-            let id = outbound::new_plex_client_id();
-            settings.plex_client_id = Some(id.clone());
-            app.engine.save_settings(settings).map_err(text)?;
-            id
+            // Kept if another sign-in saved one first.
+            let saved = app
+                .engine
+                .change_settings(|settings| {
+                    if usable(&settings.plex_client_id).is_none() {
+                        settings.plex_client_id = Some(outbound::new_plex_client_id());
+                    }
+                })
+                .map_err(text)?;
+            usable(&saved.plex_client_id).ok_or("No name for this app with Plex")?
         }
     };
     PlexAccount::new(&client_id).map_err(text)
@@ -495,14 +514,34 @@ async fn test_webhook(url: String) -> CommandResult<()> {
     send_webhook(&url, &notice).await.map_err(text)
 }
 
+// Commands that touch the library run off the window's thread: a network
+// share that is slow to answer (waking from sleep, say) would otherwise
+// freeze the window until it does.
+
 #[tauri::command]
-fn use_movies_folder(app: State<'_, App>, path: PathBuf, create: bool) -> CommandResult<Settings> {
-    app.engine.use_movies_folder(&path, create).map_err(text)
+async fn use_movies_folder(
+    app: State<'_, App>,
+    path: PathBuf,
+    create: bool,
+) -> CommandResult<Settings> {
+    let engine = app.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.use_movies_folder(&path, create))
+        .await
+        .map_err(text)?
+        .map_err(text)
 }
 
 #[tauri::command]
-fn use_shows_folder(app: State<'_, App>, path: PathBuf, create: bool) -> CommandResult<Settings> {
-    app.engine.use_shows_folder(&path, create).map_err(text)
+async fn use_shows_folder(
+    app: State<'_, App>,
+    path: PathBuf,
+    create: bool,
+) -> CommandResult<Settings> {
+    let engine = app.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.use_shows_folder(&path, create))
+        .await
+        .map_err(text)?
+        .map_err(text)
 }
 
 #[tauri::command]
@@ -577,14 +616,16 @@ fn check_again(app: State<'_, App>) {
 }
 
 #[tauri::command]
-fn resolve_review(
+async fn resolve_review(
     app: State<'_, App>,
     job_id: String,
     title_id: u32,
     choice: MovieChoice,
 ) -> CommandResult<()> {
-    app.engine
-        .resolve_review(&job_id, title_id, choice)
+    let engine = app.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.resolve_review(&job_id, title_id, choice))
+        .await
+        .map_err(text)?
         .map_err(text)
 }
 
@@ -712,15 +753,19 @@ async fn join_part(app: State<'_, App>, job_id: String) -> CommandResult<()> {
 
 /// Keep a film rip in staging, named, until its next disc is joined on.
 #[tauri::command]
-fn hold_for_next_disc(
+async fn hold_for_next_disc(
     app: State<'_, App>,
     job_id: String,
     title_id: u32,
     choice: MovieChoice,
 ) -> CommandResult<()> {
-    app.engine
-        .hold_for_next_disc(&job_id, title_id, choice)
-        .map_err(text)
+    let engine = app.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.hold_for_next_disc(&job_id, title_id, choice)
+    })
+    .await
+    .map_err(text)?
+    .map_err(text)
 }
 
 /// Whether the tool that joins discs is installed.
@@ -806,10 +851,11 @@ async fn install_makemkv(
     let path = result.map_err(text)?;
 
     // Point the app at the new copy unless it would find it by itself.
-    let mut settings = app.engine.settings();
     let found = rox_core::platform::find_makemkvcon(None);
-    settings.makemkvcon_path = (found.as_deref() != Some(path.as_path())).then(|| path.clone());
-    app.engine.save_settings(settings).map_err(text)?;
+    let makemkvcon_path = (found.as_deref() != Some(path.as_path())).then(|| path.clone());
+    app.engine
+        .change_settings(|settings| settings.makemkvcon_path = makemkvcon_path)
+        .map_err(text)?;
     app.engine.check_again();
     Ok(path.display().to_string())
 }
@@ -820,8 +866,12 @@ async fn register_makemkv(app: State<'_, App>, key: String) -> CommandResult<()>
 }
 
 #[tauri::command]
-fn discard_job(app: State<'_, App>, job_id: String) -> CommandResult<()> {
-    app.engine.discard_job(&job_id).map_err(text)
+async fn discard_job(app: State<'_, App>, job_id: String) -> CommandResult<()> {
+    let engine = app.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.discard_job(&job_id))
+        .await
+        .map_err(text)?
+        .map_err(text)
 }
 
 /// Connect the libraries' network shares again. True when every library
@@ -980,18 +1030,36 @@ async fn refile_show(
     Ok(report)
 }
 
+/// How long the window waits for the library to say whether it already has
+/// a folder for a film before showing the folder this app would make.
+const TARGET_LOOKUP: Duration = Duration::from_secs(3);
+
 /// Where a film would be filed. The window asks so that it shows the path the
 /// library code would really use, not its own guess at the naming rules.
+/// When the library is too slow to answer, the path it would have without
+/// a folder there already.
 #[tauri::command]
-fn movie_target(app: State<'_, App>, choice: MovieChoice) -> PathBuf {
+async fn movie_target(app: State<'_, App>, choice: MovieChoice) -> CommandResult<PathBuf> {
     let settings = app.engine.settings();
-    MovieName {
-        title: &choice.title,
-        year: choice.year,
-        tmdb_id: choice.tmdb_id,
-        server: settings.media_server,
+    let name = move |look: bool| {
+        let name = MovieName {
+            title: &choice.title,
+            year: choice.year,
+            tmdb_id: choice.tmdb_id,
+            server: settings.media_server,
+        };
+        if look {
+            name.file_path(&settings.movies_dir, None, "mkv")
+        } else {
+            name.file_path_as_named(&settings.movies_dir, None, "mkv")
+        }
+    };
+    let fallback = name.clone();
+    let lookup = tauri::async_runtime::spawn_blocking(move || name(true));
+    match tokio::time::timeout(TARGET_LOOKUP, lookup).await {
+        Ok(found) => found.map_err(text),
+        Err(_) => Ok(fallback(false)),
     }
-    .file_path(&settings.movies_dir, None, "mkv")
 }
 
 /// A folder preview, with the library folders its targets are under.

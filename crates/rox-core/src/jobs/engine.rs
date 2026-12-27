@@ -438,6 +438,9 @@ struct Inner {
     shared: Mutex<Shared>,
     /// Serializes writes of the job list so an older copy never lands last.
     save_lock: Mutex<()>,
+    /// Held from reading the settings to saving them, so two changes made
+    /// at once never undo each other.
+    settings_lock: Mutex<()>,
     events: broadcast::Sender<Event>,
     /// Wakes the drive loop before its pause is over.
     wake: Notify,
@@ -916,6 +919,7 @@ impl Engine {
                     offers: BTreeSet::new(),
                 }),
                 save_lock: Mutex::new(()),
+                settings_lock: Mutex::new(()),
                 events,
                 wake: Notify::new(),
                 filing: Notify::new(),
@@ -984,7 +988,32 @@ impl Engine {
     }
 
     /// Save new settings and apply them from the next disc on.
-    pub fn save_settings(&self, mut settings: Settings) -> Result<Settings, CommandError> {
+    pub fn save_settings(&self, settings: Settings) -> Result<Settings, CommandError> {
+        let _one_at_a_time = self
+            .inner
+            .settings_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.store_settings(settings)
+    }
+
+    /// Change the settings as they are now, and save them: `change` sees
+    /// any change saved before it, and nothing else is saved meanwhile.
+    pub fn change_settings(
+        &self,
+        change: impl FnOnce(&mut Settings),
+    ) -> Result<Settings, CommandError> {
+        let _one_at_a_time = self
+            .inner
+            .settings_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut settings = self.settings();
+        change(&mut settings);
+        self.store_settings(settings)
+    }
+
+    fn store_settings(&self, mut settings: Settings) -> Result<Settings, CommandError> {
         settings.tmdb_credential = settings
             .tmdb_credential
             .map(|c| c.trim().to_owned())
@@ -1013,20 +1042,24 @@ impl Engine {
             fs::create_dir_all(path)?;
         }
         mark_library_root(path)?;
-        let mut settings = self.settings();
-        settings.movies_dir = path.to_owned();
         // Episodes need a library folder too, and nothing else in the app
         // sets one up: unless one was chosen, use a Shows folder beside the
-        // films, so a library on a network share keeps TV on it too.
-        if check_library_root(&settings.shows_dir).is_err()
-            && let Some(parent) = path.parent()
-        {
-            let shows = parent.join("Shows");
-            if fs::create_dir_all(&shows).is_ok() && mark_library_root(&shows).is_ok() {
+        // films, so a library on a network share keeps TV on it too. Worked
+        // out before the settings are changed, as it can take a while.
+        let shows_before = self.settings().shows_dir;
+        let shows = (check_library_root(&shows_before).is_err())
+            .then(|| path.parent().map(|parent| parent.join("Shows")))
+            .flatten()
+            .filter(|shows| fs::create_dir_all(shows).is_ok() && mark_library_root(shows).is_ok());
+        self.change_settings(|settings| {
+            settings.movies_dir = path.to_owned();
+            // Not if a shows folder was chosen meanwhile.
+            if let Some(shows) = shows
+                && settings.shows_dir == shows_before
+            {
                 settings.shows_dir = shows;
             }
-        }
-        self.save_settings(settings)
+        })
     }
 
     /// Use `path` as the shows library, as [`Engine::use_movies_folder`]
@@ -1036,9 +1069,7 @@ impl Engine {
             fs::create_dir_all(path)?;
         }
         mark_library_root(path)?;
-        let mut settings = self.settings();
-        settings.shows_dir = path.to_owned();
-        self.save_settings(settings)
+        self.change_settings(|settings| settings.shows_dir = path.to_owned())
     }
 
     /// Stop looking at the drive (after the disc in progress, if any), or start again.
@@ -2924,6 +2955,27 @@ impl Engine {
                 Some(report.new_folder.join(rel)).filter(|new| new.is_dir())
             })
         };
+        // Where each recorded path has gone, worked out before taking the
+        // lock: following a season folder asks the library's disk, which on
+        // a network share can take a long time to answer.
+        let recorded: Vec<PathBuf> = {
+            let shared = self.lock();
+            shared
+                .jobs
+                .iter()
+                .flat_map(|job| {
+                    job.target
+                        .iter()
+                        .chain(job.titles.iter().filter_map(|t| t.target.as_ref()))
+                })
+                .cloned()
+                .collect()
+        };
+        let followed: BTreeMap<PathBuf, PathBuf> = recorded
+            .into_iter()
+            .filter_map(|path| follow(&path).map(|to| (path, to)))
+            .collect();
+        let follow = |path: &Path| followed.get(path).cloned();
         let changed: Vec<Job> = {
             let mut shared = self.lock();
             let mut changed = Vec::new();
@@ -2976,7 +3028,6 @@ impl Engine {
             ) {
                 return Err(CommandError::WrongState);
             }
-            remove_job_files(job);
             for title in &mut job.titles {
                 title.file = None;
             }
@@ -2985,6 +3036,9 @@ impl Engine {
             job.finished_at = Some(unix_now());
             job.clone()
         };
+        // Not under the lock: deleting gigabytes, on whatever disk staging
+        // is on, would hold up everything else that needs it.
+        remove_job_files(&job);
         self.persist();
         self.emit(Event::Job(Box::new(job)));
         Ok(())
