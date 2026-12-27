@@ -1267,8 +1267,11 @@ fn remembered_catalogue(paths: &AppPaths) -> PathBuf {
 /// The library as last read, without touching the library folders: from this
 /// run if they have been read, else from the last run that read them.
 async fn last_read(app: &App) -> Option<Catalogue> {
-    if let Some(known) = app.catalogue.lock().ok().and_then(|c| c.clone()) {
-        return Some(known);
+    let known = app.catalogue.lock().ok().and_then(|c| c.clone());
+    // A read that found a folder away (the share still reconnecting, say) is
+    // not the library as last read: the last whole read, kept on disk, is.
+    if let Some(known) = known.as_ref().filter(|c| c.unavailable.is_empty()) {
+        return Some(known.clone());
     }
     let settings = app.engine.settings();
     let path = remembered_catalogue(app.engine.paths());
@@ -1276,7 +1279,11 @@ async fn last_read(app: &App) -> Option<Catalogue> {
         catalogue::load_remembered(&path, &settings.movies_dir, &settings.shows_dir)
     })
     .await
-    .ok()??;
+    .ok()
+    .flatten();
+    let Some(kept) = kept else {
+        return known;
+    };
     if let Ok(mut last) = app.catalogue.lock() {
         last.get_or_insert_with(|| kept.clone());
     }
