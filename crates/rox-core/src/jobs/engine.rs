@@ -801,6 +801,14 @@ impl Stop {
     }
 }
 
+/// Whether a DVD of `bytes` can be copied whole into staging, with `free`
+/// bytes free on its disk (`None` when that could not be measured). Never
+/// when staging's disk is `offline`: the copy would land on the system disk.
+fn room_to_back_up(offline: bool, free: Option<u64>, bytes: u64) -> bool {
+    // Room for the copy and for the films ripped from it, at worst as big.
+    !offline && free.is_none_or(|free| free > bytes.saturating_mul(2) + (1 << 30))
+}
+
 /// What to do with a disc once the drive has finished with it.
 #[derive(Debug, PartialEq, Eq)]
 enum Decision {
@@ -4745,6 +4753,18 @@ impl Engine {
         id: &str,
         cancel: &CancellationToken,
     ) -> Result<Decision, Stop> {
+        // Before anything is written to staging, the whole-disc copy
+        // included: with its disk unplugged, a copy there would land on the
+        // system disk (in a folder left where the disk was), or fail.
+        let staging = settings.staging_dir.clone();
+        if let Ok(Some(volume)) =
+            tokio::task::spawn_blocking(move || crate::fsutil::missing_volume(&staging)).await
+        {
+            return Err(Stop::from_pipeline(
+                PipelineError::StagingOffline(volume),
+                settings,
+            ));
+        }
         if settings.unlock_once
             && !self.ripped_before(host, drive).await
             && self.worth_backing_up(drive, settings).await
@@ -4802,7 +4822,8 @@ impl Engine {
 
     /// True when copying the disc whole first is possible and sensible: a
     /// DVD (a Blu-ray is many times larger), with room for it in staging.
-    /// When the disc's files cannot be looked at, it is tried anyway.
+    /// When the disc's files cannot be looked at, it is tried anyway. Never
+    /// when staging's disk is not connected: that is not room.
     async fn worth_backing_up(&self, drive: &Drive, settings: &Settings) -> bool {
         let Some(dvd) = self.dvd_size(drive).await else {
             return true;
@@ -4811,15 +4832,14 @@ impl Engine {
             return false;
         };
         let staging = settings.staging_dir.clone();
-        let free = tokio::task::spawn_blocking(move || {
+        let (offline, free) = tokio::task::spawn_blocking(move || {
             // The staging folder may not exist yet; its disk is what counts.
-            crate::fsutil::free_for(&staging)
+            let offline = crate::fsutil::missing_volume(&staging).is_some();
+            (offline, crate::fsutil::free_for(&staging))
         })
         .await
-        .ok()
-        .flatten();
-        // Room for the copy and for the films ripped from it, at worst as big.
-        free.is_none_or(|free| free > bytes.saturating_mul(2) + (1 << 30))
+        .unwrap_or((true, None));
+        room_to_back_up(offline, free, bytes)
     }
 
     /// How many bytes the video files of the DVD in `drive` hold, from the
@@ -6480,7 +6500,7 @@ fn load_shares(path: &Path) -> BTreeMap<PathBuf, String> {
 /// or share it is on is not connected: a folder made there would be on the
 /// system disk, and a folder found there was left behind on it.
 fn prepare_library_folder(path: &Path, create: bool) -> Result<(), CommandError> {
-    if let Some(volume) = crate::fsutil::missing_volume(path) {
+    if let crate::fsutil::Reach::NotConnected(volume) = crate::fsutil::reach(path) {
         return Err(CommandError::NotConnected(volume.display().to_string()));
     }
     if create {
@@ -8562,7 +8582,13 @@ fi
                 Settings {
                     movies_dir: movies.clone(),
                     shows_dir: shows.clone(),
-                    staging_dir: staging.clone(),
+                    // On a disk that is not plugged in, for a test leaving
+                    // this file among the tools.
+                    staging_dir: if tools.join("staging-unplugged").exists() {
+                        unplugged().join("Staging")
+                    } else {
+                        staging.clone()
+                    },
                     tmdb_credential: Some("test-key".into()),
                     makemkvcon_path: Some(script),
                     open_tray_when_idle: tools.join("invite").exists(),
@@ -10633,6 +10659,55 @@ fi
             assert_eq!(calls, ["backup disc", "info file", "mkv file"]);
             // The copy is gone once the film is ripped from it.
             assert!(!job.staging_dir.join(BACKUP_FOLDER).exists());
+            bench.engine.shutdown();
+        }
+
+        /// Where a disk that is not plugged in would be mounted.
+        fn unplugged() -> &'static Path {
+            if cfg!(target_os = "macos") {
+                Path::new("/Volumes/rox-test-no-such-disk")
+            } else {
+                Path::new("/media/rox-test-no-such-user/no-such-disk")
+            }
+        }
+
+        #[test]
+        fn there_is_no_room_to_copy_a_disc_whole_on_a_disk_that_is_not_connected() {
+            let dvd = 8 << 30;
+            assert!(room_to_back_up(false, Some(40 << 30), dvd));
+            assert!(
+                room_to_back_up(false, None, dvd),
+                "tried when it can't be measured"
+            );
+            assert!(!room_to_back_up(false, Some(10 << 30), dvd));
+            assert!(!room_to_back_up(true, None, dvd));
+            assert!(!room_to_back_up(true, Some(40 << 30), dvd));
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[tokio::test]
+        async fn a_disc_is_not_copied_whole_when_stagings_disk_is_not_connected() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    fs::write(tools.join("unlock-once"), "").unwrap();
+                    fs::write(tools.join("staging-unplugged"), "").unwrap();
+                },
+            );
+
+            let failed = bench.job_in(JobState::Failed).await;
+            let error = failed.error.unwrap();
+            assert!(error.contains("isn't connected"), "{error}");
+            // Neither the whole-disc copy nor a rip was started.
+            let calls = fs::read_to_string(bench.tools().join("calls")).unwrap_or_default();
+            assert!(!calls.contains("backup"), "{calls}");
+            assert!(!calls.contains("mkv"), "{calls}");
+            assert!(!unplugged().exists());
+            // Kept in the drive, like a disc there is no room for.
+            assert_eq!(bench.ejects.load(Ordering::Relaxed), 0);
             bench.engine.shutdown();
         }
 

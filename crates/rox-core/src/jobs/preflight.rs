@@ -109,18 +109,13 @@ fn tmdb(settings: &Settings) -> Check {
 
 /// A library folder, for films or for shows: there, and chosen in the app.
 fn library(id: CheckId, root: &Path) -> Check {
-    let (status, code) = if fsutil::missing_volume(root).is_some() {
-        // An unplugged drive or a share that is not connected: making the
-        // folder would put it on the system disk.
-        (CheckStatus::Action, "not_connected")
-    } else if !root.is_dir() {
-        (CheckStatus::Action, "not_found")
-    } else if !root.join(LIBRARY_MARKER).is_file() {
-        // The folder exists but was never chosen in the app. Filing into a
-        // folder nobody picked is how files end up on the wrong disk.
-        (CheckStatus::Action, "unmarked")
-    } else {
-        (CheckStatus::Ok, "ready")
+    let (status, code) = match fsutil::reach(root) {
+        // An unplugged drive, a share that is not connected, or one that
+        // dropped while still mounted: making the folder would put it on the
+        // system disk, or fail.
+        fsutil::Reach::NotConnected(_) => (CheckStatus::Action, "not_connected"),
+        fsutil::Reach::Absent | fsutil::Reach::NotAFolder => (CheckStatus::Action, "not_found"),
+        fsutil::Reach::Folder => library_marked(root),
     };
     Check {
         id,
@@ -128,6 +123,17 @@ fn library(id: CheckId, root: &Path) -> Check {
         code,
         path: Some(root.to_owned()),
         required: true,
+    }
+}
+
+/// A library folder that is there: whether it was chosen in the app.
+fn library_marked(root: &Path) -> (CheckStatus, &'static str) {
+    if !root.join(LIBRARY_MARKER).is_file() {
+        // The folder exists but was never chosen in the app. Filing into a
+        // folder nobody picked is how files end up on the wrong disk.
+        (CheckStatus::Action, "unmarked")
+    } else {
+        (CheckStatus::Ok, "ready")
     }
 }
 

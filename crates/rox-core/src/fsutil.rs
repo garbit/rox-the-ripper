@@ -127,15 +127,71 @@ pub fn free_for(dir: &Path) -> Option<u64> {
         .and_then(free_bytes)
 }
 
+/// How a folder standing where a disk would be mounted is taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Each system has some of these, and the tests all of them.
+#[allow(dead_code)]
+enum RootKind {
+    /// Only disks are mounted here, so a plain folder is one left behind on
+    /// the system disk, and so is everything in it (`/Volumes` on macOS).
+    DisksOnly,
+    /// Disks are mounted here as they are plugged in, in a folder made for
+    /// each (`/media/USER/NAME`). A folder that is there is used as it is;
+    /// one that is not is not made on a plain folder standing in for a disk.
+    Automount,
+    /// Plain folders are made here as often as disks are mounted (`/mnt`):
+    /// only a disk listed to be mounted there that is not, or nothing at all
+    /// where the disk would be, counts as not connected.
+    Mixed,
+}
+
 /// Where removable disks and network shares are mounted, and how many
 /// folders down the mount point is: `/Volumes/NAME` on macOS, and
 /// `/media/USER/NAME`, `/run/media/USER/NAME` or `/mnt/NAME` on Linux.
+#[derive(Debug, Clone, Copy)]
+struct MountRoot {
+    dir: &'static str,
+    depth: usize,
+    kind: RootKind,
+}
+
 #[cfg(target_os = "macos")]
-const MOUNT_ROOTS: &[(&str, usize)] = &[("/Volumes", 1)];
+const MOUNT_ROOTS: &[MountRoot] = &[MountRoot {
+    dir: "/Volumes",
+    depth: 1,
+    kind: RootKind::DisksOnly,
+}];
 #[cfg(target_os = "linux")]
-const MOUNT_ROOTS: &[(&str, usize)] = &[("/run/media", 2), ("/media", 2), ("/mnt", 1)];
+const MOUNT_ROOTS: &[MountRoot] = &[
+    MountRoot {
+        dir: "/run/media",
+        depth: 2,
+        kind: RootKind::Automount,
+    },
+    MountRoot {
+        dir: "/media",
+        depth: 2,
+        kind: RootKind::Automount,
+    },
+    MountRoot {
+        dir: "/mnt",
+        depth: 1,
+        kind: RootKind::Mixed,
+    },
+];
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-const MOUNT_ROOTS: &[(&str, usize)] = &[];
+const MOUNT_ROOTS: &[MountRoot] = &[];
+
+/// What is known of the system's disks, so the rules can be tried on made-up ones.
+struct Mounts<'a> {
+    /// Whether something is at a path.
+    there: &'a dyn Fn(&Path) -> bool,
+    /// Whether a folder has a disk or share mounted on it.
+    mounted: &'a dyn Fn(&Path) -> bool,
+    /// Where disks are listed to be mounted when the system starts
+    /// (`/etc/fstab` on Linux), mounted now or not.
+    listed: &'a [PathBuf],
+}
 
 /// The mount point of the disk or share `path` is on, when that disk or
 /// share is not connected: its folder is missing, or is a plain folder left
@@ -144,39 +200,134 @@ const MOUNT_ROOTS: &[(&str, usize)] = &[];
 /// up from `path` would reach instead is never the right place to measure
 /// or to write.
 pub fn missing_volume(path: &Path) -> Option<PathBuf> {
-    missing_volume_in(path, MOUNT_ROOTS, &is_mount_point)
+    let listed = listed_mount_points();
+    missing_volume_in(
+        path,
+        MOUNT_ROOTS,
+        &Mounts {
+            there: &|path| fs::symlink_metadata(path).is_ok(),
+            mounted: &is_mount_point,
+            listed: &listed,
+        },
+    )
 }
 
-fn missing_volume_in(
-    path: &Path,
-    roots: &[(&str, usize)],
-    mounted: &dyn Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    let point = mount_point_in(path, roots)?;
-    (!mounted(&point)).then_some(point)
+fn missing_volume_in(path: &Path, roots: &[MountRoot], mounts: &Mounts) -> Option<PathBuf> {
+    let (root, point) = mount_point_in(path, roots)?;
+    match root.kind {
+        RootKind::DisksOnly => (!(mounts.mounted)(&point)).then_some(point),
+        // A folder that is there is never "not connected" for where it is.
+        RootKind::Automount => {
+            (!(mounts.there)(path) && !(mounts.mounted)(&point)).then_some(point)
+        }
+        RootKind::Mixed => {
+            if (mounts.there)(path) {
+                return None;
+            }
+            // The deepest disk listed to be mounted above `path`, if it is not.
+            let listed = mounts
+                .listed
+                .iter()
+                .filter(|listed| path.starts_with(listed) && listed.starts_with(root.dir))
+                .max_by_key(|listed| listed.components().count());
+            match listed {
+                Some(listed) if !(mounts.mounted)(listed) => Some(listed.clone()),
+                _ => (!(mounts.there)(&point)).then_some(point),
+            }
+        }
+    }
 }
 
-/// The folder `depth` levels under one of `roots` that `path` is inside.
-fn mount_point_in(path: &Path, roots: &[(&str, usize)]) -> Option<PathBuf> {
+/// The folder `depth` levels under one of `roots` that `path` is inside,
+/// and that root.
+fn mount_point_in(path: &Path, roots: &[MountRoot]) -> Option<(MountRoot, PathBuf)> {
     use std::path::Component;
-    roots.iter().find_map(|&(root, depth)| {
-        let rest = path.strip_prefix(root).ok()?;
+    roots.iter().find_map(|&root| {
+        let rest = path.strip_prefix(root.dir).ok()?;
         let names: Vec<_> = rest
             .components()
-            .take(depth)
+            .take(root.depth)
             .map(|part| match part {
                 Component::Normal(name) => Some(name),
                 _ => None,
             })
             .collect::<Option<_>>()?;
-        (names.len() == depth).then(|| names.iter().fold(PathBuf::from(root), |p, n| p.join(n)))
+        (names.len() == root.depth).then(|| {
+            let point = names.iter().fold(PathBuf::from(root.dir), |p, n| p.join(n));
+            (root, point)
+        })
     })
+}
+
+/// True for a folder disks are mounted inside, rather than one a disk is
+/// mounted on: `/Volumes`, `/mnt`, `/media`, `/media/USER`, `/run/media`
+/// or `/run/media/USER`. A folder made in one is not on any disk there.
+pub fn holds_mount_points(dir: &Path) -> bool {
+    holds_mount_points_in(dir, MOUNT_ROOTS)
+}
+
+fn holds_mount_points_in(dir: &Path, roots: &[MountRoot]) -> bool {
+    roots.iter().any(|root| {
+        dir.strip_prefix(root.dir)
+            .is_ok_and(|rest| rest.components().count() < root.depth)
+    })
+}
+
+/// How a folder is reached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reach {
+    /// A folder is there.
+    Folder,
+    /// Something other than a folder is there.
+    NotAFolder,
+    /// Nothing is there yet.
+    Absent,
+    /// It is on a disk or share that is not connected, or that dropped while
+    /// still mounted: the mount point it would be under.
+    NotConnected(PathBuf),
+}
+
+/// Whether `path` is a folder, and if it is not, whether it simply isn't
+/// there yet or is on a disk or share that isn't connected. A share that
+/// dropped while still mounted fails to be looked at (it times out, or
+/// says it isn't connected) rather than saying nothing is there.
+pub fn reach(path: &Path) -> Reach {
+    if let Some(volume) = missing_volume(path) {
+        return Reach::NotConnected(volume);
+    }
+    reach_from(
+        fs::metadata(path).map(|meta| meta.is_dir()),
+        mount_point_in(path, MOUNT_ROOTS).map(|(_, point)| point),
+    )
+}
+
+/// [`reach`], from looking at the path (whether it is a folder) and the
+/// mount point of the disk or share it is on, if it is on one.
+fn reach_from(looked: io::Result<bool>, volume: Option<PathBuf>) -> Reach {
+    match looked {
+        Ok(true) => Reach::Folder,
+        Ok(false) => Reach::NotAFolder,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Reach::Absent
+        }
+        // Timed out, an input or output error, not connected, the host down,
+        // or permission refused by a stale mount.
+        Err(_) => match volume {
+            Some(volume) => Reach::NotConnected(volume),
+            None => Reach::Absent,
+        },
+    }
 }
 
 /// True when `dir` is a folder on a different disk from the folder above
 /// it, or a link to a folder (macOS links the system disk's own name in
 /// `/Volumes` to `/`).
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn is_mount_point(dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(own) = fs::symlink_metadata(dir) else {
@@ -194,9 +345,80 @@ fn is_mount_point(dir: &Path) -> bool {
     }
 }
 
+/// True when `dir` is listed as mounted in `/proc/self/mountinfo`, or, if
+/// that cannot be read, is on a different disk from the folder above it.
+#[cfg(target_os = "linux")]
+fn is_mount_point(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if let Ok(table) = fs::read_to_string("/proc/self/mountinfo") {
+        let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
+        return mount_points_in(&table, 4).any(|point| point == dir);
+    }
+    match (fs::metadata(dir), dir.parent().map(fs::metadata)) {
+        (Ok(own), Some(Ok(above))) => own.is_dir() && above.dev() != own.dev(),
+        (Ok(own), _) => own.is_dir(),
+        _ => false,
+    }
+}
+
 #[cfg(not(unix))]
 fn is_mount_point(dir: &Path) -> bool {
     dir.is_dir()
+}
+
+/// Where `/etc/fstab` says disks are mounted.
+#[cfg(target_os = "linux")]
+fn listed_mount_points() -> Vec<PathBuf> {
+    fs::read_to_string("/etc/fstab")
+        .map(|table| {
+            mount_points_in(&table, 1)
+                .filter(|point| point.is_absolute())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn listed_mount_points() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// The paths in column `column` (from 0) of a mount table such as
+/// `/etc/fstab` or `/proc/self/mountinfo`, with spaces and the like
+/// written as `\040` read back.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn mount_points_in(table: &str, column: usize) -> impl Iterator<Item = PathBuf> + '_ {
+    table
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .filter_map(move |line| line.split_whitespace().nth(column))
+        .map(|field| PathBuf::from(unescape_octal(field)))
+}
+
+/// `\040` and the like, as mount tables write characters that would split
+/// a line, read back as the characters.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn unescape_octal(field: &str) -> String {
+    let bytes = field.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let octal = bytes
+            .get(i + 1..i + 4)
+            .filter(|digits| bytes[i] == b'\\' && digits.iter().all(|d| (b'0'..=b'7').contains(d)));
+        match octal {
+            Some(digits) => {
+                let value = digits.iter().fold(0u32, |n, d| n * 8 + u32::from(d - b'0'));
+                out.push(u8::try_from(value).unwrap_or(b'?'));
+                i += 4;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// A name for the temporary file no other writer (another thread, or the
@@ -236,11 +458,49 @@ mod tests {
         assert_eq!(names.len(), 1, "no temporary file is left behind");
     }
 
-    const ROOTS: &[(&str, usize)] = &[("/Volumes", 1), ("/media", 2)];
+    const ROOTS: &[MountRoot] = &[
+        MountRoot {
+            dir: "/Volumes",
+            depth: 1,
+            kind: RootKind::DisksOnly,
+        },
+        MountRoot {
+            dir: "/media",
+            depth: 2,
+            kind: RootKind::Automount,
+        },
+        MountRoot {
+            dir: "/mnt",
+            depth: 1,
+            kind: RootKind::Mixed,
+        },
+    ];
+
+    /// A made-up system: these paths are there, and these are mounted.
+    fn missing_on(
+        path: &str,
+        there: &[&str],
+        mounted: &[&str],
+        listed: &[&str],
+    ) -> Option<PathBuf> {
+        let listed: Vec<PathBuf> = listed.iter().map(PathBuf::from).collect();
+        // Everything above a path that is there is there too.
+        let there_fn = |p: &Path| there.iter().any(|t| Path::new(t).starts_with(p));
+        let mounted_fn = |p: &Path| mounted.iter().any(|m| Path::new(m) == p);
+        missing_volume_in(
+            Path::new(path),
+            ROOTS,
+            &Mounts {
+                there: &there_fn,
+                mounted: &mounted_fn,
+                listed: &listed,
+            },
+        )
+    }
 
     #[test]
     fn finds_the_mount_point_a_folder_would_be_on() {
-        let at = |path: &str| mount_point_in(Path::new(path), ROOTS);
+        let at = |path: &str| mount_point_in(Path::new(path), ROOTS).map(|(_, point)| point);
         assert_eq!(at("/Volumes/NAS/Films"), Some("/Volumes/NAS".into()));
         assert_eq!(at("/Volumes/NAS"), Some("/Volumes/NAS".into()));
         assert_eq!(at("/media/me/USB/TV"), Some("/media/me/USB".into()));
@@ -252,11 +512,138 @@ mod tests {
 
     #[test]
     fn a_disk_that_is_not_mounted_is_missing() {
-        let mounted = |dir: &Path| dir == Path::new("/Volumes/NAS");
-        let missing = |path: &str| missing_volume_in(Path::new(path), ROOTS, &mounted);
+        let missing =
+            |path: &str| missing_on(path, &["/Volumes/NAS/Films"], &["/Volumes/NAS"], &[]);
         assert_eq!(missing("/Volumes/NAS/Films"), None);
         assert_eq!(missing("/Volumes/USB/Staging"), Some("/Volumes/USB".into()));
         assert_eq!(missing("/Users/me/Staging"), None);
+    }
+
+    #[test]
+    fn a_plain_folder_in_volumes_is_left_behind_even_with_folders_in_it() {
+        let there = ["/Volumes/USB/Staging"];
+        assert_eq!(
+            missing_on("/Volumes/USB/Staging", &there, &[], &[]),
+            Some("/Volumes/USB".into())
+        );
+    }
+
+    #[test]
+    fn a_plain_folder_under_mnt_is_a_folder_like_any_other() {
+        // `/mnt/storage` made by hand, on the system disk.
+        let there = ["/mnt/storage", "/mnt/nas/films"];
+        assert_eq!(missing_on("/mnt/storage", &there, &[], &[]), None);
+        assert_eq!(
+            missing_on("/mnt/storage/films", &there, &[], &[]),
+            None,
+            "to be made"
+        );
+        // `/mnt/nas` is a plain folder, with the films folder in it.
+        assert_eq!(missing_on("/mnt/nas/films", &there, &[], &[]), None);
+        // Nothing at all where the disk would be.
+        assert_eq!(
+            missing_on("/mnt/usb/films", &there, &[], &[]),
+            Some("/mnt/usb".into())
+        );
+    }
+
+    #[test]
+    fn a_share_mounted_deeper_under_mnt_is_found_by_its_listing() {
+        let there = ["/mnt/nas/share"];
+        let listed = ["/", "/mnt/nas/share"];
+        // Mounted: the films folder on it is connected, or to be made there.
+        let mounted = ["/mnt/nas/share"];
+        assert_eq!(
+            missing_on(
+                "/mnt/nas/share/films",
+                &["/mnt/nas/share/films"],
+                &mounted,
+                &listed
+            ),
+            None
+        );
+        assert_eq!(
+            missing_on("/mnt/nas/share/films", &there, &mounted, &listed),
+            None
+        );
+        // Not mounted: only its empty folder is there, which is not the share.
+        assert_eq!(
+            missing_on("/mnt/nas/share/films", &there, &[], &listed),
+            Some("/mnt/nas/share".into())
+        );
+    }
+
+    #[test]
+    fn a_folder_that_is_there_under_media_is_used_as_it_is() {
+        let there = ["/media/me/USB/Films"];
+        assert_eq!(missing_on("/media/me/USB/Films", &there, &[], &[]), None);
+        // Not made on a folder standing in for a disk that isn't plugged in.
+        assert_eq!(
+            missing_on("/media/me/USB/TV", &there, &[], &[]),
+            Some("/media/me/USB".into())
+        );
+        assert_eq!(
+            missing_on("/media/me/USB/TV", &there, &["/media/me/USB"], &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn folders_that_hold_mount_points_are_told_apart() {
+        let holds = |dir: &str| holds_mount_points_in(Path::new(dir), ROOTS);
+        assert!(holds("/Volumes"));
+        assert!(holds("/mnt"));
+        assert!(holds("/media"));
+        assert!(holds("/media/me"));
+        assert!(!holds("/Volumes/Movies"));
+        assert!(!holds("/media/me/USB"));
+        assert!(!holds("/Users/me"));
+    }
+
+    #[test]
+    fn a_share_that_dropped_while_mounted_is_not_connected() {
+        use io::ErrorKind;
+        let nas = || Some(PathBuf::from("/Volumes/NAS"));
+        let failed = |kind: ErrorKind| Err(io::Error::from(kind));
+        assert_eq!(reach_from(Ok(true), nas()), Reach::Folder);
+        assert_eq!(reach_from(Ok(false), nas()), Reach::NotAFolder);
+        assert_eq!(
+            reach_from(failed(ErrorKind::NotFound), nas()),
+            Reach::Absent
+        );
+        for kind in [
+            ErrorKind::TimedOut,
+            ErrorKind::NotConnected,
+            ErrorKind::HostUnreachable,
+            ErrorKind::PermissionDenied,
+            ErrorKind::Other,
+        ] {
+            assert_eq!(
+                reach_from(failed(kind), nas()),
+                Reach::NotConnected("/Volumes/NAS".into()),
+                "{kind:?}"
+            );
+        }
+        // EIO, as a dropped SMB share gives.
+        assert_eq!(
+            reach_from(Err(io::Error::from_raw_os_error(5)), nas()),
+            Reach::NotConnected("/Volumes/NAS".into())
+        );
+        // On the system disk, a folder that can't be looked at is not a share.
+        assert_eq!(
+            reach_from(failed(ErrorKind::PermissionDenied), None),
+            Reach::Absent
+        );
+    }
+
+    #[test]
+    fn mount_tables_are_read_with_their_escapes() {
+        let fstab = "# a comment\nUUID=1 / ext4 defaults 0 1\n//nas/films /mnt/nas/My\\040Films cifs _netdev 0 0\n";
+        let points: Vec<PathBuf> = mount_points_in(fstab, 1).collect();
+        assert_eq!(
+            points,
+            [PathBuf::from("/"), PathBuf::from("/mnt/nas/My Films")]
+        );
     }
 
     #[cfg(unix)]

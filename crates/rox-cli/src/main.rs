@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use rox_core::classify::{Classification, DiscKind, classify};
+use rox_core::fsutil;
 use rox_core::identify::discdb::DiscDb;
 use rox_core::identify::{
     Metadata, MovieEvidence, MovieIdentification, Tmdb, TvDoubt, TvMetadata, best_label,
@@ -931,6 +932,19 @@ fn explain_tv_doubt(doubt: TvDoubt) -> &'static str {
     }
 }
 
+/// Stop when `dir` is on a disk or network share that isn't connected, as
+/// the app does before making or choosing a folder there.
+fn refuse_if_not_connected(dir: &Path) -> Result<()> {
+    match fsutil::reach(dir) {
+        fsutil::Reach::NotConnected(volume) => bail!(
+            "{} is on a disk or network share that isn't connected ({}); connect it and try again. Nothing was made.",
+            dir.display(),
+            volume.display()
+        ),
+        _ => Ok(()),
+    }
+}
+
 fn library(cli: &Cli, mut settings: Settings, action: &LibraryCmd) -> Result<()> {
     match action {
         LibraryCmd::Init {
@@ -950,6 +964,15 @@ fn library(cli: &Cli, mut settings: Settings, action: &LibraryCmd) -> Result<()>
             }
             if let Some(dir) = staging {
                 settings.staging_dir.clone_from(dir);
+            }
+            // Before anything is made: a folder made on a disk or share that
+            // isn't connected would be on the system disk instead.
+            for dir in [
+                &settings.movies_dir,
+                &settings.shows_dir,
+                &settings.staging_dir,
+            ] {
+                refuse_if_not_connected(dir)?;
             }
             for dir in [&settings.movies_dir, &settings.shows_dir] {
                 std::fs::create_dir_all(dir)
@@ -1669,6 +1692,50 @@ fn format_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where a disk that is not plugged in would be mounted.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn unplugged() -> &'static Path {
+        if cfg!(target_os = "macos") {
+            Path::new("/Volumes/rox-test-no-such-disk")
+        } else {
+            Path::new("/media/rox-test-no-such-user/no-such-disk")
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn library_init_makes_nothing_when_a_folder_is_on_a_disk_that_is_not_connected() {
+        let dir = std::env::temp_dir().join(format!("rox-cli-init-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let films = unplugged().join("Films");
+        let (shows, staging) = (dir.join("Shows"), dir.join("Staging"));
+        let cli = Cli::try_parse_from([
+            "rox-cli".as_ref(),
+            "--settings".as_ref(),
+            dir.join("settings.json").as_os_str(),
+            "library".as_ref(),
+            "init".as_ref(),
+            "--movies".as_ref(),
+            films.as_os_str(),
+            "--shows".as_ref(),
+            shows.as_os_str(),
+            "--staging".as_ref(),
+            staging.as_os_str(),
+        ] as [&std::ffi::OsStr; 11])
+        .unwrap();
+        let Cmd::Library { action } = &cli.command else {
+            panic!("not a library command");
+        };
+
+        let error = library(&cli, Settings::default(), action).unwrap_err();
+        assert!(error.to_string().contains("isn't connected"), "{error}");
+        assert!(!unplugged().exists());
+        assert!(!shows.exists() && !staging.exists(), "nothing else is made");
+        assert!(!dir.join("settings.json").exists(), "nothing is remembered");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn title_selection() {

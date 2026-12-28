@@ -27,7 +27,10 @@ rox-cli plex                        # optional: sign in with Plex, so it scans a
 ```
 
 `library init` takes `--movies`, `--shows` and `--staging` to choose the
-folders, and `--server plex` to name files for Plex instead of Jellyfin. The settings file is `settings.json` in
+folders, and `--server plex` to name files for Plex instead of Jellyfin. If
+any of the three is on a drive or network share that isn't connected, it
+stops and makes nothing, as a folder made there would be on the system disk
+instead. The settings file is `settings.json` in
 `~/Library/Application Support/rox-the-ripper/` on macOS,
 `~/.config/rox-the-ripper/` on Linux and `%APPDATA%\rox-the-ripper\` on
 Windows; `--settings <file>` uses another.
