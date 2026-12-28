@@ -11,7 +11,21 @@ import {
 } from "react";
 import { StartFailed, Starting } from "../components/Starting";
 import { errorText, loadBackend, type Backend } from "./backend";
-import type { AppEvent, Job, Preflight, Progress, Settings, Status, SubtitleStep, UpdateStatus } from "./types";
+import { libraryMoved } from "./libraryVersion";
+import type {
+  ApplyReport,
+  AppEvent,
+  Job,
+  LibraryMove,
+  OrganiseStep,
+  Preflight,
+  Progress,
+  Settings,
+  Status,
+  SubtitleStep,
+  UndoReport,
+  UpdateStatus,
+} from "./types";
 
 export type View = "rip" | "review" | "history" | "organise" | "library" | "setup" | "settings" | "about";
 
@@ -100,6 +114,26 @@ interface App {
   refreshPreflight(): Promise<void>;
   /** Where updating the app has got to. */
   update: UpdateStatus;
+  /** A library move going on now (Organise, undoing it, changing a film or show), on whichever screen. */
+  moving: LibraryRun | null;
+  /**
+   * Move the ready files of the Organise preview into the library. Run here,
+   * not on the Organise screen, so leaving the screen doesn't lose it.
+   */
+  organiseApply(count: number): Promise<ApplyReport>;
+  /** Put the last organise's files back, run here for the same reason. */
+  organiseUndo(): Promise<UndoReport | null>;
+}
+
+/**
+ * A library move going on. The backend's Organise flag says whether one is;
+ * this window only knows how far it has got when it started it itself.
+ */
+export interface LibraryRun {
+  kind: LibraryMove;
+  /** How many files it is moving, when this window started it. */
+  count: number | null;
+  step: OrganiseStep | null;
 }
 
 const AppContext = createContext<App | null>(null);
@@ -269,6 +303,65 @@ function Ready({
     return () => window.removeEventListener("focus", onFocus);
   }, [backend, refreshPreflight]);
 
+  const [moving, setMoving] = useState<LibraryRun | null>(null);
+  // Started here: the run's own promise says when it ends, so it isn't asked.
+  const startedHere = useRef(false);
+  const organiseApply = useCallback(
+    async (count: number) => {
+      startedHere.current = true;
+      setMoving({ kind: "organise", count, step: null });
+      try {
+        return await backend.organiseApply((step) => setMoving({ kind: "organise", count, step }));
+      } finally {
+        startedHere.current = false;
+        // Before the strip goes, so the screens that read the library see it changed.
+        libraryMoved();
+        setMoving(null);
+      }
+    },
+    [backend],
+  );
+  const organiseUndo = useCallback(async () => {
+    startedHere.current = true;
+    setMoving({ kind: "undo", count: null, step: null });
+    try {
+      return await backend.organiseUndo();
+    } finally {
+      startedHere.current = false;
+      libraryMoved();
+      setMoving(null);
+    }
+  }, [backend]);
+
+  // A move this window didn't start (it was reloaded part-way through one)
+  // is found from the backend, and watched until it ends.
+  useEffect(() => {
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let seen = false;
+    const look = () => {
+      backend.organiseUnderWay().then(
+        (kind) => {
+          if (!live || startedHere.current) return;
+          if (kind) {
+            seen = true;
+            setMoving((now) => (now?.kind === kind ? now : { kind, count: null, step: null }));
+            timer = setTimeout(look, 2000);
+          } else if (seen) {
+            libraryMoved();
+            setMoving(null);
+          }
+        },
+        () => undefined,
+      );
+    };
+    look();
+    return () => {
+      live = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [backend]);
+
   const app = useMemo<App>(
     () => ({
       state,
@@ -282,6 +375,9 @@ function Ready({
       useShowsFolder,
       refreshPreflight,
       update,
+      moving,
+      organiseApply,
+      organiseUndo,
     }),
     [
       state,
@@ -295,6 +391,9 @@ function Ready({
       useMakemkv,
       refreshPreflight,
       update,
+      moving,
+      organiseApply,
+      organiseUndo,
     ],
   );
   return <AppContext.Provider value={app}>{children}</AppContext.Provider>;

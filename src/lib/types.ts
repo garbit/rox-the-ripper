@@ -613,6 +613,9 @@ export type OrganiseStep =
   | { stage: "reading" | "looking_up"; done: number; total: number; name: string }
   | { stage: "moving"; done: number; total: number; name: string; bytes_done: number; bytes_total: number };
 
+/** A move of files in or out of the library that isn't a rip: Organise, undoing it, or changing a film or show. */
+export type LibraryMove = "organise" | "undo" | "refile";
+
 /** The most recent organise that can still be undone. */
 export interface LastOrganise {
   /** How many files it moved. */

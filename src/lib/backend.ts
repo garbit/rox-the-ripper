@@ -22,6 +22,7 @@ import type {
   MovieChoice,
   MovieSummary,
   LastOrganise,
+  LibraryMove,
   OrganisePlan,
   OrganiseStep,
   PlexChoice,
@@ -237,6 +238,8 @@ export interface Backend {
   organiseCorrect(source: string, correction: Correction): Promise<Proposal>;
   /** Put the last organise's files back. `null` when there is nothing to undo. */
   organiseUndo(): Promise<UndoReport | null>;
+  /** The library move going on now, whichever window started it; `null` when there is none. */
+  organiseUnderWay(): Promise<LibraryMove | null>;
 
   /** Everything in the library folders, with cached TMDB details. */
   libraryCatalogue(): Promise<CatalogueView>;
@@ -372,6 +375,7 @@ async function tauriBackend(): Promise<Backend> {
     organiseLast: () => invoke("organise_last"),
     organiseCorrect: (source, correction) => invoke("organise_correct", { source, correction }),
     organiseUndo: () => invoke("organise_undo"),
+    organiseUnderWay: () => invoke("organise_under_way"),
     libraryCatalogue: () => invoke("library_catalogue"),
     libraryRemembered: () => invoke("library_remembered"),
     libraryFillDetails: () => invoke("library_fill_details"),

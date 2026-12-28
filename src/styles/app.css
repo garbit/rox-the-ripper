@@ -3563,6 +3563,12 @@ a.demo-download__btn {
   margin-top: 6px;
 }
 
+/* Sidebar: Organise moving files, under the update strip and above the
+   filing and drive strips. */
+.now--organising + .now {
+  margin-top: 6px;
+}
+
 /* Sidebar: rips being filed, above the drive's own strip. */
 .now--filing {
   margin-top: 10px;

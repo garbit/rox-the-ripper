@@ -1,6 +1,6 @@
 import { TMDB_REFUSED } from "../lib/copy";
 import { jobName, percent } from "../lib/format";
-import { reviewQueue, useApp, type View } from "../lib/store";
+import { reviewQueue, useApp, type LibraryRun, type View } from "../lib/store";
 import type { Job, Progress, Status } from "../lib/types";
 import { copyingAfterFilm } from "./AlsoOnDisc";
 import { Icon, type IconName } from "./Icon";
@@ -125,8 +125,23 @@ function filingLine(jobs: Job[], progress: Record<string, Progress>): { text: st
   };
 }
 
+/**
+ * A library move that isn't a rip, for a strip of its own: Organise carries
+ * on when its screen is left, and quitting would cut it short.
+ */
+function movingLine(run: LibraryRun | null): { text: string; fraction: number | null; view: View } | null {
+  if (!run) return null;
+  if (run.kind === "refile") return { text: "Renaming in the library", fraction: null, view: "library" };
+  if (run.kind === "undo") return { text: "Putting files back", fraction: null, view: "organise" };
+  const step = run.step?.stage === "moving" ? run.step : null;
+  if (!step || step.total === 0) return { text: "Organising a folder", fraction: null, view: "organise" };
+  const part = step.bytes_total > 0 ? step.bytes_done / step.bytes_total : 0;
+  const fraction = Math.min(1, (step.done + part) / step.total);
+  return { text: `Organising ${percent(fraction)} · ${step.total === 1 ? "1 file" : `${step.total} files`}`, fraction, view: "organise" };
+}
+
 export function Sidebar() {
-  const { state, view, go, update } = useApp();
+  const { state, view, go, update, moving } = useApp();
   const updating = updateLine(update);
   const waiting = reviewQueue(state.jobs).length;
   const keyRefused = !!state.status.tmdb_key_refused;
@@ -137,6 +152,7 @@ export function Sidebar() {
   const now = severalLine(state.status, state.jobs) ?? nowLine(state.status, job, job ? state.progress[job.id] : undefined);
 
   const filing = filingLine(state.jobs, state.progress);
+  const organising = movingLine(moving);
 
   const link = (item: Item) => (
     <li key={item.view}>
@@ -180,6 +196,22 @@ export function Sidebar() {
         <button type="button" className="now now--update" onClick={() => go("about")} title="Go to About">
           <Icon name="download" size={13} />
           <span className="now__text">{updating}</span>
+        </button>
+      )}
+      {organising && (
+        <button
+          type="button"
+          className="now now--busy now--organising"
+          onClick={() => go(organising.view)}
+          title={organising.view === "library" ? "Go to Library" : "Go to Organise a folder"}
+        >
+          <span className="now__light" aria-hidden="true" />
+          <span className="now__text">{organising.text}</span>
+          {organising.fraction != null && (
+            <span className="now__bar" aria-hidden="true">
+              <span style={{ width: `${organising.fraction * 100}%` }} />
+            </span>
+          )}
         </button>
       )}
       {keyRefused && (

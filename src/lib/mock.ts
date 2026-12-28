@@ -71,6 +71,10 @@
 // again on the screen that says so starts it).
 // Add `&library=fail` for the first reading of the library to fail, as when the
 // share it is on is away; Read again then reads it.
+// Add `&organising=slow` for Organise to take three seconds over each file it
+// moves, long enough to leave the screen and watch its sidebar strip, or
+// `&organising=elsewhere` for a move to be going on already when the window
+// opens, as after a reload, for 12 seconds.
 // In development, `&view=history` opens on that screen, and `&throw=history`
 // breaks it, to see what is shown in its place.
 
@@ -98,6 +102,7 @@ import type {
   MovieChoice,
   MovieSummary,
   LastOrganise,
+  LibraryMove,
   OrganisePlan,
   Preflight,
   Progress,
@@ -472,6 +477,10 @@ export function mockBackend(): Backend {
     );
   const detailsView = (missing: number): DetailsView => ({ details: libraryDetails, missing, gaps: libraryGaps() });
   let lastOrganise: LastOrganise | null = null;
+  const organisingParam = new URLSearchParams(window.location.search).get("organising");
+  // The library move going on now, as the backend's Organise flag says.
+  let movingNow: LibraryMove | null = organisingParam === "elsewhere" ? "organise" : null;
+  if (movingNow) setTimeout(() => (movingNow = null), 12_000);
   let previewStopped = false;
   // The website's demo should not dwell on a progress bar.
   const quickOrganise = scene === "demo";
@@ -2414,6 +2423,7 @@ export function mockBackend(): Backend {
       if (!plan) return Promise.reject("Read the folder again first: the preview is out of date.");
       const ready = plan.proposals.filter((p) => p.status === "ready");
       lastPlan = null;
+      movingNow = "organise";
       // The last one fails, to show what that looks like, unless it is the only one.
       const fails = ready.length > 1 ? ready[ready.length - 1] : undefined;
       const moved = ready.filter((p) => p !== fails);
@@ -2426,6 +2436,7 @@ export function mockBackend(): Backend {
           const file = ready[done];
           if (!file) {
             clearInterval(timer);
+            movingNow = null;
             lastPlan = { ...plan, proposals: remaining };
             if (moved.length > 0) lastOrganise = { files: moved.length, created_unix: Math.round(Date.now() / 1000), root: plan.root };
             resolve({
@@ -2445,7 +2456,7 @@ export function mockBackend(): Backend {
           const size = file.size_bytes ?? 1;
           onStep({ stage: "moving", done, total: ready.length, name: file.source, bytes_done: size / 2, bytes_total: size });
           done += 1;
-        }, 350);
+        }, organisingParam === "slow" ? 3000 : 350);
       });
     },
     organiseLast: () => later(lastOrganise, 50),
@@ -2516,8 +2527,10 @@ export function mockBackend(): Backend {
       if (!lastOrganise) return later(null, 300);
       const restored = lastOrganise.files;
       lastOrganise = null;
-      return later({ restored, left: [] }, 800);
+      movingNow = "undo";
+      return later({ restored, left: [] }, organisingParam === "slow" ? 6000 : 800).finally(() => (movingNow = null));
     },
+    organiseUnderWay: () => later(movingNow, 50),
     libraryRemembered() {
       return later(null, 50);
     },

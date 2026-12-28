@@ -226,7 +226,10 @@ episodes between the first and last you have are counted.
 first and changes nothing until you approve it, and the move can be undone.
 Any row of the preview can be put right by hand: choose the film or episode,
 rename the file, or leave it where it is. Files that are ready can be moved
-while the rest wait for an answer.
+while the rest wait for an answer. Moving them, or undoing a move, carries on
+if you leave the Organise screen: a strip in the sidebar shows it, under the
+one for an update, until it is done. An update you have agreed to waits for
+it.
 
 A file that would land on one already in the library waits for you to compare
 the two. For a film, **rename this one** keeps both: the film goes into the

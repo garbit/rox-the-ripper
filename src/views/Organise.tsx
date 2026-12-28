@@ -13,9 +13,9 @@ import {
   useAction,
   type Tone,
 } from "../components/ui";
+import { errorText } from "../lib/backend";
 import { baseName, dayLabel, plural, relativeTo, runtime, size, timeOfDay } from "../lib/format";
-import { libraryMoved } from "../lib/libraryVersion";
-import { useApp } from "../lib/store";
+import { useApp, type LibraryRun } from "../lib/store";
 import type {
   ApplyReport,
   Correction,
@@ -86,24 +86,30 @@ const GROUPS: Group[] = [
 ];
 
 type Stage =
-  | { at: "start" }
+  /** `failed` says why the last move went wrong, kept for a screen opened after it ended. */
+  | { at: "start"; failed?: string }
   | { at: "reading"; dir: string }
   /** `filed` is what the last move from this folder did; `answered` counts rows given an answer by hand. */
   | { at: "preview"; plan: OrganisePlan; filed: ApplyReport | null; answered: number }
-  | { at: "moving"; count: number }
   | { at: "undone"; report: UndoReport | null };
 
-// Kept between visits to this screen: a big folder takes a while to read.
+// Kept between visits to this screen: a big folder takes a while to read. A
+// move into the library carries on when the screen is left, and what it did
+// is put here when it ends, for the screen to show when it is next opened.
 let remembered: Stage = { at: "start" };
 
 export function Organise() {
-  const { backend, state, go } = useApp();
+  const { backend, state, go, moving, organiseApply, organiseUndo } = useApp();
   const action = useAction();
-  const [stage, setStage] = useState<Stage>(remembered);
+  const [stage, setStageHere] = useState<Stage>(remembered);
   // Only a finished stage is worth coming back to.
-  useEffect(() => {
-    remembered = stage.at === "reading" || stage.at === "moving" ? { at: "start" } : stage;
-  }, [stage]);
+  const setStage = (next: Stage) => {
+    remembered = next.at === "reading" ? { at: "start" } : next;
+    setStageHere(next);
+  };
+  // Moving files now, from this screen or (after a reload) from before it;
+  // changing a film or show belongs to the Library screen.
+  const run = moving && moving.kind !== "refile" ? moving : null;
   const [step, setStep] = useState<OrganiseStep | null>(null);
   const [stopping, setStopping] = useState(false);
 
@@ -112,7 +118,8 @@ export function Organise() {
   const refreshLast = useCallback(() => {
     backend.organiseLast().then(setLast, () => undefined);
   }, [backend]);
-  useEffect(refreshLast, [refreshLast]);
+  // Asked again when a move ends, wherever it was started.
+  useEffect(refreshLast, [refreshLast, run == null]);
 
   const read = async (dir: string) => {
     const before = stage;
@@ -137,42 +144,46 @@ export function Organise() {
     void backend.organiseCancel();
   };
 
+  // Not through `action`: the screen may have been left by the time the
+  // move ends, so what it did is kept in `remembered` for when it is back.
   const apply = async (plan: OrganisePlan, count: number) => {
-    setStep(null);
-    setStage({ at: "moving", count });
-    const ok = await action.run(async () => {
-      const report = await backend.organiseApply(setStep);
+    action.clear();
+    try {
+      const report = await organiseApply(count);
       setStage({ at: "preview", plan: { ...plan, proposals: report.remaining }, filed: report, answered: 0 });
-    });
-    libraryMoved();
-    refreshLast();
-    // The preview is spent if it failed: some files may have moved first.
-    if (!ok) setStage({ at: "start" });
+    } catch (error) {
+      // The preview is spent if it failed: some files may have moved first.
+      setStage({ at: "start", failed: errorText(error) });
+    }
   };
 
   // One file given a person's own answer: its row is swapped in, and may move
   // to another group. Several can arrive in a row, so each builds on the last.
   const changed = (row: Proposal) =>
-    setStage((now) =>
-      now.at !== "preview"
-        ? now
-        : {
-            ...now,
-            answered: now.answered + 1,
-            plan: { ...now.plan, proposals: now.plan.proposals.map((p) => (p.source === row.source ? row : p)) },
-          },
-    );
+    setStageHere((now) => {
+      const next: Stage =
+        now.at !== "preview"
+          ? now
+          : {
+              ...now,
+              answered: now.answered + 1,
+              plan: { ...now.plan, proposals: now.plan.proposals.map((p) => (p.source === row.source ? row : p)) },
+            };
+      remembered = next;
+      return next;
+    });
 
-  const undo = () =>
-    void action
-      .run(async () => setStage({ at: "undone", report: await backend.organiseUndo() }))
-      .finally(() => {
-        libraryMoved();
-        refreshLast();
-      });
+  const undo = async () => {
+    action.clear();
+    try {
+      setStage({ at: "undone", report: await organiseUndo() });
+    } catch (error) {
+      setStage({ at: "start", failed: errorText(error) });
+    }
+  };
 
   const hasKey = Boolean(state.settings.tmdb_credential);
-  const busy = stage.at === "reading" || stage.at === "moving" || action.busy;
+  const busy = stage.at === "reading" || run != null || action.busy;
   const unsaved = stage.at === "preview" ? stage.answered : 0;
 
   return (
@@ -187,7 +198,7 @@ export function Organise() {
                 confirmLabel={`Put ${last.files === 1 ? "it" : `all ${last.files}`} back`}
                 cancelLabel="Leave them"
                 danger={false}
-                onConfirm={undo}
+                onConfirm={() => void undo()}
               />
             )}
             {stage.at !== "start" &&
@@ -210,8 +221,11 @@ export function Organise() {
       }
     >
       {action.error && <Banner tone="err">{action.error}</Banner>}
+      {!run && stage.at === "start" && stage.failed && <Banner tone="err">{stage.failed}</Banner>}
 
-      {stage.at === "start" && (
+      {run && <Moving run={run} />}
+
+      {!run && stage.at === "start" && (
         <div className="intro">
           <div className="intro__icon">
             <Icon name="folder" size={28} />
@@ -240,7 +254,7 @@ export function Organise() {
         </div>
       )}
 
-      {stage.at === "reading" && (
+      {!run && stage.at === "reading" && (
         <div className="reading">
           <h2>Reading the folder</h2>
           <p className="muted">
@@ -269,40 +283,19 @@ export function Organise() {
         </div>
       )}
 
-      {stage.at === "preview" && (
+      {!run && stage.at === "preview" && (
         <Preview
           plan={stage.plan}
           filed={stage.filed}
-          onApply={apply}
+          onApply={(plan, count) => void apply(plan, count)}
           onChanged={changed}
-          onUndo={undo}
+          onUndo={() => void undo()}
           onReadAgain={() => void read(stage.plan.root)}
           canUndo={last != null}
         />
       )}
 
-      {stage.at === "moving" && (
-        <div className="reading">
-          <h2>Moving {plural(stage.count, "file")} into your library</h2>
-          <ProgressBar fraction={step?.stage === "moving" && step.total > 0 ? stepFraction(step) : null} />
-          {step?.stage === "moving" && (
-            <>
-              <p className="reading__step">
-                File {Math.min(step.done + 1, step.total)} of {step.total}
-              </p>
-              <p className="muted reading__name">
-                <PathText path={baseName(step.name)} />
-              </p>
-            </>
-          )}
-          <p className="muted">
-            A file going to another disk is copied and checked before the original is removed, so this can
-            take a while. It can be undone afterwards.
-          </p>
-        </div>
-      )}
-
-      {stage.at === "undone" && (
+      {!run && stage.at === "undone" && (
         <div className="outcome">
           {stage.report == null ? (
             <Banner tone="info">There's no organise left to undo.</Banner>
@@ -340,6 +333,43 @@ export function Organise() {
         </div>
       )}
     </Page>
+  );
+}
+
+/** Files going into the library, or being put back, with how far it has got when this window knows. */
+function Moving({ run }: { run: LibraryRun }) {
+  const step = run.step?.stage === "moving" ? run.step : null;
+  if (run.kind === "undo") {
+    return (
+      <div className="reading">
+        <h2>Putting the files back where they came from</h2>
+        <ProgressBar fraction={null} />
+        <p className="muted">You can leave this screen: it carries on, and the sidebar shows it until it is done.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="reading">
+      <h2>{run.count != null ? `Moving ${plural(run.count, "file")} into your library` : "Moving files into your library"}</h2>
+      <ProgressBar fraction={step && step.total > 0 ? stepFraction(step) : null} />
+      {step && (
+        <>
+          <p className="reading__step">
+            File {Math.min(step.done + 1, step.total)} of {step.total}
+          </p>
+          <p className="muted reading__name">
+            <PathText path={baseName(step.name)} />
+          </p>
+        </>
+      )}
+      <p className="muted">
+        A file going to another disk is copied and checked before the original is removed, so this can take a
+        while. It can be undone afterwards.
+      </p>
+      <p className="muted">
+        You can leave this screen: the move carries on, and the sidebar shows it until it is done.
+      </p>
+    </div>
   );
 }
 

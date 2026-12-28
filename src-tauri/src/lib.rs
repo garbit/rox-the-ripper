@@ -138,7 +138,8 @@ struct App {
 }
 
 /// A kind of move of files in or out of the library that is not a rip.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 enum LibraryMove {
     /// Organise moving a folder's files into the library.
     Organise,
@@ -1840,6 +1841,14 @@ async fn organise_apply(
     Ok(ApplyView { report, remaining })
 }
 
+/// The library move under way now, if any: Organise moving files, undoing
+/// it, or a film or show being changed. Asked by a window that has just
+/// opened, or been reloaded, while one goes on without it.
+#[tauri::command]
+fn organise_under_way(app: State<'_, App>) -> Option<LibraryMove> {
+    app.organising.under_way()
+}
+
 /// The most recent organise that can still be undone.
 #[derive(Serialize)]
 struct LastOrganise {
@@ -2087,6 +2096,7 @@ pub fn run() {
             organise_apply,
             organise_cancel,
             organise_last,
+            organise_under_way,
             organise_correct,
             organise_undo,
             library_catalogue,
@@ -2209,6 +2219,15 @@ mod tests {
         assert_eq!(organising.under_way(), Some(LibraryMove::Refile));
         drop(refile);
         assert_eq!(organising.under_way(), None);
+    }
+
+    #[test]
+    fn the_window_is_told_each_move_by_the_name_it_knows() {
+        let names: Vec<String> = LibraryMove::ALL
+            .iter()
+            .map(|kind| serde_json::to_string(kind).unwrap())
+            .collect();
+        assert_eq!(names, [r#""organise""#, r#""undo""#, r#""refile""#]);
     }
 
     #[test]
