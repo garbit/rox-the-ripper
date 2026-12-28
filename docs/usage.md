@@ -123,7 +123,8 @@ really is. A film that sits loose in the films folder, with no folder of its
 own, is moved into the folder named the usual way, made for it if the film
 doesn't have one yet, with any subtitles named after it. Nothing already in the
 library is replaced: if something is already there under the new name, the
-film and its subtitles stay where they were.
+film and its subtitles stay where they were. While a film or show is being
+changed, the sidebar says so, and Organise waits for it before moving files.
 
 ## TV box sets
 

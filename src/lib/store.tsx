@@ -123,6 +123,8 @@ interface App {
   organiseApply(count: number): Promise<ApplyReport>;
   /** Put the last organise's files back, run here for the same reason. */
   organiseUndo(): Promise<UndoReport | null>;
+  /** Change a film or show in the Library, shown in the sidebar while it runs, for the same reason. */
+  refile<T>(job: () => Promise<T>): Promise<T>;
 }
 
 /**
@@ -332,6 +334,21 @@ function Ready({
       setMoving(null);
     }
   }, [backend]);
+  const movingNow = useRef(moving);
+  movingNow.current = moving;
+  const refile = useCallback(async <T,>(job: () => Promise<T>) => {
+    // Another move under way keeps its strip: the backend turns this one down.
+    if (movingNow.current) return job();
+    startedHere.current = true;
+    setMoving({ kind: "refile", count: null, step: null });
+    try {
+      return await job();
+    } finally {
+      // Not counted as a library move: the Library reads itself again after it.
+      startedHere.current = false;
+      setMoving(null);
+    }
+  }, []);
 
   // A move this window didn't start (it was reloaded part-way through one)
   // is found from the backend, and watched until it ends.
@@ -378,6 +395,7 @@ function Ready({
       moving,
       organiseApply,
       organiseUndo,
+      refile,
     }),
     [
       state,
@@ -394,6 +412,7 @@ function Ready({
       moving,
       organiseApply,
       organiseUndo,
+      refile,
     ],
   );
   return <AppContext.Provider value={app}>{children}</AppContext.Provider>;

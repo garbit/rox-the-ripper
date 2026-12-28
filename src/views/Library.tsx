@@ -919,7 +919,7 @@ function refiled(report: RefileReport, loose: boolean): string {
  * and its folder and every file in it take that film's name.
  */
 function ChangeFilm({ film, onChanged }: { film: FilmEntry; onChanged: (message: string) => void }) {
-  const { backend, state } = useApp();
+  const { backend, state, refile } = useApp();
   const action = useAction();
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<MovieChoice | null>(null);
@@ -935,7 +935,7 @@ function ChangeFilm({ film, onChanged }: { film: FilmEntry; onChanged: (message:
   const apply = () =>
     void action.run(async () => {
       if (!picked) return;
-      const report = await backend.refileFilm(film.folder, picked, loose);
+      const report = await refile(() => backend.refileFilm(film.folder, picked, loose));
       onChanged(refiled(report, !!loose));
     });
   return (
@@ -974,7 +974,7 @@ function ChangeFilm({ film, onChanged }: { film: FilmEntry; onChanged: (message:
  * their names. Episodes keep their numbers either way.
  */
 function ChangeSeries({ show, onChanged }: { show: ShowEntry; onChanged: (message: string) => void }) {
-  const { backend } = useApp();
+  const { backend, refile: refiling } = useApp();
   const action = useAction();
   const searching = useAction();
   const [open, setOpen] = useState(false);
@@ -984,7 +984,7 @@ function ChangeSeries({ show, onChanged }: { show: ShowEntry; onChanged: (messag
 
   const refile = (seriesId: number) =>
     void action.run(async () => {
-      const report = await backend.refileShow(show.folders, seriesId);
+      const report = await refiling(() => backend.refileShow(show.folders, seriesId));
       onChanged(refiled(report, false));
     });
   const search = (e: FormEvent) => {

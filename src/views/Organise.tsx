@@ -97,11 +97,22 @@ type Stage =
 // move into the library carries on when the screen is left, and what it did
 // is put here when it ends, for the screen to show when it is next opened.
 let remembered: Stage = { at: "start" };
+/** The Organise screens open now: a move ending reaches the one open then, not only the one that started it. */
+const showing = new Set<(stage: Stage) => void>();
+/** What a move or undo did, kept for later and shown on any Organise screen open now. */
+function share(next: Stage) {
+  remembered = next;
+  for (const show of showing) show(next);
+}
 
 export function Organise() {
   const { backend, state, go, moving, organiseApply, organiseUndo } = useApp();
   const action = useAction();
   const [stage, setStageHere] = useState<Stage>(remembered);
+  useEffect(() => {
+    showing.add(setStageHere);
+    return () => void showing.delete(setStageHere);
+  }, []);
   // Only a finished stage is worth coming back to.
   const setStage = (next: Stage) => {
     remembered = next.at === "reading" ? { at: "start" } : next;
@@ -110,6 +121,8 @@ export function Organise() {
   // Moving files now, from this screen or (after a reload) from before it;
   // changing a film or show belongs to the Library screen.
   const run = moving && moving.kind !== "refile" ? moving : null;
+  // A film or show being renamed from the Library: no move or undo here until it is done.
+  const refiling = moving?.kind === "refile";
   const [step, setStep] = useState<OrganiseStep | null>(null);
   const [stopping, setStopping] = useState(false);
 
@@ -150,10 +163,10 @@ export function Organise() {
     action.clear();
     try {
       const report = await organiseApply(count);
-      setStage({ at: "preview", plan: { ...plan, proposals: report.remaining }, filed: report, answered: 0 });
+      share({ at: "preview", plan: { ...plan, proposals: report.remaining }, filed: report, answered: 0 });
     } catch (error) {
       // The preview is spent if it failed: some files may have moved first.
-      setStage({ at: "start", failed: errorText(error) });
+      share({ at: "start", failed: errorText(error) });
     }
   };
 
@@ -176,14 +189,14 @@ export function Organise() {
   const undo = async () => {
     action.clear();
     try {
-      setStage({ at: "undone", report: await organiseUndo() });
+      share({ at: "undone", report: await organiseUndo() });
     } catch (error) {
-      setStage({ at: "start", failed: errorText(error) });
+      share({ at: "start", failed: errorText(error) });
     }
   };
 
   const hasKey = Boolean(state.settings.tmdb_credential);
-  const busy = stage.at === "reading" || run != null || action.busy;
+  const busy = stage.at === "reading" || run != null || refiling || action.busy;
   const unsaved = stage.at === "preview" ? stage.answered : 0;
 
   return (
@@ -222,6 +235,9 @@ export function Organise() {
     >
       {action.error && <Banner tone="err">{action.error}</Banner>}
       {!run && stage.at === "start" && stage.failed && <Banner tone="err">{stage.failed}</Banner>}
+      {refiling && (
+        <Banner tone="info">A film or show is being changed in the Library. You can move files here once that is done.</Banner>
+      )}
 
       {run && <Moving run={run} />}
 
@@ -292,6 +308,7 @@ export function Organise() {
           onUndo={() => void undo()}
           onReadAgain={() => void read(stage.plan.root)}
           canUndo={last != null}
+          held={refiling}
         />
       )}
 
@@ -421,6 +438,7 @@ function Preview({
   onUndo,
   onReadAgain,
   canUndo,
+  held,
 }: {
   plan: OrganisePlan;
   filed: ApplyReport | null;
@@ -429,6 +447,8 @@ function Preview({
   onUndo: () => void;
   onReadAgain: () => void;
   canUndo: boolean;
+  /** Something else is moving files in the library, so nothing can be moved from here yet. */
+  held: boolean;
 }) {
   const { backend } = useApp();
   const numbering = useAction();
@@ -539,7 +559,7 @@ function Preview({
         </p>
       </div>
 
-      {filed && <Filed report={filed} onUndo={onUndo} onReadAgain={onReadAgain} canUndo={canUndo} />}
+      {filed && <Filed report={filed} onUndo={onUndo} onReadAgain={onReadAgain} canUndo={canUndo && !held} />}
 
       {/* Stays in view while the list scrolls: answers given far down the page land here. */}
       <div className="plan__top">
@@ -561,7 +581,7 @@ function Preview({
                 <span>Only the files under “Ready to file”. Nothing is replaced, and you can undo it afterwards.</span>
               </span>
               {/* "Not now" sits where the first button was, so a double click cancels. */}
-              <button type="button" className="btn btn--primary" onClick={() => onApply(plan, ready)}>
+              <button type="button" className="btn btn--primary" disabled={held} onClick={() => onApply(plan, ready)}>
                 Move {plural(ready, "file")}
               </button>
               <button type="button" className="btn" autoFocus onClick={() => setAsking(false)}>
@@ -579,7 +599,7 @@ function Preview({
                       : "The rest stay where they are.")}
                 </span>
               </span>
-              <button type="button" className="btn btn--primary" onClick={() => setAsking(true)}>
+              <button type="button" className="btn btn--primary" disabled={held} onClick={() => setAsking(true)}>
                 Move {ready === 1 ? "it" : `these ${ready}`} into the library…
               </button>
             </>
