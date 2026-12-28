@@ -129,6 +129,19 @@ pub trait Host: Send + Sync + 'static {
         platform::makemkv_writing_into(dir)
     }
 
+    /// The mount point of the disk or share `dir` is on, when that is not
+    /// connected; `None` when it is, or when `dir` is not on one (see
+    /// [`crate::fsutil::missing_volume`]).
+    fn missing_volume(&self, dir: &Path) -> impl Future<Output = Option<PathBuf>> + Send {
+        let dir = dir.to_owned();
+        async move {
+            tokio::task::spawn_blocking(move || crate::fsutil::missing_volume(&dir))
+                .await
+                .ok()
+                .flatten()
+        }
+    }
+
     /// A mark that stays the same while one disc sits in the drive `device`,
     /// read without waking the drive; `None` when there is no disc or no
     /// cheap way to tell.
@@ -4930,10 +4943,7 @@ impl Engine {
         // Before anything is written to staging, the whole-disc copy
         // included: with its disk unplugged, a copy there would land on the
         // system disk (in a folder left where the disk was), or fail.
-        let staging = settings.staging_dir.clone();
-        if let Ok(Some(volume)) =
-            tokio::task::spawn_blocking(move || crate::fsutil::missing_volume(&staging)).await
-        {
+        if let Some(volume) = host.missing_volume(&settings.staging_dir).await {
             return Err(Stop::from_pipeline(
                 PipelineError::StagingOffline(volume),
                 settings,
@@ -8631,6 +8641,16 @@ fi
                 self.leftover.load(Ordering::SeqCst)
             }
 
+            /// Every folder's disk is taken as unplugged where a test leaves
+            /// `disks-unplugged`, while the folders themselves can still be
+            /// written to: only asking the host tells.
+            async fn missing_volume(&self, dir: &Path) -> Option<PathBuf> {
+                if self.tools.join("disks-unplugged").exists() {
+                    return Some(PathBuf::from("/Volumes/rox-test-unplugged"));
+                }
+                crate::fsutil::missing_volume(dir)
+            }
+
             fn dialogue(&self, _settings: &Settings) -> Option<impl DialogueSource> {
                 self.subtitles.clone()
             }
@@ -11283,6 +11303,31 @@ fi
             assert!(!calls.contains("mkv"), "{calls}");
             assert!(!unplugged().exists());
             // Kept in the drive, like a disc there is no room for.
+            assert_eq!(bench.ejects.load(Ordering::Relaxed), 0);
+            bench.engine.shutdown();
+        }
+
+        /// Staging here can still be written to, so nothing but the check
+        /// before the whole-disc copy stops that copy landing in it.
+        #[tokio::test]
+        async fn the_whole_disc_copy_is_not_started_when_stagings_disk_is_not_connected() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    fs::write(tools.join("unlock-once"), "").unwrap();
+                    fs::write(tools.join("disks-unplugged"), "").unwrap();
+                },
+            );
+
+            let failed = bench.job_in(JobState::Failed).await;
+            let error = failed.error.unwrap();
+            assert!(error.contains("isn't connected"), "{error}");
+            let calls = fs::read_to_string(bench.tools().join("calls")).unwrap_or_default();
+            assert!(!calls.contains("backup"), "{calls}");
+            assert!(!calls.contains("mkv"), "{calls}");
             assert_eq!(bench.ejects.load(Ordering::Relaxed), 0);
             bench.engine.shutdown();
         }
