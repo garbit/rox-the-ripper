@@ -341,6 +341,8 @@ export interface Progress {
   setup_secs?: number | null;
   /** How many of the rip's titles are copied and checked so far: what stopping a TV disc and keeping its episodes keeps. */
   titles_copied?: number;
+  /** Every title is copied in one run, so none is counted as copied until it ends, though stopping keeps those finished. */
+  copying_all?: boolean;
   /** When the window received this (milliseconds), set by the window itself. */
   received_at?: number;
 }

@@ -139,7 +139,9 @@ Stopping a TV disc partway, once at least one episode is copied, asks whether
 to keep what is copied. **Stop and keep the episodes copied** files them, or
 leaves them in Needs review, just as if the disc had finished, and History
 says which episodes were not copied. **Stop and delete this rip** deletes it,
-as stopping a film does.
+as stopping a film does. A disc whose episodes are all copied in one run says
+which are finished only when that run ends, so it offers **Stop and keep the
+episodes copied so far** from the start, and keeps any it finished.
 
 As a last resort, **Work it out from the subtitles** in Needs review reads
 the subtitles off a DVD's first and last titles, turns them into text on your

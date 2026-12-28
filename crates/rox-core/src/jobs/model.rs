@@ -596,6 +596,11 @@ pub struct Progress {
     /// kept.
     #[serde(default)]
     pub titles_copied: u32,
+    /// Every title is being copied in one run, so none is known to be
+    /// copied until the run ends: `titles_copied` stays 0 meanwhile, though
+    /// stopping a TV disc and keeping its episodes keeps those finished.
+    #[serde(default)]
+    pub copying_all: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

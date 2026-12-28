@@ -5577,6 +5577,7 @@ impl Engine {
                 bytes_total: (expected > 0).then_some(expected),
                 setup_secs: None,
                 titles_copied: 0,
+                copying_all: false,
             }));
             tokio::select! {
                 () = self.inner.shutdown.cancelled() => return false,
@@ -6854,12 +6855,14 @@ impl<'a> Watch<'a> {
                     self.meter = Meter::new(self.engine, self.job_id, Stage::Rip, of as u32);
                 }
                 let run = self.meter.plan_start + number.saturating_sub(1) as u32;
+                self.meter.copying_all = false;
                 self.meter.start_run(run);
             }
             PipelineEvent::Stage(pipeline::Stage::RippingAll { .. }) => {
                 if self.meter.stage != Stage::Rip {
                     self.meter = Meter::new(self.engine, self.job_id, Stage::Rip, 1);
                 }
+                self.meter.copying_all = true;
                 self.meter.start_run(self.meter.plan_start);
             }
             PipelineEvent::Stage(_) => {}
@@ -6913,6 +6916,8 @@ struct Meter<'a> {
     last_sent: Option<Instant>,
     /// Titles copied and checked so far in this stage.
     titles_copied: u32,
+    /// The run under way copies every title at once.
+    copying_all: bool,
 }
 
 impl<'a> Meter<'a> {
@@ -6938,6 +6943,7 @@ impl<'a> Meter<'a> {
             phase_fraction: None,
             last_sent: None,
             titles_copied: 0,
+            copying_all: false,
         }
     }
 
@@ -7129,6 +7135,7 @@ impl<'a> Meter<'a> {
                 .setup
                 .map(|setup| setup.as_secs().try_into().unwrap_or(u32::MAX)),
             titles_copied: self.titles_copied,
+            copying_all: self.copying_all,
         }));
     }
 }
@@ -8007,7 +8014,9 @@ mod tests {
         /// file is taken away, and `fail-title-N` makes it fail. With
         /// `unreadable-title-N` the disc cannot be opened for title N, as
         /// when it has gone bad. The titles asked for are listed in
-        /// `ripped`, one run to a line.
+        /// `ripped`, one run to a line. A run of every title (`all`) with
+        /// an `all-titles` list copies each `title-N.mkv` it names in turn,
+        /// holding at any with a `hold-title-N`.
         const SCRIPT: &str = r#"#!/bin/sh
 dir="$(dirname "$0")"
 mode=""
@@ -8046,6 +8055,16 @@ else
     echo 'MSG:1005,0,1,"MakeMKV started","%1 started","MakeMKV"'
     echo 'PRGT:5024,0,"Saving to MKV file"'
     sleep "$(cat "$dir/rip-delay")"
+  fi
+  if [ "$title" = "all" ] && [ -f "$dir/all-titles" ]; then
+    echo 'MSG:1005,0,1,"MakeMKV started","%1 started","MakeMKV"'
+    echo 'PRGT:5024,0,"Saving to MKV file"'
+    for n in $(cat "$dir/all-titles"); do
+      while [ -f "$dir/hold-title-$n" ]; do sleep 0.02; done
+      cp "$dir/title-$n.mkv" "$last/The Fisher King_t$(printf %02d "$n").mkv"
+    done
+    cat "$dir/rip.txt"
+    exit 0
   fi
   if [ -f "$dir/hold-title-$title" ]; then
     echo 'MSG:1005,0,1,"MakeMKV started","%1 started","MakeMKV"'
@@ -13858,6 +13877,12 @@ fi
         /// them all, which the fake MakeMKV copies one by one, each as
         /// itself.
         fn disc_of_episodes(tools: &Path) {
+            disc_of_episodes_and(tools, None);
+        }
+
+        /// [`disc_of_episodes`], with a title of `fourth` seconds in place
+        /// of the one that plays them all, when given.
+        fn disc_of_episodes_and(tools: &Path, fourth: Option<(&str, u32)>) {
             let episodes = [
                 (0, "0:34:02", 2042),
                 (1, "0:33:41", 2021),
@@ -13877,7 +13902,7 @@ fi
                 .lines()
                 .filter(|line| line.starts_with("TINFO:0,") || line.starts_with("SINFO:0,"))
                 .collect();
-            let all = (3, "1:40:48", all_secs);
+            let all = fourth.map_or((3, "1:40:48", all_secs), |(length, secs)| (3, length, secs));
             for (title, length, secs) in episodes.into_iter().chain([all]) {
                 let bytes = u64::from(secs) * 650_000;
                 for line in &of_the_film {
@@ -13941,6 +13966,61 @@ fi
                 .collect();
             assert_eq!(copied, [0, 1], "the episode being copied is not kept");
             assert!(!kept.staging_dir.join("t02").exists());
+            let missing = kept.missing.unwrap_or_default();
+            assert!(
+                missing.starts_with("You stopped the copy after 2 of 3 episodes."),
+                "{missing}"
+            );
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_tv_disc_copied_in_one_run_keeps_the_episodes_finished_when_stopped() {
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    // A short trailer beside the episodes: cheaper to copy
+                    // than reading the disc again for each episode.
+                    disc_of_episodes_and(tools, Some(("0:01:00", 60)));
+                    fs::write(tools.join("all-titles"), "0 1 2 3").unwrap();
+                    fs::write(tools.join("hold-title-2"), "").unwrap();
+                },
+            );
+            let ripping = bench.job_in(JobState::Ripping).await;
+            assert_eq!(ripping.kind, Some(JobKind::Tv));
+            bench.copying(&["all"]).await;
+            let all = ripping.staging_dir.join(pipeline::ALL_TITLES_DIR);
+            eventually("two episodes are copied", || {
+                all.join("The Fisher King_t01.mkv").is_file()
+            })
+            .await;
+
+            bench.engine.stop_and_keep(&ripping.id).unwrap();
+
+            let kept = bench
+                .job_when("left ripping", |job| {
+                    !matches!(
+                        job.state,
+                        JobState::Scanning | JobState::Identifying | JobState::Ripping
+                    )
+                })
+                .await;
+            assert_eq!(
+                (kept.state, kept.review),
+                (JobState::NeedsReview, Some(ReviewReason::Tv))
+            );
+            assert_eq!(bench.copied(), ["all"], "nothing more was asked for");
+            let copied: Vec<u32> = kept
+                .titles
+                .iter()
+                .filter(|t| t.file.as_ref().is_some_and(|f| f.is_file()))
+                .map(|t| t.title_id)
+                .collect();
+            assert_eq!(copied, [0, 1], "the episodes the run finished are kept");
+            assert!(!all.exists(), "the rest of the run is gone");
             let missing = kept.missing.unwrap_or_default();
             assert!(
                 missing.starts_with("You stopped the copy after 2 of 3 episodes."),

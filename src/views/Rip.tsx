@@ -792,7 +792,7 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
               cancelLabel="Carry on"
               onConfirm={run(() => backend.cancelRip(activity.job_id))}
             />
-          ) : episodes > 0 ? (
+          ) : episodes !== 0 ? (
             <StopKeeping
               key="episodes"
               copied={episodes}
@@ -887,21 +887,31 @@ function preparing(progress: Progress | undefined): string {
   return progress?.task || "Opening the disc";
 }
 
-/** How sure the app is of the film it is copying, in a sentence. */
 /**
- * How many episodes stopping a TV disc now would keep: those copied and checked so far. None for
- * a film, or a disc you named as a film while it copied: stopping those deletes the rip.
+ * How many episodes stopping a TV disc now would keep: those copied and checked so far, or
+ * "unknown" while one run copies them all, which says which are finished only once it ends. None
+ * for a film, or a disc you named as a film while it copied: stopping those deletes the rip.
  */
-function episodesKept(job: Job, progress: Progress | undefined): number {
+function episodesKept(job: Job, progress: Progress | undefined): number | "unknown" {
   if (job.state !== "ripping" || job.kind !== "tv" || job.choice != null || job.chosen_during_rip) return 0;
-  return progress?.stage === "rip" ? (progress.titles_copied ?? 0) : 0;
+  if (progress?.stage !== "rip") return 0;
+  const copied = progress.titles_copied ?? 0;
+  return copied === 0 && progress.copying_all ? "unknown" : copied;
 }
 
 /**
  * Stop for a TV disc with episodes copied: asked twice, like every stop, and then with the
  * choice of keeping what is copied or deleting the rip. Carrying on has focus.
  */
-function StopKeeping({ copied, onKeep, onDelete }: { copied: number; onKeep: () => void; onDelete: () => void }) {
+function StopKeeping({
+  copied,
+  onKeep,
+  onDelete,
+}: {
+  copied: number | "unknown";
+  onKeep: () => void;
+  onDelete: () => void;
+}) {
   const [armed, setArmed] = useState(false);
   useEffect(() => {
     if (!armed) return;
@@ -926,7 +936,11 @@ function StopKeeping({ copied, onKeep, onDelete }: { copied: number; onKeep: () 
         Carry on
       </button>
       <button type="button" className="btn btn--primary" onClick={act(onKeep)}>
-        {copied === 1 ? "Stop and keep the episode copied" : `Stop and keep the ${copied} episodes copied`}
+        {copied === "unknown"
+          ? "Stop and keep the episodes copied so far"
+          : copied === 1
+            ? "Stop and keep the episode copied"
+            : `Stop and keep the ${copied} episodes copied`}
       </button>
       <button type="button" className="btn btn--danger" onClick={act(onDelete)}>
         Stop and delete this rip
@@ -935,6 +949,7 @@ function StopKeeping({ copied, onKeep, onDelete }: { copied: number; onKeep: () 
   );
 }
 
+/** How sure the app is of the film it is copying, in a sentence. */
 function matchNote(job: Job): string {
   if (canNameNow(job)) {
     return job.choice ? "Named by you." : "Not sure which film this is. Say which below, or leave it for Needs review.";
@@ -1040,9 +1055,11 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
       ? filmInRip(job)
         ? "The film is copied. Stopping now keeps it."
         : "The film is already filed. Stopping now keeps what is copied."
-      : episodes > 0
-        ? `${plural(episodes, "episode")} copied so far. You can stop now and keep ${episodes === 1 ? "it" : "them"}.`
-        : matchNote(job);
+      : episodes === "unknown"
+        ? "Every episode is being copied in one go. You can stop now and keep the ones finished so far."
+        : episodes > 0
+          ? `${plural(episodes, "episode")} copied so far. You can stop now and keep ${episodes === 1 ? "it" : "them"}.`
+          : matchNote(job);
   const finish = fraction != null ? finishTime(now, progress?.eta_secs) : null;
   // Before the first figure arrives MakeMKV is opening (and maybe unlocking) the disc again.
   const before = fraction == null ? `${preparing(progress)}.` : null;

@@ -1115,6 +1115,8 @@ export function mockBackend(): Backend {
     case "tvstop": {
       // A TV disc placed by itself, copying its fifth of six episodes: stopping can keep the four done.
       const folder = `${settings.shows_dir}/The Lone Ranger (1949) [tmdbid-31179]/Season 01`;
+      // `&onerun`: all six copied in one run, which counts none as copied until it ends.
+      const oneRun = new URLSearchParams(window.location.search).has("onerun");
       setTimeout(() => {
         putJob({
           ...job("tvstop", 0, {
@@ -1148,13 +1150,14 @@ export function mockBackend(): Backend {
             stage: "rip",
             task: "Saving to MKV file",
             fraction: 0.71,
-            title_index: 5,
-            title_count: 6,
+            title_index: oneRun ? 1 : 5,
+            title_count: oneRun ? 1 : 6,
             eta_secs: 620,
             elapsed_secs: 1510,
             phase_fraction: 0.42,
             phase_number: 3,
-            titles_copied: 4,
+            titles_copied: oneRun ? 0 : 4,
+            copying_all: oneRun,
           },
         });
       }, 0);
