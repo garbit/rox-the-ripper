@@ -3208,30 +3208,81 @@ impl Engine {
         self.refresh_media_servers();
     }
 
-    /// Throw away a rip that is waiting in staging.
+    /// Throw away what a rip still has waiting in staging.
+    ///
+    /// A rip that had filed part of itself before it stopped (the film,
+    /// before another cut or a bonus feature failed, or some episodes) keeps
+    /// what is in the library: only staging is emptied, and the rip is done,
+    /// with a note, so its disc is not ripped again when it goes back in.
     pub fn discard_job(&self, job_id: &str) -> Result<(), CommandError> {
+        let discardable = |state: JobState| {
+            matches!(
+                state,
+                JobState::NeedsReview
+                    | JobState::AwaitingPart
+                    | JobState::WaitingForLibrary
+                    | JobState::FilingStopped
+                    | JobState::Failed
+            )
+        };
+        // Titles no longer in staging that may have gone into the library.
+        let (state, moved) = {
+            let mut shared = self.lock();
+            if shared.joining.contains(job_id) {
+                return Err(CommandError::Joining);
+            }
+            let job = find_job(&mut shared.jobs, job_id)?;
+            if !discardable(job.state) {
+                return Err(CommandError::WrongState);
+            }
+            let moved: Vec<(u32, PathBuf)> = job
+                .titles
+                .iter()
+                .filter(|t| t.file.is_none())
+                .filter_map(|t| Some((t.title_id, t.target.clone()?)))
+                .collect();
+            (job.state, moved)
+        };
+        // Looked at without the lock: the library may be on a slow share.
+        let filed: Vec<(u32, PathBuf)> = moved
+            .into_iter()
+            .filter(|(_, path)| path.is_file())
+            .collect();
         let job = {
             let mut shared = self.lock();
             if shared.joining.contains(job_id) {
                 return Err(CommandError::Joining);
             }
             let job = find_job(&mut shared.jobs, job_id)?;
-            if !matches!(
-                job.state,
-                JobState::NeedsReview
-                    | JobState::AwaitingPart
-                    | JobState::WaitingForLibrary
-                    | JobState::FilingStopped
-                    | JobState::Failed
-            ) {
+            // Moved on meanwhile (filed, discarded): leave it be.
+            if job.state != state {
                 return Err(CommandError::WrongState);
             }
             for title in &mut job.titles {
                 title.file = None;
             }
-            job.state = JobState::Discarded;
             job.review = None;
             job.finished_at = Some(unix_now());
+            if filed.is_empty() {
+                job.state = JobState::Discarded;
+            } else {
+                let film = filed
+                    .iter()
+                    .find(|(id, _)| job.kind == Some(JobKind::Movie) && Some(*id) == job.main_title)
+                    .map(|(_, path)| path.clone());
+                job.state = JobState::Done;
+                job.error = None;
+                job.note = Some(if film.is_some() {
+                    "The film is filed. What else was copied from its disc was discarded."
+                        .to_owned()
+                } else {
+                    "What was filed stays in your library. The rest of what was copied was discarded."
+                        .to_owned()
+                });
+                job.target = film
+                    .or_else(|| job.target.clone())
+                    .or_else(|| Some(filed[0].1.clone()));
+            }
             job.clone()
         };
         // Not under the lock: deleting gigabytes, on whatever disk staging
@@ -14044,6 +14095,59 @@ fi
             assert_eq!(job.target, Some(bench.movies.join(FILED_AS)));
             assert!(job.titles.iter().all(|t| t.file.is_none()));
             assert!(job.note.unwrap().contains("The film is filed"));
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn discarding_a_rip_whose_film_is_filed_keeps_the_film_and_leaves_it_dealt_with() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |movies, staging| {
+                    // The film was filed, then its other cut failed to go.
+                    let film = movies.join(FILED_AS);
+                    fs::create_dir_all(film.parent().unwrap()).unwrap();
+                    fs::write(&film, b"the film").unwrap();
+                    let mut jobs = left_ripping(movies, staging, None);
+                    let job = &mut jobs[0];
+                    let cut = job.staging_dir.join("t05/C1_t05.mkv");
+                    fs::create_dir_all(cut.parent().unwrap()).unwrap();
+                    fs::write(&cut, b"the longer cut").unwrap();
+                    job.state = JobState::Failed;
+                    job.error = Some("The library ran out of room.".into());
+                    job.titles.push(RippedTitle {
+                        replaces: None,
+                        title_id: 5,
+                        duration_secs: Some(8830),
+                        size_bytes: None,
+                        file: Some(cut),
+                        target: Some(movies.join(LONGER_CUT)),
+                    });
+                    jobs
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let job = bench.job_in(JobState::Failed).await;
+
+            bench.engine.discard_job(&job.id).unwrap();
+
+            let job = bench.job_in(JobState::Done).await;
+            assert_eq!(job.target, Some(bench.movies.join(FILED_AS)));
+            assert_eq!(fs::read(bench.movies.join(FILED_AS)).unwrap(), b"the film");
+            assert!(!bench.movies.join(LONGER_CUT).exists());
+            assert!(!job.staging_dir.exists(), "staging is emptied");
+            assert!(job.titles.iter().all(|t| t.file.is_none()));
+            assert_eq!(job.error, None);
+            assert!(job.note.as_deref().unwrap().contains("The film is filed"));
+            // Put back in, the disc is not ripped again.
+            let handled = Handled {
+                label: job.label.clone(),
+                mark: None,
+                hash: None,
+                job: Some(job.id.clone()),
+            };
+            assert!(dealt_with(&bench.engine.snapshot().jobs, &handled));
             bench.engine.shutdown();
         }
 

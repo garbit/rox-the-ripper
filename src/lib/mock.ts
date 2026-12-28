@@ -26,7 +26,10 @@
 //   filed, still in the drive: being filed, waiting for the library, filing
 //   stopped, or filing failed with the copy safe in staging), tvclash (a TV disc
 //   in review because two of its episodes are in the library as different files),
-//   tvstop (a TV disc copying, four of its six episodes done, to stop and keep them),
+//   tvstop (a TV disc copying, four of its six episodes done, to stop and keep them;
+//   `&onerun` copies them all in one run, so no count is known),
+//   partfiled (History with a film filed before its longer cut failed to go:
+//   Discard deletes only the cut in staging and leaves the rip done),
 //   setupoffline (setup with the films and TV folders on a network share that
 //   isn't connected; Reconnect brings it back), setuptv (setup where the films
 //   folder you choose has a TV folder beside it, offered for TV shows; in
@@ -1277,6 +1280,32 @@ export function mockBackend(): Backend {
       status.activity = { kind: "disc_finished", job_id: "h-general" };
       status.drive = inDrive;
       break;
+    case "partfiled": {
+      // The film went into the library, then its longer cut failed to follow it.
+      const film = filedAt(FILMS.goldrush);
+      jobs = jobs.map((j) =>
+        j.id === "w-goldrush"
+          ? {
+              ...j,
+              state: "failed",
+              note: null,
+              error: `Couldn't copy into ${MOVIES}: there isn't enough free space on that disk.`,
+              finished_at: NOW - 6 * HOUR + 1800,
+              titles: [
+                { title_id: 0, duration_secs: 170 * 60, size_bytes: 8_800_000_000, file: null, target: film },
+                {
+                  title_id: 1,
+                  duration_secs: 182 * 60,
+                  size_bytes: 9_400_000_000,
+                  file: `${STAGING}/w-goldrush/title_t01.mkv`,
+                  target: film.replace(/\.mkv$/, " - Longer Cut.mkv"),
+                },
+              ],
+            }
+          : j,
+      );
+      break;
+    }
     case "filingdisc":
     case "waitingdisc":
     case "stoppeddisc":
@@ -2021,6 +2050,24 @@ export function mockBackend(): Backend {
       );
     },
     discardJob(jobId) {
+      const was = jobs.find((j) => j.id === jobId);
+      // As the app does: what is already in the library stays, and the rip is done.
+      const filed = was?.titles.find((t) => t.file == null && t.target != null);
+      if (was && filed && was.titles.some((t) => t.file != null)) {
+        const film = was.kind !== "tv" && filed.title_id === was.main_title;
+        patchJob(jobId, {
+          state: "done",
+          review: null,
+          error: null,
+          finished_at: NOW,
+          target: filed.target,
+          titles: was.titles.map((t) => ({ ...t, file: null })),
+          note: film
+            ? "The film is filed. What else was copied from its disc was discarded."
+            : "What was filed stays in your library. The rest of what was copied was discarded.",
+        });
+        return later(undefined);
+      }
       patchJob(jobId, { state: "discarded", review: null, finished_at: NOW, titles: [] });
       return later(undefined);
     },

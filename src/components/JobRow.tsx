@@ -125,7 +125,15 @@ export function discardable(job: Job): boolean {
   );
 }
 
-/** What a rip's files in staging take up, `6.5 GB`, or "" when that wasn't recorded. */
+/**
+ * Whether part of a rip went into the library before the rest stopped (the film before another
+ * cut, say, or some episodes): discarding it then deletes only what is still in staging.
+ */
+export function partlyFiled(job: Job): boolean {
+  return job.titles.some((t) => t.file == null && t.target != null) && job.titles.some((t) => t.file != null);
+}
+
+/** What a rip's files still in staging take up, `6.5 GB`, or "" when that wasn't recorded. */
 export function stagedSize(job: Job): string {
   const staged = job.titles.filter((t) => t.file != null);
   if (staged.length === 0 || staged.some((t) => t.size_bytes == null)) return "";
@@ -160,6 +168,7 @@ export function JobRow({
   const timing = [showTiming ? ripTime(job) : null, showTiming ? where : null, nth].filter(Boolean).join(" · ") || null;
   const canRetry = canFileAgain(job);
   const staged = discardable(job) ? stagedSize(job) : null;
+  const rest = partlyFiled(job);
 
   return (
     <li className="jobrow">
@@ -203,9 +212,9 @@ export function JobRow({
         )}
         {staged != null && (
           <ConfirmButton
-            label={staged ? `Discard (${staged})` : "Discard"}
+            label={`${rest ? "Discard the rest" : "Discard"}${staged ? ` (${staged})` : ""}`}
             icon="trash"
-            confirmLabel="Delete the rip"
+            confirmLabel={rest ? "Delete what is in staging" : "Delete the rip"}
             disabled={action.busy}
             onConfirm={() => void action.run(() => backend.discardJob(job.id))}
           />
