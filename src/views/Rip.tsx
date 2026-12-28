@@ -1710,15 +1710,24 @@ function RecentDiscs({ jobs, queue, compact }: { jobs: Job[]; queue: number; com
 }
 
 /** `Today: 6 discs · 5 filed · 1 needs a look`, once a disc has been through today. */
+/**
+ * Today's discs in a line, and where each stands. Every disc counted is in
+ * exactly one part, so the parts add up to the total.
+ */
 function todaysTally(jobs: Job[]): string | null {
   const today = jobs.filter((job) => dayLabel(job.created_at) === "Today" && job.state !== "discarded");
   if (today.length === 0) return null;
   const count = (...states: Job["state"][]) => today.filter((job) => states.includes(job.state)).length;
+  // A disc of a film already in the library ends "done" without being ripped.
+  const already = today.filter(passedOver).length;
   const parts = [
-    [count("done"), "filed"],
+    [count("scanning", "identifying", "ripping"), "being ripped"],
+    [count("done") - already, "filed"],
+    [already, "already in your library"],
     [count("moving", "waiting_for_library", "filing_stopped"), "still to file"],
     [count("needs_review"), count("needs_review") === 1 ? "needs a look" : "need a look"],
     [count("awaiting_part"), "waiting for a next disc"],
+    [count("cancelled"), "stopped"],
     [count("failed", "interrupted"), "failed"],
   ] as const;
   const said = parts.filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`);
