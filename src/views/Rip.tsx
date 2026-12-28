@@ -1056,7 +1056,7 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
         ? "The film is copied. Stopping now keeps it."
         : "The film is already filed. Stopping now keeps what is copied."
       : episodes === "unknown"
-        ? "Every episode is being copied in one go. You can stop now and keep the ones finished so far."
+        ? "Copying every episode in one go. You can stop and keep the ones finished."
         : episodes > 0
           ? `${plural(episodes, "episode")} copied so far. You can stop now and keep ${episodes === 1 ? "it" : "them"}.`
           : matchNote(job);
