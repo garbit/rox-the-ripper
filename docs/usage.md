@@ -106,9 +106,12 @@ Setup, Settings and the sidebar say "TMDB refused your key". Discs are still
 ripped and wait in review; once you enter a key TMDB accepts, every rip that
 waited is looked up again by itself. If TMDB can't be reached to check the new
 key and you save it anyway, the rips keep waiting and Setup and Settings say
-"Your new key hasn't been checked yet" until TMDB has been asked with it:
-**Check it now**, or look the rips up again. Removing the key takes the
-warning with it.
+"Your new key hasn't been checked yet" until TMDB has been asked with it,
+even after a restart: **Check it now**, or look the rips up again. If TMDB
+turns it away when you check it, they say it refused your key. Removing the key
+takes the warning with it, after a restart too. When looking them all up
+again finishes, it says what came of each rip, including any that were looked
+up but couldn't be filed, and why.
 
 On the Library page, **Wrong film? Change it** files a film under the film it
 really is. A film that sits loose in the films folder, with no folder of its

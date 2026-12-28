@@ -554,17 +554,13 @@ async fn run_preflight(app: State<'_, App>) -> CommandResult<Preflight> {
 
 #[tauri::command]
 async fn test_tmdb(app: State<'_, App>, credential: String) -> CommandResult<()> {
-    let settings = Settings {
-        tmdb_credential: Some(credential.clone()),
-        ..app.engine.settings()
-    };
-    let tmdb = SystemHost.metadata(&settings).map_err(text)?;
-    // Any authorised request proves the key; what comes back does not matter.
-    tmdb.search_movies("Casablanca", None).await.map_err(text)?;
-    // Saving it now counts as a key TMDB accepted; if it is the key saved
-    // already, the rips it was refused for are looked up again from here.
-    app.engine.tmdb_key_tested(&credential);
-    Ok(())
+    // Asked through the engine, so the key saved being refused says so
+    // everywhere, and its being accepted looks up again what it was refused
+    // for. Another key accepted counts as accepted once it is saved.
+    app.engine
+        .check_tmdb_key(&app.host, &credential)
+        .await
+        .map_err(text)
 }
 
 /// Check a Jellyfin address and API key. Returns the server's name.

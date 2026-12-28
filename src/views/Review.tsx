@@ -184,24 +184,32 @@ function MissedLookups({ queue }: { queue: Job[] }) {
     void action.run(async () => {
       const done = await backend.identifyAllAgain();
       const looked = done.filed + done.waiting;
+      // Only rips TMDB couldn't be reached for: say so plainly.
+      const onlyMissed = looked + done.left + done.unfinished === 0;
+      const said = [
+        done.filed > 0 ? `${plural(done.filed, "rip")} named and filed.` : "",
+        done.waiting > 0
+          ? `${plural(done.waiting, "rip")} looked up, but ${done.waiting === 1 ? "it still needs" : "they still need"} you to say what ${done.waiting === 1 ? "it is" : "they are"}.`
+          : "",
+        done.missed > 0
+          ? onlyMissed
+            ? "TMDB still couldn't be reached. Try again once this computer is online."
+            : looked > 0
+              ? `TMDB couldn't be reached for ${plural(done.missed, "other")}.`
+              : `TMDB still couldn't be reached for ${plural(done.missed, "rip")}. Try again once this computer is online.`
+          : "",
+        done.left > 0
+          ? `${plural(done.left, "rip")} can't be looked up until you say what ${done.left === 1 ? "it is" : "they are"}.`
+          : "",
+        done.unfinished > 0
+          ? `${plural(done.unfinished, "rip")} couldn't be finished${done.first_error ? `: ${done.first_error.replace(/\.$/, "")}` : ""}.`
+          : "",
+      ].filter(Boolean);
       setResult(
-        looked + done.missed + done.left === 0
+        said.length === 0
           ? // Looked up already, by itself, while this was asked.
             "Nothing is waiting for a lookup now."
-          : looked === 0 && done.missed > 0
-            ? "TMDB still couldn't be reached. Try again once this computer is online."
-            : [
-                done.filed > 0 ? `${plural(done.filed, "rip")} named and filed.` : "",
-                done.waiting > 0
-                  ? `${plural(done.waiting, "rip")} looked up, but ${done.waiting === 1 ? "it still needs" : "they still need"} you to say what ${done.waiting === 1 ? "it is" : "they are"}.`
-                  : "",
-                done.missed > 0 ? `TMDB couldn't be reached for ${plural(done.missed, "other")}.` : "",
-                done.left > 0
-                  ? `${plural(done.left, "rip")} can't be looked up until you say what ${done.left === 1 ? "it is" : "they are"}.`
-                  : "",
-              ]
-                .filter(Boolean)
-                .join(" "),
+          : said.join(" "),
       );
     });
   const these = missed.length === 1 ? "This rip" : `${missed.length} of these rips`;
@@ -1434,7 +1442,8 @@ function setAside(found: DiscDbFinding): string {
 function DiscDbNote({ job }: { job: Job }) {
   const { backend } = useApp();
   const found = job.discdb;
-  if (!found || !job.scan_log || found.used || found.skipped?.reason === "lookup_failed") return null;
+  if (!found || !job.scan_log || found.used || found.skipped?.reason === "lookup_failed" || found.skipped?.reason === "tmdb_refused")
+    return null;
   return (
     <section className="review__block">
       <h3>Help RoxTheRipper recognise this disc next time</h3>

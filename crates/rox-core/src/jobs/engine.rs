@@ -967,6 +967,27 @@ fn lookup_was_missed(job: &Job) -> bool {
         )
 }
 
+/// What the status says of the TMDB key at start. A rip still waiting
+/// because the key was refused means the key saved still is, unless it was
+/// replaced by one not yet checked (kept with the jobs): any key TMDB took
+/// since had them all looked up again. With no key saved there is no
+/// refusal to speak of, only the key missing.
+fn start_status(settings: &Settings, jobs: &[Job], unchecked: bool) -> Status {
+    let key_saved = settings
+        .tmdb_credential
+        .as_deref()
+        .is_some_and(|key| !key.trim().is_empty());
+    let refused = key_saved
+        && jobs
+            .iter()
+            .any(|job| lookup_was_missed(job) && job.review == Some(ReviewReason::TmdbRefused));
+    Status {
+        tmdb_key_refused: refused && !unchecked,
+        tmdb_key_unchecked: refused && unchecked,
+        ..Status::default()
+    }
+}
+
 /// The job list's word for the pipeline's reason a rip needs review.
 fn review_reason(reason: &pipeline::ReviewReason, label_is_generic: bool) -> ReviewReason {
     match reason {
@@ -995,20 +1016,14 @@ impl Engine {
             warnings.push(set_aside_note(&paths.settings, &error.to_string()));
             Settings::default()
         });
-        let mut jobs = store::load(&paths.jobs).unwrap_or_else(|error| {
+        let saved = store::load_all(&paths.jobs).unwrap_or_else(|error| {
             warnings.push(set_aside_note(&paths.jobs, &error.to_string()));
-            Vec::new()
+            store::Saved::default()
         });
+        let mut jobs = saved.jobs;
         let recovered = interrupt_scans(&mut jobs, unix_now());
         mark_old_joins(&mut jobs);
-        // A rip still waiting because the key was refused means it still
-        // is: any other key given since had them all looked up again.
-        let status = Status {
-            tmdb_key_refused: jobs
-                .iter()
-                .any(|job| lookup_was_missed(job) && job.review == Some(ReviewReason::TmdbRefused)),
-            ..Status::default()
-        };
+        let status = start_status(&settings, &jobs, saved.tmdb_key_unchecked);
 
         let (events, _) = broadcast::channel(256);
         let engine = Self {
@@ -1858,9 +1873,18 @@ impl Engine {
                 Ok(Again::NotLookedUp) => done.left += 1,
                 Err(CommandError::TmdbRefused) => return Err(CommandError::TmdbRefused),
                 Err(CommandError::Lookup(_)) => done.missed += 1,
-                // Moved on meanwhile (filed, or being filed): not this
-                // batch's to count.
-                Err(_) => {}
+                Err(error) => {
+                    // Moved on meanwhile (filed, being filed, or deleted):
+                    // not this batch's to count.
+                    let moved_on = self.job(&id).is_none_or(|job| {
+                        job.state != JobState::NeedsReview
+                            || job.review == Some(ReviewReason::Conflict)
+                    });
+                    if !moved_on {
+                        done.unfinished += 1;
+                        done.first_error.get_or_insert_with(|| error.to_string());
+                    }
+                }
             }
         }
         Ok(done)
@@ -3752,6 +3776,30 @@ impl Engine {
         }
     }
 
+    /// Ask TMDB whether it takes `credential`, as "Check" does in the window.
+    /// Asked as every other question is (see [`Engine::tmdb`]), so when it is
+    /// the key saved, a refusal is said in the status, and an answer clears
+    /// any refusal and looks up again what it was refused for. Any other key
+    /// is only checked, and taken as accepted if it is saved next (see
+    /// [`Engine::tmdb_key_tested`]).
+    pub async fn check_tmdb_key<H: Host>(
+        &self,
+        host: &H,
+        credential: &str,
+    ) -> Result<(), MetadataError> {
+        let credential = credential.trim();
+        let settings = Settings {
+            tmdb_credential: Some(credential.to_owned()),
+            ..self.settings()
+        };
+        let tmdb = self.tmdb(host, &settings)?;
+        // Any authorised request proves the key; what comes back does not
+        // matter.
+        tmdb.search_movies("Casablanca", None).await?;
+        self.tmdb_key_tested(credential);
+        Ok(())
+    }
+
     /// TMDB accepted `credential` when it was checked before saving (see
     /// `test_tmdb` in the window). Saving it is then taken as accepted;
     /// if it is the key saved already, it is accepted now.
@@ -3811,15 +3859,20 @@ impl Engine {
     }
 
     fn set_status(&self, change: impl FnOnce(&mut Status)) {
-        let status = {
+        let (status, unchecked_changed) = {
             let mut shared = self.lock();
             let before = shared.status.clone();
             change(&mut shared.status);
             if shared.status == before {
                 return;
             }
-            shared.status.clone()
+            let unchecked_changed = shared.status.tmdb_key_unchecked != before.tmdb_key_unchecked;
+            (shared.status.clone(), unchecked_changed)
         };
+        // Kept with the jobs, so a restart says the same of the key.
+        if unchecked_changed {
+            self.persist();
+        }
         self.emit(Event::Status(status));
     }
 
@@ -3846,8 +3899,11 @@ impl Engine {
             .save_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let jobs = self.lock().jobs.clone();
-        if let Err(error) = store::save(&self.inner.paths.jobs, &jobs) {
+        let (jobs, unchecked) = {
+            let shared = self.lock();
+            (shared.jobs.clone(), shared.status.tmdb_key_unchecked)
+        };
+        if let Err(error) = store::save_all(&self.inner.paths.jobs, &jobs, unchecked) {
             eprintln!("rox: {error}");
         }
     }
@@ -6704,7 +6760,7 @@ fn prepare_library_folder(path: &Path, create: bool) -> Result<(), CommandError>
 }
 
 /// What looking up again every rip TMDB could not be asked about came to.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct LookedUpAgain {
     /// Now certain, and filed.
     pub filed: u32,
@@ -6715,6 +6771,11 @@ pub struct LookedUpAgain {
     /// Not looked up: a person has to say what they are first (a film or
     /// episodes, say, or the film with nothing of it ripped).
     pub left: u32,
+    /// Something other than TMDB went wrong with them (filing them, say,
+    /// with the library's disk not connected). Still waiting in review.
+    pub unfinished: u32,
+    /// What went wrong with the first of those, in words fit for a person.
+    pub first_error: Option<String>,
 }
 
 /// What looking one rip up again came to.
@@ -10530,6 +10591,95 @@ fi
         }
 
         #[tokio::test]
+        async fn checking_the_saved_key_and_being_refused_says_so() {
+            let bench = fisher_king_waiting(ReviewReason::TmdbRefused);
+            // Saved as "check later": not yet known to be refused.
+            bench
+                .engine
+                .change_settings(|s| s.tmdb_credential = Some("refused-key".into()))
+                .unwrap();
+            assert!(bench.engine.snapshot().status.tmdb_key_unchecked);
+            // "Check it now", and TMDB turns it away.
+            let host = tmdb_knowing(&[FISHER_KING]);
+            assert_eq!(
+                bench.engine.check_tmdb_key(&host, "refused-key").await,
+                Err(MetadataError::Unauthorized)
+            );
+            let status = bench.engine.snapshot().status;
+            assert!(status.tmdb_key_refused);
+            assert!(!status.tmdb_key_unchecked);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn checking_the_saved_key_and_being_accepted_looks_up_what_was_refused() {
+            let bench = fisher_king_waiting(ReviewReason::TmdbRefused);
+            bench
+                .engine
+                .change_settings(|s| s.tmdb_credential = Some("new-key".into()))
+                .unwrap();
+            assert!(bench.engine.snapshot().status.tmdb_key_unchecked);
+            let host = tmdb_knowing(&[FISHER_KING]);
+            bench
+                .engine
+                .check_tmdb_key(&host, " new-key ")
+                .await
+                .unwrap();
+            let status = bench.engine.snapshot().status;
+            assert!(!status.tmdb_key_refused);
+            assert!(!status.tmdb_key_unchecked);
+            bench.job_in(JobState::Done).await;
+            assert_eq!(fs::read(bench.movies.join(FILED_AS)).unwrap(), b"the film");
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn checking_a_key_not_saved_and_being_refused_says_nothing_of_the_saved_one() {
+            let bench = fisher_king_waiting(ReviewReason::LookupFailed);
+            let host = tmdb_knowing(&[FISHER_KING]);
+            assert_eq!(
+                bench.engine.check_tmdb_key(&host, "refused-key").await,
+                Err(MetadataError::Unauthorized)
+            );
+            assert!(!bench.engine.snapshot().status.tmdb_key_refused);
+            bench.engine.shutdown();
+        }
+
+        /// The engine as the app would open it again on the bench's files.
+        fn reopened(bench: &Bench) -> Engine {
+            Engine::open(
+                bench.engine.paths().clone(),
+                bench.engine.inner.options.clone(),
+            )
+        }
+
+        #[tokio::test]
+        async fn a_removed_key_is_not_said_to_be_refused_after_a_restart() {
+            let bench = fisher_king_waiting(ReviewReason::TmdbRefused);
+            bench
+                .engine
+                .change_settings(|s| s.tmdb_credential = None)
+                .unwrap();
+            bench.engine.shutdown();
+            let status = reopened(&bench).snapshot().status;
+            assert!(!status.tmdb_key_refused);
+            assert!(!status.tmdb_key_unchecked);
+        }
+
+        #[tokio::test]
+        async fn a_new_key_not_yet_checked_is_still_unchecked_after_a_restart() {
+            let bench = fisher_king_waiting(ReviewReason::TmdbRefused);
+            bench
+                .engine
+                .change_settings(|s| s.tmdb_credential = Some("new-key".into()))
+                .unwrap();
+            bench.engine.shutdown();
+            let status = reopened(&bench).snapshot().status;
+            assert!(!status.tmdb_key_refused, "the new key was never refused");
+            assert!(status.tmdb_key_unchecked);
+        }
+
+        #[tokio::test]
         async fn checking_another_key_says_nothing_of_the_one_saved() {
             let bench = fisher_king_waiting(ReviewReason::TmdbRefused);
             bench.engine.tmdb_key_tested("another-key");
@@ -10756,11 +10906,33 @@ fi
                     waiting: 0,
                     missed: 0,
                     left: 2,
+                    ..LookedUpAgain::default()
                 }
             );
             for job in bench.engine.snapshot().jobs {
                 assert_eq!(job.review, Some(ReviewReason::LookupFailed), "{}", job.id);
             }
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_rip_looked_up_but_not_filed_is_counted_with_what_went_wrong() {
+            let bench = fisher_king_waiting(ReviewReason::LookupFailed);
+            let id = bench.engine.snapshot().jobs[0].id.clone();
+            // Being joined onto a film as TMDB answers, so it can't be filed.
+            bench.engine.lock().joining.insert(id.clone());
+            let done = bench
+                .engine
+                .identify_all_again(&tmdb_knowing(&[FISHER_KING]))
+                .await
+                .unwrap();
+            assert_eq!(done.unfinished, 1, "{done:?}");
+            assert_eq!(
+                done.first_error.as_deref(),
+                Some(CommandError::Joining.to_string().as_str())
+            );
+            assert_eq!(done.filed + done.waiting + done.missed + done.left, 0);
+            assert_eq!(bench.engine.job(&id).unwrap().state, JobState::NeedsReview);
             bench.engine.shutdown();
         }
 
@@ -10848,6 +11020,7 @@ fi
                     waiting: 1,
                     missed: 0,
                     left: 0,
+                    ..LookedUpAgain::default()
                 }
             );
             let job = bench.engine.snapshot().jobs[0].clone();

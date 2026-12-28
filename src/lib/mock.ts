@@ -1021,7 +1021,7 @@ export function mockBackend(): Backend {
   /** Look up again the rips that missed their lookup (or just `only`): Sherlock Jr. and Cosmos Laundromat are filed, any other still wants a look. */
   function lookUpMissed(only?: string[]) {
     const known: Record<string, Film> = { "k-sherlock": FILMS.sherlock, "k-cosmos": FILMS.cosmos };
-    const done = { filed: 0, waiting: 0, missed: 0, left: 0 };
+    const done = { filed: 0, waiting: 0, missed: 0, left: 0, unfinished: 0, first_error: null };
     for (const j of jobs) {
       if (j.state !== "needs_review" || (j.review !== "lookup_failed" && j.review !== "tmdb_refused")) continue;
       if (only && !only.includes(j.id)) continue;

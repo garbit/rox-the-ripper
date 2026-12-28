@@ -914,6 +914,9 @@ fn describe_discdb(found: &DiscDbFinding) -> String {
         Some(DiscDbSkip::SeveralFilms) => "its record lists several different films".to_owned(),
         Some(DiscDbSkip::SeveralSeasons) => "its record spans several seasons".to_owned(),
         Some(DiscDbSkip::LookupFailed { detail }) => format!("the lookup failed ({detail})"),
+        Some(DiscDbSkip::TmdbRefused) => {
+            "TMDB refused your key, so its record couldn't be checked".to_owned()
+        }
         Some(DiscDbSkip::NoTmdbId | DiscDbSkip::NothingDescribed | DiscDbSkip::NotFilmOrSeries)
         | None => "its record does not say enough to file it".to_owned(),
     };

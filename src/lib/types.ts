@@ -246,7 +246,8 @@ export type DiscDbSkip =
   | { reason: "tmdb_disagrees" }
   | { reason: "several_films" }
   | { reason: "several_seasons" }
-  | { reason: "lookup_failed"; detail: string };
+  | { reason: "lookup_failed"; detail: string }
+  | { reason: "tmdb_refused" };
 
 export interface DiscDbFinding {
   content_hash: string;
@@ -314,6 +315,10 @@ export interface LookedUpAgain {
   missed: number;
   /** Not looked up: you have to say what they are first. */
   left: number;
+  /** Something other than TMDB went wrong with them (filing them, say). They still wait. */
+  unfinished: number;
+  /** What went wrong with the first of those. */
+  first_error: string | null;
 }
 
 export interface DriveStatus {

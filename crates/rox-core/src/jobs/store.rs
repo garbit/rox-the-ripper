@@ -15,6 +15,20 @@ const VERSION: u32 = 1;
 struct JobsFile {
     version: u32,
     jobs: Vec<Job>,
+    /// See [`Saved::tmdb_key_unchecked`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    tmdb_key_unchecked: bool,
+}
+
+/// The job list, and what is kept with it about the rips in it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Saved {
+    pub jobs: Vec<Job>,
+    /// The TMDB key refused for the rips waiting as refused was replaced by
+    /// one saved without TMDB checking it, and TMDB has not been asked with
+    /// the new one since. Kept so a restart does not say the new key was
+    /// refused.
+    pub tmdb_key_unchecked: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -41,9 +55,15 @@ pub enum StoreError {
 
 /// Load the job list. A missing file is an empty list.
 pub fn load(path: &Path) -> Result<Vec<Job>, StoreError> {
+    load_all(path).map(|saved| saved.jobs)
+}
+
+/// Load the job list and what is kept with it. A missing file is an empty
+/// list.
+pub fn load_all(path: &Path) -> Result<Saved, StoreError> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Saved::default()),
         Err(source) => {
             return Err(StoreError::Read {
                 path: path.to_owned(),
@@ -55,15 +75,25 @@ pub fn load(path: &Path) -> Result<Vec<Job>, StoreError> {
         path: path.to_owned(),
         source,
     })?;
-    Ok(file.jobs)
+    Ok(Saved {
+        jobs: file.jobs,
+        tmdb_key_unchecked: file.tmdb_key_unchecked,
+    })
 }
 
 /// Save the job list, replacing the file in one step.
 pub fn save(path: &Path, jobs: &[Job]) -> Result<(), StoreError> {
+    save_all(path, jobs, false)
+}
+
+/// Save the job list and what is kept with it (see [`Saved`]), replacing
+/// the file in one step.
+pub fn save_all(path: &Path, jobs: &[Job], tmdb_key_unchecked: bool) -> Result<(), StoreError> {
     let write = || -> io::Result<()> {
         let file = JobsFile {
             version: VERSION,
             jobs: jobs.to_vec(),
+            tmdb_key_unchecked,
         };
         let json = serde_json::to_string_pretty(&file).map_err(io::Error::other)?;
         // A torn job list would forget every rip waiting in staging.
@@ -115,6 +145,19 @@ mod tests {
 
         assert_eq!(load(&path).unwrap(), vec![job]);
         assert!(!path.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn a_new_tmdb_key_not_yet_checked_is_kept_with_the_jobs() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("jobs.json");
+        save_all(&path, &[], true).unwrap();
+        assert!(load_all(&path).unwrap().tmdb_key_unchecked);
+        // Not written at all when there is nothing to say, so the file
+        // reads as it always did.
+        save(&path, &[]).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("tmdb"));
+        assert!(!load_all(&path).unwrap().tmdb_key_unchecked);
     }
 
     #[test]

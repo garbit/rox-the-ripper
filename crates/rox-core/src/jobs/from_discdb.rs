@@ -128,6 +128,8 @@ pub enum DiscDbSkip {
     SeveralSeasons,
     /// TheDiscDB or TMDB could not be asked.
     LookupFailed { detail: String },
+    /// TMDB refused the key, so the record could not be checked against it.
+    TmdbRefused,
 }
 
 /// What TheDiscDB said about a disc, kept with its job.
@@ -199,8 +201,11 @@ pub async fn consult<M: Metadata + TvMetadata>(
 }
 
 fn lookup_failed(error: MetadataError) -> DiscDbSkip {
-    DiscDbSkip::LookupFailed {
-        detail: error.to_string(),
+    match error {
+        MetadataError::Unauthorized => DiscDbSkip::TmdbRefused,
+        other => DiscDbSkip::LookupFailed {
+            detail: other.to_string(),
+        },
     }
 }
 
@@ -931,6 +936,18 @@ fn find(scan: &DiscScan, id: u32) -> Option<&Title> {
 mod tests {
     use super::*;
     use crate::library::MediaServer;
+
+    #[test]
+    fn a_refused_key_is_told_from_tmdb_being_out_of_reach() {
+        assert_eq!(
+            lookup_failed(MetadataError::Unauthorized),
+            DiscDbSkip::TmdbRefused
+        );
+        assert!(matches!(
+            lookup_failed(MetadataError::Network("down".into())),
+            DiscDbSkip::LookupFailed { .. }
+        ));
+    }
 
     #[test]
     fn a_cuts_label_loses_the_films_title_and_year() {
