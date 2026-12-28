@@ -181,7 +181,10 @@ export function MakemkvKeyForm({ lead = "Or enter a key." }: { lead?: string }) 
           {action.busy ? "Registering…" : "Register"}
         </button>
       </div>
-      {action.error && <p className="keyform__error">{action.error}.</p>}
+      {action.error && (
+        // MakeMKV's own refusals come as sentences; some of the app's don't.
+        <p className="keyform__error">{/[.!?]$/.test(action.error) ? action.error : `${action.error}.`}</p>
+      )}
       {saved && <p className="keyform__ok">MakeMKV accepted the key.</p>}
     </form>
   );

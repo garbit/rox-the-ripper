@@ -1811,7 +1811,7 @@ export function mockBackend(): Backend {
     },
     registerMakemkv(key) {
       if (key.includes("bad")) {
-        return new Promise((_, reject) => setTimeout(() => reject("Key not found or invalid"), 600));
+        return new Promise((_, reject) => setTimeout(() => reject("MakeMKV did not accept the key. MakeMKV said: Key not found or invalid."), 600));
       }
       return later(undefined, 600).then(() => {
         status = { ...status, makemkv_key_expired: false };
