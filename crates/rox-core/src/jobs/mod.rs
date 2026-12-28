@@ -11,8 +11,8 @@ pub mod preflight;
 pub mod store;
 
 pub use engine::{
-    AppPaths, CommandError, Engine, EpisodeAnswer, FiledEpisode, Host, IfFiled, LookedUpAgain,
-    Options, ShowsSuggestion, SystemHost,
+    AppPaths, CommandError, Engine, EpisodeAnswer, FiledEpisode, Host, IfFiled, LibrariesReached,
+    LookedUpAgain, Options, ShowsSuggestion, SystemHost,
 };
 pub use from_discdb::{DiscDbFinding, DiscDbSkip, RecordSummary};
 pub use model::{

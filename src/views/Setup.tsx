@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Icon } from "../components/Icon";
 import { MakemkvInstall, MakemkvKeyForm } from "../components/MakemkvSetup";
 import { TmdbGuide, TmdbKeyForm } from "../components/TmdbKeyForm";
@@ -60,9 +60,27 @@ function LibraryFolder({
   reconnecting?: boolean;
   /** True when Reconnect was pressed and the folder is still out of reach. */
   stillAway?: boolean;
-  /** A folder offered in place of this one, used only once confirmed. */
-  suggestion?: ShowsSuggestion & { onUse: () => void };
+  /** A folder offered in place of this one, used only once confirmed, or a prompt to choose one. */
+  suggestion?: (ShowsSuggestion & { kind: "choose" }) | (ShowsSuggestion & { kind: "folder"; onUse: () => void });
 }) {
+  if (suggestion?.kind === "choose") {
+    return (
+      <div className="libfolder">
+        <div className="libfolder__text">
+          <span className="libfolder__label">{label}</span>
+          <span className="libfolder__note">
+            Your films folder is a whole drive or share, so there's no folder beside it to offer. Choose your TV
+            folder.
+          </span>
+        </div>
+        <div className="libfolder__actions">
+          <button type="button" className="btn btn--sm btn--primary" disabled={busy} onClick={onChoose}>
+            Choose your TV folder…
+          </button>
+        </div>
+      </div>
+    );
+  }
   if (suggestion) {
     return (
       <div className="libfolder">
@@ -132,7 +150,8 @@ export function Setup() {
   const action = useAction();
   const [changingKey, setChangingKey] = useState(false);
   const [addingMakemkvKey, setAddingMakemkvKey] = useState(false);
-  const [stillAway, setStillAway] = useState(false);
+  // Per folder: Reconnect was pressed and it is still out of reach.
+  const [stillAway, setStillAway] = useState({ movies: false, shows: false });
   const showsSuggestion = useShowsSuggestion();
   const { settings, preflight, status } = state;
 
@@ -173,17 +192,28 @@ export function Setup() {
     if (picked) await useShowsFolder(picked, false);
   });
   const useShows = (create: boolean) => run(() => useShowsFolder(settings.shows_dir, create));
-  const useSuggestedShows = showsSuggestion
-    ? run(() => useShowsFolder(showsSuggestion.path, !showsSuggestion.exists))
-    : undefined;
+  const suggestion =
+    showsSuggestion?.kind === "folder"
+      ? { ...showsSuggestion, onUse: run(() => useShowsFolder(showsSuggestion.path, !showsSuggestion.exists)) }
+      : (showsSuggestion ?? undefined);
   // For a library folder on a drive or share that isn't connected.
   const reconnecting = useAction();
   const reconnect = () =>
     void reconnecting.run(async () => {
       const back = await backend.reconnectLibraries();
-      setStillAway(!back);
+      setStillAway({ movies: !back.movies, shows: !back.shows });
       await refreshPreflight();
     });
+  // A folder that is connected again (by Reconnect or otherwise) no longer
+  // says Reconnect failed, should its share drop again later.
+  const moviesAway = movies?.code === "not_connected";
+  const showsAway = shows?.code === "not_connected";
+  useEffect(() => {
+    if (!moviesAway) setStillAway((away) => (away.movies ? { ...away, movies: false } : away));
+  }, [moviesAway]);
+  useEffect(() => {
+    if (!showsAway) setStillAway((away) => (away.shows ? { ...away, shows: false } : away));
+  }, [showsAway]);
   const foldersReady = movies?.status === "ok" && shows?.status === "ok";
   const chooseStaging = run(async () => {
     const picked = await backend.pickFolder("Choose the staging folder", settings.staging_dir);
@@ -321,7 +351,7 @@ export function Setup() {
               onChoose={chooseMovies}
               onReconnect={reconnect}
               reconnecting={reconnecting.busy}
-              stillAway={stillAway}
+              stillAway={stillAway.movies}
             />
             <LibraryFolder
               label="TV shows"
@@ -332,8 +362,8 @@ export function Setup() {
               onChoose={chooseShows}
               onReconnect={reconnect}
               reconnecting={reconnecting.busy}
-              stillAway={stillAway}
-              suggestion={showsSuggestion && useSuggestedShows ? { ...showsSuggestion, onUse: useSuggestedShows } : undefined}
+              stillAway={stillAway.shows}
+              suggestion={suggestion}
             />
             <label className="serverpick">
               <span>Name files for</span>

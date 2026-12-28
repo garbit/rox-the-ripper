@@ -28,6 +28,7 @@ import type {
   Proposal,
   PlexSignIn,
   Preflight,
+  LibrariesReached,
   RefileReport,
   SeriesSummary,
   Settings,
@@ -199,7 +200,8 @@ export interface Backend {
   /** Stop a job's move into the library; `retryJob` starts it again. */
   stopFiling(jobId: string): Promise<void>;
   /** Connect the libraries' network shares again; true when a missing library is back. */
-  reconnectLibraries(): Promise<boolean>;
+  /** Connect the libraries' shares again; says for each folder whether it can be read now. */
+  reconnectLibraries(): Promise<LibrariesReached>;
   searchMovies(query: string): Promise<MovieSummary[]>;
   searchSeries(query: string): Promise<SeriesSummary[]>;
   /**

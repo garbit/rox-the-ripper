@@ -476,11 +476,24 @@ export interface Check {
   required: boolean;
 }
 
-/** A folder offered for TV shows beside the films folder. */
-export interface ShowsSuggestion {
-  path: string;
-  /** False when it would be made once confirmed. */
-  exists: boolean;
+/**
+ * What to offer for TV shows beside the films folder: a folder (made only once
+ * confirmed when `exists` is false), or, when the films folder is a whole drive
+ * or share such as /Volumes/Movies, a prompt to choose the TV folder.
+ */
+export type ShowsSuggestion =
+  | {
+      kind: "folder";
+      path: string;
+      /** False when it would be made once confirmed. */
+      exists: boolean;
+    }
+  | { kind: "choose" };
+
+/** Whether each library folder can be read, after reconnecting. */
+export interface LibrariesReached {
+  movies: boolean;
+  shows: boolean;
 }
 
 export interface Preflight {

@@ -32,9 +32,16 @@
 //   partfiled (History with a film filed before its longer cut failed to go:
 //   Discard deletes only the cut in staging and leaves the rip done),
 //   setupoffline (setup with the films and TV folders on a network share that
-//   isn't connected; Reconnect brings it back), setuptv (setup where the films
-//   folder you choose has a TV folder beside it, offered for TV shows; in
-//   `setup` a Shows folder is offered instead, made only once confirmed),
+//   isn't connected; Reconnect brings it back), setupsplit (the films and TV
+//   folders on two shares that aren't connected; Reconnect brings back only the
+//   films one, so only the TV folder says it couldn't reconnect), setuptv (setup
+//   where the films folder you choose has a TV folder beside it, offered for TV
+//   shows; in `setup` a Shows folder is offered instead, made only once
+//   confirmed), setupshare (setup where the films folder is a whole share,
+//   /Volumes/Movies: no folder beside it is offered, and you're asked to choose
+//   your TV folder), setupunmarked (setup where the TV folder in settings is
+//   there but hasn't been chosen yet: it is offered as it is, with "Use this
+//   folder", not swapped for one beside the films),
 //   tmdbrefused (TMDB refused the saved key: two rips wait in review for it and
 //   one for a lookup that couldn't reach TMDB; entering a key without "bad" in
 //   it in Setup or Settings has them looked up again and filed),
@@ -1420,11 +1427,23 @@ export function mockBackend(): Backend {
     case "setup":
     case "setuptv":
     case "setupoffline":
+    case "setupsplit":
+    case "setupshare":
+    case "setupunmarked":
       settings = { ...settings, setup_done: false, tmdb_credential: null };
       if (scene === "setupoffline") {
         settings = { ...settings, movies_dir: "/Volumes/media/films", shows_dir: "/Volumes/media/tv-shows" };
       }
-      moviesReady = false;
+      if (scene === "setupsplit") {
+        settings = { ...settings, movies_dir: "/Volumes/media/films", shows_dir: "/Volumes/backup/tv" };
+      }
+      if (scene === "setupshare") {
+        settings = { ...settings, movies_dir: "/Volumes/Movies", shows_dir: "/Users/me/Movies/Shows" };
+      }
+      if (scene === "setupunmarked") {
+        settings = { ...settings, movies_dir: "/Users/me/Media/Films", shows_dir: "/Users/me/Media/Television" };
+      }
+      moviesReady = scene === "setupshare" || scene === "setupunmarked";
       showsReady = false;
       autoplayIgnored = false;
       status.activity = { kind: "blocked", blocker: "setup_incomplete" };
@@ -1432,8 +1451,18 @@ export function mockBackend(): Backend {
       break;
   }
 
-  // In `setupoffline`, the share the library folders are on, until Reconnect is pressed.
-  const notConnected = (path: string) => scene === "setupoffline" && !librariesBack && path.startsWith("/Volumes/media/");
+  // In `setupoffline` and `setupsplit`, the shares the library folders are on,
+  // until Reconnect brings them back: in `setupsplit`, only the films one comes back.
+  const awayShares = scene === "setupoffline" ? ["/Volumes/media/"] : scene === "setupsplit" ? ["/Volumes/media/", "/Volumes/backup/"] : [];
+  const sharesBack = new Set<string>();
+  const notConnected = (path: string) => awayShares.some((share) => path.startsWith(share) && !sharesBack.has(share));
+  // In `setupunmarked`, the TV folder in settings is there, but wasn't chosen in the app.
+  const showsCode = () =>
+    notConnected(settings.shows_dir)
+      ? "not_connected"
+      : scene === "setupunmarked" && settings.shows_dir === "/Users/me/Media/Television"
+        ? "unmarked"
+        : "not_found";
   const preflight = (): Preflight => {
     const hasKey = Boolean(settings.tmdb_credential);
     const checks: Preflight["checks"] = [
@@ -1461,7 +1490,7 @@ export function mockBackend(): Backend {
       {
         id: "shows",
         status: showsReady ? "ok" : "action",
-        code: showsReady ? "ready" : notConnected(settings.shows_dir) ? "not_connected" : "not_found",
+        code: showsReady ? "ready" : showsCode(),
         path: settings.shows_dir,
         required: true,
       },
@@ -1622,7 +1651,13 @@ export function mockBackend(): Backend {
     suggestShowsFolder(path) {
       const parent = path.replace(/\/[^/]*$/, "");
       if (notConnected(parent + "/")) return later(null);
-      return later(scene === "setuptv" ? { path: `${parent}/TV`, exists: true } : { path: `${parent}/Shows`, exists: false });
+      // A films folder that is a whole share: nothing beside it is a folder.
+      if (["/Volumes", "/mnt", "/media"].includes(parent)) return later({ kind: "choose" as const });
+      return later(
+        scene === "setuptv"
+          ? { kind: "folder" as const, path: `${parent}/TV`, exists: true }
+          : { kind: "folder" as const, path: `${parent}/Shows`, exists: false },
+      );
     },
     disableAutoplay() {
       autoplayIgnored = true;
@@ -2086,9 +2121,18 @@ export function mockBackend(): Backend {
     },
     reconnectLibraries() {
       librariesBack = true;
-      // The share comes back with the folders chosen before on it.
+      // The share comes back with the folders chosen before on it; in
+      // `setupsplit`, the TV folder's share stays away.
       if (scene === "setupoffline") moviesReady = showsReady = true;
-      return later(true, 1200);
+      if (scene === "setupsplit") moviesReady = true;
+      sharesBack.add("/Volumes/media/");
+      return later(
+        {
+          movies: moviesReady && !notConnected(settings.movies_dir),
+          shows: showsReady && !notConnected(settings.shows_dir),
+        },
+        1200,
+      );
     },
     stopFiling(jobId) {
       patchJob(jobId, { state: "filing_stopped" });

@@ -319,8 +319,13 @@ export function Library() {
                 void reconnecting.run(async () => {
                   setStillAway(false);
                   const back = await backend.reconnectLibraries();
-                  if (back) load();
-                  else setStillAway(true);
+                  // Each folder on its own: the films may be on the share and the TV folder not.
+                  const reached = (path: string) =>
+                    (path === state.settings.movies_dir && back.movies) ||
+                    (path === state.settings.shows_dir && back.shows);
+                  const away = view.unavailable.filter((path) => !reached(path));
+                  if (away.length < view.unavailable.length) load();
+                  if (away.length > 0) setStillAway(true);
                 })
               }
             >

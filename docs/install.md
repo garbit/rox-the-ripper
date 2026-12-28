@@ -91,9 +91,18 @@ The app walks you through everything else:
      (allow 5 to 8 GB per DVD, or 20 to 40 GB per Blu-ray). Once you've
      chosen a films folder, Setup offers a TV folder beside it (one called
      TV, TV Shows, Series or Shows, or a new Shows folder), and makes or
-     uses it only when you confirm. A folder on a drive or share that isn't
-     connected is shown as not connected, with a Reconnect button, and no
-     folder is made in its place.
+     uses it only when you confirm. It offers one only while the TV folder
+     in your settings isn't there: one that is there but not chosen yet is
+     offered as it is. When the films folder is a whole drive or share
+     (such as `/Volumes/Movies`), nothing beside it is offered, and you're
+     asked to choose your TV folder. A folder on a drive or share that isn't
+     connected, or on a share that has stopped answering, is shown as not
+     connected, with a Reconnect button, and no folder is made in its place.
+     Reconnect says which folder it couldn't reach. On Linux, a plain folder
+     under `/mnt` is used like any other folder; only a disk that should be
+     mounted there and isn't counts as not connected. A disc isn't copied
+     (whole or title by title) while the staging folder's disk isn't
+     connected, and `rox-cli library init` makes nothing in that case.
 
    On a Mac, Setup also offers to stop DVD Player opening by itself when a
    disc goes in, so nothing competes for the drive.

@@ -5999,9 +5999,10 @@ impl Engine {
     }
 
     /// Connect again the network share of any library folder that cannot be
-    /// read, because a person asked. True when every library folder can be
-    /// read afterwards, whether or not anything had to be connected.
-    pub async fn reconnect_libraries(&self) -> bool {
+    /// read, because a person asked. Says, for each library folder, whether
+    /// it can be read afterwards, whether or not anything had to be connected:
+    /// the films folder may be on the share and the TV folder not.
+    pub async fn reconnect_libraries(&self) -> LibrariesReached {
         self.reconnect(true).await
     }
 
@@ -6017,14 +6018,25 @@ impl Engine {
         });
     }
 
-    async fn reconnect(&self, asked: bool) -> bool {
+    async fn reconnect(&self, asked: bool) -> LibrariesReached {
+        let settings = self.settings();
+        let dirs = [settings.movies_dir, settings.shows_dir];
+        // Whether each library folder can be read now.
+        let reached = |dirs: [PathBuf; 2]| async move {
+            tokio::task::spawn_blocking(move || {
+                let [movies, shows] = dirs.map(|dir| check_library_root(&dir).is_ok());
+                LibrariesReached { movies, shows }
+            })
+            .await
+            .unwrap_or_default()
+        };
         // One attempt at a time: two at once can mount a share twice.
         let _turn = if asked {
             self.inner.reconnecting.lock().await
         } else {
             match self.inner.reconnecting.try_lock() {
                 Ok(turn) => turn,
-                Err(_) => return false,
+                Err(_) => return LibrariesReached::default(),
             }
         };
         // Unasked, at most every so often: looking at a dead share is slow
@@ -6036,10 +6048,8 @@ impl Engine {
                     .is_some_and(|at| at.elapsed() < RECONNECT_EVERY)
         };
         if !asked && held_off(&self.lock()) {
-            return false;
+            return LibrariesReached::default();
         }
-        let settings = self.settings();
-        let dirs = [settings.movies_dir, settings.shows_dir];
         let path = self.shares_file();
         let (missing, shares) = tokio::task::spawn_blocking({
             let dirs = dirs.clone();
@@ -6056,10 +6066,13 @@ impl Engine {
         .unwrap_or_default();
         if missing.is_empty() {
             // Nothing is missing (any more).
-            return true;
+            return LibrariesReached {
+                movies: true,
+                shows: true,
+            };
         }
         if shares.is_empty() || !self.inner.options.reconnect_shares {
-            return false;
+            return reached(dirs).await;
         }
         if !asked {
             self.lock().reconnect_tried = Some(Instant::now());
@@ -6074,17 +6087,11 @@ impl Engine {
         // screen. Not again until a person asks or the library is seen back.
         self.lock().reconnect_refused = refused && !asked;
 
-        let still_missing = tokio::task::spawn_blocking(move || {
-            missing
-                .into_iter()
-                .filter(|dir| check_library_root(dir).is_err())
-                .count()
-        });
-        let now = still_missing.await.unwrap_or(usize::MAX);
-        if now < before {
+        let now = reached(dirs).await;
+        if now.missing() < before {
             self.inner.filing.notify_one();
         }
-        now == 0
+        now
     }
 
     /// Queue jobs that were waiting for a library folder, if it is back.
@@ -6480,6 +6487,20 @@ impl Drop for RemoveOnDrop {
     }
 }
 
+/// Whether each library folder can be read, after reconnecting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct LibrariesReached {
+    pub movies: bool,
+    pub shows: bool,
+}
+
+impl LibrariesReached {
+    /// How many of the library folders cannot be read.
+    fn missing(self) -> usize {
+        usize::from(!self.movies) + usize::from(!self.shows)
+    }
+}
+
 /// How often a library's missing network share is asked to connect again.
 const RECONNECT_EVERY: Duration = Duration::from_secs(120);
 
@@ -6521,12 +6542,17 @@ pub struct LookedUpAgain {
     pub missed: u32,
 }
 
-/// A folder to offer for TV shows. `exists` is false for one that would be
-/// made when it is confirmed.
+/// What to offer for TV shows beside the films folder.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct ShowsSuggestion {
-    pub path: PathBuf,
-    pub exists: bool,
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ShowsSuggestion {
+    /// This folder. `exists` is false for one that would be made when it is
+    /// confirmed.
+    Folder { path: PathBuf, exists: bool },
+    /// The films folder is a whole drive or share (`/Volumes/Movies`): a
+    /// folder beside it would be among the mount points, on no disk, so the
+    /// TV folder is to be chosen instead.
+    Choose,
 }
 
 /// Names a TV library folder is often given, in the order they are offered.
@@ -6535,9 +6561,14 @@ const SHOWS_FOLDER_NAMES: [&str; 4] = ["tv", "tv shows", "series", "shows"];
 /// A TV shows folder beside the films folder `films`: one already there,
 /// whatever its case (one already chosen in the app first), or else a
 /// `Shows` folder that would be made. `None` when the films folder's
-/// parent cannot be listed, or a file is in the way of `Shows`.
+/// parent cannot be listed, or a file is in the way of `Shows`. Never a
+/// folder directly in `/Volumes`, `/mnt` or the like, where the films folder
+/// is a whole drive or share and its neighbours are other drives or none.
 fn shows_beside(films: &Path) -> Option<ShowsSuggestion> {
     let parent = films.parent()?;
+    if crate::fsutil::holds_mount_points(parent) {
+        return Some(ShowsSuggestion::Choose);
+    }
     if crate::fsutil::missing_volume(parent).is_some() {
         return None;
     }
@@ -6557,10 +6588,10 @@ fn shows_beside(films: &Path) -> Option<ShowsSuggestion> {
         .collect();
     found.sort();
     if let Some((_, _, path)) = found.into_iter().next() {
-        return Some(ShowsSuggestion { path, exists: true });
+        return Some(ShowsSuggestion::Folder { path, exists: true });
     }
     let shows = parent.join("Shows");
-    (!shows.exists() && films != shows).then_some(ShowsSuggestion {
+    (!shows.exists() && films != shows).then_some(ShowsSuggestion::Folder {
         path: shows,
         exists: false,
     })
@@ -13450,17 +13481,30 @@ fi
         async fn asking_to_reconnect_reports_whether_the_libraries_can_be_read() {
             let bench = Bench::start(&[FISHER_KING], false);
             bench.job_in(JobState::WaitingForLibrary).await;
-            // The films folder is missing and no share is noted for it.
-            assert!(!bench.engine.reconnect_libraries().await);
+            // The films folder is missing and no share is noted for it. The
+            // TV folder is said to be there all along, not failed with it.
+            fs::create_dir_all(&bench.engine.settings().shows_dir).unwrap();
+            mark_library_root(&bench.engine.settings().shows_dir).unwrap();
+            assert_eq!(
+                bench.engine.reconnect_libraries().await,
+                LibrariesReached {
+                    movies: false,
+                    shows: true,
+                }
+            );
 
             // Back by other means: nothing to connect, and that is good news.
             bench
                 .engine
                 .use_movies_folder(&bench.movies, false)
                 .unwrap();
-            fs::create_dir_all(&bench.engine.settings().shows_dir).unwrap();
-            mark_library_root(&bench.engine.settings().shows_dir).unwrap();
-            assert!(bench.engine.reconnect_libraries().await);
+            assert_eq!(
+                bench.engine.reconnect_libraries().await,
+                LibrariesReached {
+                    movies: true,
+                    shows: true,
+                }
+            );
             bench.engine.shutdown();
         }
 
@@ -13481,7 +13525,7 @@ fi
 
             assert_eq!(
                 bench.engine.suggest_shows_folder(&films),
-                Some(ShowsSuggestion {
+                Some(ShowsSuggestion::Folder {
                     path: library.join("TV Shows"),
                     exists: true,
                 })
@@ -13494,30 +13538,54 @@ fi
             let dir = TempDir::new().unwrap();
             let films = dir.path().join("films");
             fs::create_dir_all(&films).unwrap();
-            let offered = || shows_beside(&films).unwrap();
+            let offered = || match shows_beside(&films) {
+                Some(ShowsSuggestion::Folder { path, exists }) => (path, exists),
+                other => panic!("no folder offered: {other:?}"),
+            };
 
             // None there: a Shows folder is offered, and not made.
-            assert_eq!(
-                offered(),
-                ShowsSuggestion {
-                    path: dir.path().join("Shows"),
-                    exists: false,
-                }
-            );
+            assert_eq!(offered(), (dir.path().join("Shows"), false));
             assert!(!dir.path().join("Shows").exists());
 
             // A file of a likely name is not a folder.
             fs::write(dir.path().join("tv"), b"").unwrap();
             fs::create_dir_all(dir.path().join("SERIES")).unwrap();
-            assert_eq!(offered().path, dir.path().join("SERIES"));
-            assert!(offered().exists);
+            assert_eq!(offered(), (dir.path().join("SERIES"), true));
 
             fs::create_dir_all(dir.path().join("Tv_Shows")).unwrap();
-            assert_eq!(offered().path, dir.path().join("Tv_Shows"));
+            assert_eq!(offered().0, dir.path().join("Tv_Shows"));
 
             // One already chosen in the app comes first.
             mark_library_root(&dir.path().join("SERIES")).unwrap();
-            assert_eq!(offered().path, dir.path().join("SERIES"));
+            assert_eq!(offered().0, dir.path().join("SERIES"));
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[test]
+        fn a_films_folder_that_is_a_whole_share_asks_for_the_tv_folder_to_be_chosen() {
+            // Never `/Volumes/Shows`, which could only fail.
+            let root = if cfg!(target_os = "macos") {
+                "/Volumes/Movies"
+            } else {
+                "/mnt/films"
+            };
+            assert_eq!(shows_beside(Path::new(root)), Some(ShowsSuggestion::Choose));
+        }
+
+        #[test]
+        fn what_to_offer_for_tv_shows_reads_well_in_the_window() {
+            assert_eq!(
+                serde_json::to_value(ShowsSuggestion::Choose).unwrap(),
+                serde_json::json!({ "kind": "choose" })
+            );
+            assert_eq!(
+                serde_json::to_value(ShowsSuggestion::Folder {
+                    path: "/Volumes/NAS/TV".into(),
+                    exists: true,
+                })
+                .unwrap(),
+                serde_json::json!({ "kind": "folder", "path": "/Volumes/NAS/TV", "exists": true })
+            );
         }
 
         #[test]

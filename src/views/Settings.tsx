@@ -142,7 +142,17 @@ export function Settings() {
             Change…
           </button>
         </Row>
-        {showsSuggestion && (
+        {showsSuggestion?.kind === "choose" && (
+          <Row
+            label="A folder for TV shows"
+            help="The TV shows folder isn't there, and your films folder is a whole drive or share, so there's no folder beside it to offer. Choose your TV folder."
+          >
+            <button type="button" className="btn btn--sm btn--primary" disabled={action.busy} onClick={chooseShows}>
+              Choose your TV folder…
+            </button>
+          </Row>
+        )}
+        {showsSuggestion?.kind === "folder" && (
           <Row
             label="A folder for TV shows"
             help={

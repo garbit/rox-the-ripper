@@ -16,8 +16,8 @@ use rox_core::identify::opensubtitles::Allowance;
 use rox_core::identify::{Metadata, MetadataError, MovieSummary, SeriesSummary, TvMetadata};
 use rox_core::jobs::{
     AppPaths, Engine, EpisodeAnswer, Event, FiledEpisode, Host, IfFiled, IfFilmFiled, InTheWay,
-    JoinOffer, LookedUpAgain, MovieChoice, Notice, NoticeKind, OnTheBox, Options, Preflight,
-    ShowsSuggestion, Snapshot, SystemHost, ignore_dvd_autoplay, preflight,
+    JoinOffer, LibrariesReached, LookedUpAgain, MovieChoice, Notice, NoticeKind, OnTheBox, Options,
+    Preflight, ShowsSuggestion, Snapshot, SystemHost, ignore_dvd_autoplay, preflight,
 };
 use rox_core::legal;
 use rox_core::library::catalogue::{
@@ -1062,10 +1062,10 @@ async fn discard_job(app: State<'_, App>, job_id: String) -> CommandResult<()> {
         .map_err(text)
 }
 
-/// Connect the libraries' network shares again. True when every library
-/// folder can be read afterwards.
+/// Connect the libraries' network shares again. Says, for the films and the
+/// TV folder each, whether it can be read afterwards.
 #[tauri::command]
-async fn reconnect_libraries(app: State<'_, App>) -> CommandResult<bool> {
+async fn reconnect_libraries(app: State<'_, App>) -> CommandResult<LibrariesReached> {
     Ok(app.engine.reconnect_libraries().await)
 }
 
