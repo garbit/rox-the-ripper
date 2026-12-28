@@ -35,7 +35,7 @@ use crate::identify::SeriesCandidate;
 use crate::identify::dialogue::Spoken;
 use crate::identify::discdb::{DiscDatabase, DiscDb};
 use crate::identify::opensubtitles::{Allowance, DialogueError, DialogueSource, OpenSubtitles};
-use crate::identify::tv_set::{SetDisc, arrange};
+use crate::identify::tv_set::{SetDisc, place};
 use crate::identify::{
     EpisodeTitle, Metadata, MetadataError, MovieDetails, MovieEvidence, MovieSummary, Season,
     SeriesDetails, SeriesSummary, Tmdb, TvDoubt, TvEvidence, TvIdentification, TvMetadata,
@@ -2469,9 +2469,12 @@ impl Engine {
 
     /// Place the TV rips waiting in review for one series together, as discs
     /// laid end to end over the series (see [`crate::identify::tv_set`]).
-    /// If they fit the series' listing in exactly one way they are all
-    /// filed, and their ids returned. Otherwise each keeps the closest fit
-    /// as its best guess, for a person to confirm.
+    /// If they fit the series' listing in exactly one way, and nothing can
+    /// be missing at either end of the run or a person has numbered every
+    /// disc, they are all filed, and their ids returned. Otherwise each
+    /// keeps the closest fit as its best guess, for a person to confirm. A
+    /// disc without which the rest fit, when they fit nowhere with it, is
+    /// left in review as it was.
     ///
     /// `by_hand` is a disc of the same series a person has just placed,
     /// which the others must run on from or up to.
@@ -2574,9 +2577,17 @@ impl Engine {
                 first_episode: Some(by_hand.first_episode),
             });
         }
-        let found = arrange(&seasons, &discs, &|season, episode| {
+        let placement = place(&seasons, &discs, members.len(), &|season, episode| {
             filed.contains(&(season, episode))
         });
+        // The waiting discs the arrangements are of, in their order; a stray
+        // left out stays in review as it is.
+        let kept: Vec<&Job> = placement.kept(members.len()).map(|i| &members[i]).collect();
+        // A person's numbers for every disc are taken at their word, though
+        // the discs may not reach the season's end.
+        let numbered = kept
+            .iter()
+            .all(|job| job.on_the_box.is_some_and(|said| said.disc.is_some()));
 
         let series = details.summary();
         // The series a disc is filed or guessed under leads its candidates.
@@ -2590,10 +2601,10 @@ impl Engine {
                 },
             );
         };
-        let Some(only) = found.only() else {
+        let Some(only) = placement.settled(numbered) else {
             // Not settled: show the closest fit as each disc's best guess.
-            if let Some(best) = found.found.first() {
-                for (job, placed) in members.iter().zip(&best.discs) {
+            if let Some(best) = placement.found.found.first() {
+                for (job, placed) in kept.iter().zip(&best.discs) {
                     self.update_job(&job.id, |job| {
                         if job.state != JobState::NeedsReview {
                             return;
@@ -2622,7 +2633,7 @@ impl Engine {
         let targets: Vec<Vec<(u32, PathBuf)>> = only
             .discs
             .iter()
-            .take(members.len())
+            .take(kept.len())
             .map(|placed| {
                 placed
                     .assignments
@@ -2650,7 +2661,7 @@ impl Engine {
             return Ok(Vec::new());
         }
         let mut settled = Vec::new();
-        for ((job, placed), targets) in members.iter().zip(&only.discs).zip(&targets) {
+        for ((job, placed), targets) in kept.iter().zip(&only.discs).zip(&targets) {
             let note = season_note(&series, placed.season);
             let filed = self.file_as(&job.id, &settings.shows_dir, targets, |job| {
                 let tv = job.tv.get_or_insert_with(TvIdentification::default);
@@ -8798,6 +8809,51 @@ fi
             assert_eq!(again.state, JobState::NeedsReview);
             assert!(
                 again
+                    .titles
+                    .iter()
+                    .all(|t| t.file.as_ref().unwrap().exists())
+            );
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_stray_disc_in_review_does_not_stop_the_rest_of_its_set_filing() {
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, staging| {
+                    vec![
+                        mr_robot_disc(staging, "1-first", 1, &ROBOT_ONE),
+                        // Taken for Mr. Robot, but two 90-minute titles fit
+                        // nowhere in it.
+                        mr_robot_disc(staging, "2-stray", 2, &[5400, 5400]),
+                        mr_robot_disc(staging, "3-second", 3, &ROBOT_TWO),
+                        mr_robot_disc(staging, "4-third", 4, &ROBOT_THREE),
+                    ]
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let host = mr_robot_host();
+
+            let filed = bench
+                .engine
+                .identify_again(&host, "3-second")
+                .await
+                .unwrap();
+            assert!(filed);
+            let episodes = mr_robot_season_one(&bench, &["2-stray"]).await;
+            assert_eq!(
+                episodes.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+                (1..=10).collect::<Vec<_>>()
+            );
+            assert_eq!(episodes[3], (4, "3-second title 0".to_owned()));
+            // The stray is left as it was, its files still in staging.
+            let stray = bench.engine.job("2-stray").unwrap();
+            assert_eq!(stray.state, JobState::NeedsReview);
+            assert!(stray.tv.unwrap().assignments.is_empty());
+            assert!(
+                stray
                     .titles
                     .iter()
                     .all(|t| t.file.as_ref().unwrap().exists())
