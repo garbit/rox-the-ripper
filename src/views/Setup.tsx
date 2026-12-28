@@ -3,9 +3,10 @@ import { Icon } from "../components/Icon";
 import { MakemkvInstall, MakemkvKeyForm } from "../components/MakemkvSetup";
 import { TmdbGuide, TmdbKeyForm } from "../components/TmdbKeyForm";
 import { Banner, Page, PathText, useAction } from "../components/ui";
-import { blockerCopy } from "../lib/copy";
+import { blockerCopy, RECONNECT_FAILED } from "../lib/copy";
+import { useShowsSuggestion } from "../lib/showsSuggestion";
 import { useApp } from "../lib/store";
-import type { Check, CheckId, MediaServer } from "../lib/types";
+import type { Check, CheckId, MediaServer, ShowsSuggestion } from "../lib/types";
 
 type Mark = "ok" | "todo" | "warn";
 
@@ -43,6 +44,10 @@ function LibraryFolder({
   busy,
   onUse,
   onChoose,
+  onReconnect,
+  reconnecting = false,
+  stillAway = false,
+  suggestion,
 }: {
   label: string;
   check: Check;
@@ -50,13 +55,50 @@ function LibraryFolder({
   busy: boolean;
   onUse: (create: boolean) => () => void;
   onChoose: () => void;
+  /** For a folder whose disk or share isn't connected. */
+  onReconnect?: () => void;
+  reconnecting?: boolean;
+  /** True when Reconnect was pressed and the folder is still out of reach. */
+  stillAway?: boolean;
+  /** A folder offered in place of this one, used only once confirmed. */
+  suggestion?: ShowsSuggestion & { onUse: () => void };
 }) {
+  if (suggestion) {
+    return (
+      <div className="libfolder">
+        <div className="libfolder__text">
+          <span className="libfolder__label">{label}</span>
+          <PathText path={suggestion.path} />
+          <span className="libfolder__note">
+            {suggestion.exists
+              ? "This folder is beside your films folder. Use it for TV shows?"
+              : "A Shows folder beside your films folder. It's made when you create it."}
+          </span>
+        </div>
+        <div className="libfolder__actions">
+          <button type="button" className="btn btn--sm btn--primary" disabled={busy} onClick={suggestion.onUse}>
+            {suggestion.exists ? "Use this folder" : "Create this folder"}
+          </button>
+          <button type="button" className="btn btn--sm" disabled={busy} onClick={onChoose}>
+            Choose another…
+          </button>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="libfolder">
       <div className="libfolder__text">
         <span className="libfolder__label">{label}</span>
         <PathText path={check.path ?? fallback} />
         {check.code === "not_found" && <span className="libfolder__note">This folder doesn't exist yet.</span>}
+        {check.code === "not_connected" && (
+          <span className="libfolder__note">
+            {stillAway
+              ? RECONNECT_FAILED
+              : "The drive or network share this folder is on isn't connected. Plug the drive in or switch the NAS on, then reconnect."}
+          </span>
+        )}
         {check.code === "unmarked" && (
           <span className="libfolder__note">This folder exists, but hasn't been chosen in RoxTheRipper yet.</span>
         )}
@@ -65,6 +107,11 @@ function LibraryFolder({
         {check.code === "not_found" && (
           <button type="button" className="btn btn--sm btn--primary" disabled={busy} onClick={onUse(true)}>
             Create this folder
+          </button>
+        )}
+        {check.code === "not_connected" && onReconnect && (
+          <button type="button" className="btn btn--sm btn--primary" disabled={busy || reconnecting} onClick={onReconnect}>
+            {reconnecting ? "Reconnecting…" : "Reconnect"}
           </button>
         )}
         {check.code === "unmarked" && (
@@ -85,6 +132,8 @@ export function Setup() {
   const action = useAction();
   const [changingKey, setChangingKey] = useState(false);
   const [addingMakemkvKey, setAddingMakemkvKey] = useState(false);
+  const [stillAway, setStillAway] = useState(false);
+  const showsSuggestion = useShowsSuggestion();
   const { settings, preflight, status } = state;
 
   const check = (id: CheckId): Check | undefined => preflight?.checks.find((c) => c.id === id);
@@ -124,6 +173,17 @@ export function Setup() {
     if (picked) await useShowsFolder(picked, false);
   });
   const useShows = (create: boolean) => run(() => useShowsFolder(settings.shows_dir, create));
+  const useSuggestedShows = showsSuggestion
+    ? run(() => useShowsFolder(showsSuggestion.path, !showsSuggestion.exists))
+    : undefined;
+  // For a library folder on a drive or share that isn't connected.
+  const reconnecting = useAction();
+  const reconnect = () =>
+    void reconnecting.run(async () => {
+      const back = await backend.reconnectLibraries();
+      setStillAway(!back);
+      await refreshPreflight();
+    });
   const foldersReady = movies?.status === "ok" && shows?.status === "ok";
   const chooseStaging = run(async () => {
     const picked = await backend.pickFolder("Choose the staging folder", settings.staging_dir);
@@ -154,7 +214,7 @@ export function Setup() {
             : "Something RoxTheRipper needs has gone missing. Ripping carries on where it can; fix the steps marked below."
           : "Three things to do once, then RoxTheRipper rips every disc you feed it."}
       </p>
-      {action.error && <Banner tone="err">{action.error}</Banner>}
+      {(action.error ?? reconnecting.error) && <Banner tone="err">{action.error ?? reconnecting.error}</Banner>}
 
       <ol className="steps">
         {makemkv && (
@@ -252,6 +312,9 @@ export function Setup() {
               busy={action.busy}
               onUse={useMovies}
               onChoose={chooseMovies}
+              onReconnect={reconnect}
+              reconnecting={reconnecting.busy}
+              stillAway={stillAway}
             />
             <LibraryFolder
               label="TV shows"
@@ -260,6 +323,10 @@ export function Setup() {
               busy={action.busy}
               onUse={useShows}
               onChoose={chooseShows}
+              onReconnect={reconnect}
+              reconnecting={reconnecting.busy}
+              stillAway={stillAway}
+              suggestion={showsSuggestion && useSuggestedShows ? { ...showsSuggestion, onUse: useSuggestedShows } : undefined}
             />
             <label className="serverpick">
               <span>Name files for</span>

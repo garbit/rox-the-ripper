@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::fsutil;
 use crate::library::LIBRARY_MARKER;
 use crate::platform;
 use crate::settings::Settings;
@@ -108,7 +109,11 @@ fn tmdb(settings: &Settings) -> Check {
 
 /// A library folder, for films or for shows: there, and chosen in the app.
 fn library(id: CheckId, root: &Path) -> Check {
-    let (status, code) = if !root.is_dir() {
+    let (status, code) = if fsutil::missing_volume(root).is_some() {
+        // An unplugged drive or a share that is not connected: making the
+        // folder would put it on the system disk.
+        (CheckStatus::Action, "not_connected")
+    } else if !root.is_dir() {
         (CheckStatus::Action, "not_found")
     } else if !root.join(LIBRARY_MARKER).is_file() {
         // The folder exists but was never chosen in the app. Filing into a
@@ -128,7 +133,11 @@ fn library(id: CheckId, root: &Path) -> Check {
 
 fn staging(settings: &Settings) -> Check {
     let dir = &settings.staging_dir;
-    let (status, code) = if dir.is_dir() {
+    let (status, code) = if fsutil::missing_volume(dir).is_some() {
+        // Its disk is unplugged. Whatever stands in its place, even a
+        // folder of the same name, is on the system disk.
+        (CheckStatus::Action, "not_found")
+    } else if dir.is_dir() {
         if is_writable(dir) {
             (CheckStatus::Ok, "ready")
         } else {
@@ -137,7 +146,8 @@ fn staging(settings: &Settings) -> Check {
     } else if dir.exists() {
         (CheckStatus::Action, "not_a_folder")
     } else if dir.ancestors().skip(1).any(Path::is_dir) {
-        // Made on the first rip.
+        // Made on the first rip. (A path that is not on a removable disk
+        // always reaches a folder that is there.)
         (CheckStatus::Ok, "will_create")
     } else {
         (CheckStatus::Action, "not_found")
@@ -331,6 +341,32 @@ mod tests {
         let result = preflight(&settings);
         assert_eq!(check(&result, CheckId::Tmdb).code, "not_set");
         assert_eq!(check(&result, CheckId::Staging).code, "not_a_folder");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn folders_on_an_unplugged_disk_are_not_ticked() {
+        let dir = TempDir::new().unwrap();
+        let mut settings = settings_in(dir.path());
+        let gone = Path::new("/Volumes/rox-test-no-such-disk");
+        settings.movies_dir = gone.join("Films");
+        settings.shows_dir = gone.join("TV");
+        settings.staging_dir = gone.join("Staging");
+
+        let result = preflight(&settings);
+        for id in [CheckId::Movies, CheckId::Shows] {
+            let library = check(&result, id);
+            assert_eq!(
+                (library.status, library.code),
+                (CheckStatus::Action, "not_connected")
+            );
+        }
+        let staging = check(&result, CheckId::Staging);
+        assert_eq!(
+            (staging.status, staging.code),
+            (CheckStatus::Action, "not_found")
+        );
+        assert!(!result.ready);
     }
 
     #[test]

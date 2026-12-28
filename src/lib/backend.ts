@@ -30,6 +30,7 @@ import type {
   RefileReport,
   SeriesSummary,
   Settings,
+  ShowsSuggestion,
   Snapshot,
   UndoReport,
   SubtitleAllowance,
@@ -84,8 +85,13 @@ export interface Backend {
   plexSignInResult(pinId: number): Promise<PlexChoice[] | null>;
   /** Send a sample notification to a webhook address. */
   testWebhook(url: string): Promise<void>;
-  /** Mark a folder as the films library, creating it first if asked. */
+  /**
+   * Mark a folder as the films library, creating it first if asked. Rejects a
+   * folder on a disk or share that isn't connected. Leaves the shows folder alone.
+   */
   useMoviesFolder(path: string, create: boolean): Promise<Settings>;
+  /** A TV shows folder to offer beside the films folder `path`; nothing is made. */
+  suggestShowsFolder(path: string): Promise<ShowsSuggestion | null>;
   /** Mark a folder as the shows library, creating it first if asked. */
   useShowsFolder(path: string, create: boolean): Promise<Settings>;
   /** macOS: stop the system opening a player when a DVD goes in. */
@@ -287,6 +293,7 @@ async function tauriBackend(): Promise<Backend> {
     testWebhook: (url) => invoke("test_webhook", { url }),
     useMoviesFolder: (path, create) => invoke("use_movies_folder", { path, create }),
     useShowsFolder: (path, create) => invoke("use_shows_folder", { path, create }),
+    suggestShowsFolder: (path) => invoke("suggest_shows_folder", { path }),
     disableAutoplay: () => invoke("disable_autoplay"),
     installMakemkv(onStep) {
       const channel = new Channel<InstallStep>();

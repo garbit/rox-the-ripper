@@ -16,8 +16,8 @@ use rox_core::identify::opensubtitles::Allowance;
 use rox_core::identify::{Metadata, MetadataError, MovieSummary, SeriesSummary, TvMetadata};
 use rox_core::jobs::{
     AppPaths, Engine, EpisodeAnswer, Event, FiledEpisode, Host, IfFiled, IfFilmFiled, InTheWay,
-    JoinOffer, MovieChoice, Notice, NoticeKind, OnTheBox, Options, Preflight, Snapshot, SystemHost,
-    ignore_dvd_autoplay, preflight,
+    JoinOffer, MovieChoice, Notice, NoticeKind, OnTheBox, Options, Preflight, ShowsSuggestion,
+    Snapshot, SystemHost, ignore_dvd_autoplay, preflight,
 };
 use rox_core::legal;
 use rox_core::library::catalogue::{
@@ -632,6 +632,18 @@ async fn use_movies_folder(
     tauri::async_runtime::spawn_blocking(move || engine.use_movies_folder(&path, create))
         .await
         .map_err(text)?
+        .map_err(text)
+}
+
+/// A TV shows folder to offer beside the films folder `path`. Makes nothing.
+#[tauri::command]
+async fn suggest_shows_folder(
+    app: State<'_, App>,
+    path: PathBuf,
+) -> CommandResult<Option<ShowsSuggestion>> {
+    let engine = app.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.suggest_shows_folder(&path))
+        .await
         .map_err(text)
 }
 
@@ -1866,6 +1878,7 @@ pub fn run() {
             test_webhook,
             use_movies_folder,
             use_shows_folder,
+            suggest_shows_folder,
             disable_autoplay,
             set_paused,
             cancel_rip,

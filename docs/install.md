@@ -88,7 +88,12 @@ The app walks you through everything else:
      at your Jellyfin or Plex libraries; an external drive or network share
      is fine), whether to name files for Jellyfin or for Plex,
      and a staging folder on a disk inside the computer where rips land first
-     (allow 5 to 8 GB per DVD, or 20 to 40 GB per Blu-ray).
+     (allow 5 to 8 GB per DVD, or 20 to 40 GB per Blu-ray). Once you've
+     chosen a films folder, Setup offers a TV folder beside it (one called
+     TV, TV Shows, Series or Shows, or a new Shows folder), and makes or
+     uses it only when you confirm. A folder on a drive or share that isn't
+     connected is shown as not connected, with a Reconnect button, and no
+     folder is made in its place.
 
    On a Mac, Setup also offers to stop DVD Player opening by itself when a
    disc goes in, so nothing competes for the drive.

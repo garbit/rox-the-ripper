@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { TmdbKeyForm } from "../components/TmdbKeyForm";
 import { Banner, Page, PathText, Switch, useAction } from "../components/ui";
 import { languageOptions } from "../lib/languages";
+import { useShowsSuggestion } from "../lib/showsSuggestion";
 import { useApp } from "../lib/store";
 import type { AudioPolicy, MediaServer, PlexChoice, SubtitleAllowance, SubtitlePolicy } from "../lib/types";
 import { timeAhead } from "../lib/format";
@@ -64,6 +65,7 @@ export function Settings() {
   const action = useAction();
   const { settings, preflight } = state;
   const [changingKey, setChangingKey] = useState(false);
+  const showsSuggestion = useShowsSuggestion();
 
   const save = (patch: Parameters<typeof saveSettings>[0]) => void action.run(() => saveSettings(patch));
 
@@ -137,6 +139,28 @@ export function Settings() {
             Change…
           </button>
         </Row>
+        {showsSuggestion && (
+          <Row
+            label="A folder for TV shows"
+            help={
+              showsSuggestion.exists
+                ? "No TV shows folder has been chosen yet. This one is beside your films folder."
+                : "No TV shows folder has been chosen yet. This Shows folder beside your films folder is made when you create it."
+            }
+            path={showsSuggestion.path}
+          >
+            <button
+              type="button"
+              className="btn btn--sm btn--primary"
+              disabled={action.busy}
+              onClick={() =>
+                void action.run(() => useShowsFolder(showsSuggestion.path, !showsSuggestion.exists))
+              }
+            >
+              {showsSuggestion.exists ? "Use this folder" : "Create this folder"}
+            </button>
+          </Row>
+        )}
         <Row
           label="Staging"
           help="Rips wait here until they're filed. Best on a disk inside this computer."

@@ -635,6 +635,10 @@ pub enum PipelineError {
         "not enough room in the staging folder: the rip needs about {needed} bytes and {free} are free"
     )]
     NoRoom { needed: u64, free: u64 },
+    /// The staging folder is on a disk or share that is not connected:
+    /// copying would fill the system disk instead.
+    #[error("the disk the staging folder is on is not connected: {0}")]
+    StagingOffline(PathBuf),
     #[error("could not file the rip: {0}")]
     File(#[from] MoveError),
     #[error(transparent)]
@@ -1253,6 +1257,11 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
             .filter_map(|id| find_title(&prepared.scan, *id))
             .collect();
 
+        // A folder made where an unplugged disk would be is on the system
+        // disk, which the copy could fill.
+        if let Some(volume) = crate::fsutil::missing_volume(job_dir) {
+            return Err(PipelineError::StagingOffline(volume));
+        }
         // Found out now rather than half an hour into the copy. The scan's
         // sizes run a little high (tracks are left out), which errs safely.
         let free = free_in(job_dir);
@@ -1826,9 +1835,7 @@ fn titles_to_rip<'s>(
 
 /// Bytes free on the disk `dir` is on, or will be on once it is made.
 fn free_in(dir: &Path) -> Option<u64> {
-    dir.ancestors()
-        .find(|dir| dir.is_dir())
-        .and_then(crate::fsutil::free_bytes)
+    crate::fsutil::free_for(dir)
 }
 
 /// What a rip a person stopped comes to: the titles copied before it was
@@ -3387,6 +3394,21 @@ mod tests {
         assert!(matches!(run.result, Err(PipelineError::NoRoom { .. })));
         assert!(run.reader.ripped_titles().is_empty());
         assert_eq!(run.reader.one_runs(), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_disc_is_not_copied_onto_the_system_disk_when_stagings_disk_is_unplugged() {
+        let mut w = world();
+        w.settings.staging_dir = "/Volumes/rox-test-no-such-disk/Staging".into();
+        let run = run_with(&w, bridget(), &meta(), |_, _, _| {}).await;
+
+        assert!(
+            matches!(&run.result, Err(PipelineError::StagingOffline(at)) if at == Path::new("/Volumes/rox-test-no-such-disk")),
+            "{:?}",
+            run.result.as_ref().err()
+        );
+        assert!(run.reader.ripped_titles().is_empty());
     }
 
     #[tokio::test]

@@ -44,8 +44,9 @@ use crate::identify::{
 use crate::library::join;
 use crate::library::refile::RefileReport;
 use crate::library::{
-    MoveError, MoveOutcome, MovieName, SeriesName, already_filed, check_library_root,
-    filed_episodes, last_filed_episode, mark_library_root, move_into_library_unless,
+    LIBRARY_MARKER, MoveError, MoveOutcome, MovieName, SeriesName, already_filed,
+    check_library_root, filed_episodes, last_filed_episode, mark_library_root,
+    move_into_library_unless,
 };
 use crate::makemkv::{self, Drive, DriveState, MakeMkv, ProgressEvent, codes, config_file};
 use crate::media::read_text::{SpokenError, spoken_lines};
@@ -347,6 +348,10 @@ pub enum CommandError {
     Settings(#[from] SettingsError),
     #[error(transparent)]
     Eject(#[from] EjectError),
+    #[error(
+        "the disk or network share this folder is on ({0}) isn't connected; connect it and try again"
+    )]
+    NotConnected(String),
     #[error("{0}")]
     Io(#[from] std::io::Error),
 }
@@ -777,6 +782,12 @@ impl Stop {
                 gigabytes(needed),
                 gigabytes(free),
             )),
+            // Kept in the drive, like a disc there is no room for.
+            PipelineError::StagingOffline(volume) => Self::NoRoom(format!(
+                "The staging folder ({}) is on a disk that isn't connected ({}). Connect it, or choose another staging folder in Settings, then rip the disc again.",
+                settings.staging_dir.display(),
+                volume.display(),
+            )),
             other => Self::Failed(other.to_string()),
         }
     }
@@ -1040,40 +1051,25 @@ impl Engine {
     }
 
     /// Use `path` as the films library: mark it and remember it. With `create`
-    /// the folder is made first; otherwise it must already exist.
+    /// the folder is made first; otherwise it must already exist. Nothing is
+    /// done about a TV shows folder: [`Engine::suggest_shows_folder`] offers
+    /// one, for a person to confirm.
     pub fn use_movies_folder(&self, path: &Path, create: bool) -> Result<Settings, CommandError> {
-        if create {
-            fs::create_dir_all(path)?;
-        }
-        mark_library_root(path)?;
-        // Episodes need a library folder too, and nothing else in the app
-        // sets one up: unless one was chosen, use a Shows folder beside the
-        // films, so a library on a network share keeps TV on it too. Worked
-        // out before the settings are changed, as it can take a while.
-        let shows_before = self.settings().shows_dir;
-        let shows = (check_library_root(&shows_before).is_err())
-            .then(|| path.parent().map(|parent| parent.join("Shows")))
-            .flatten()
-            .filter(|shows| fs::create_dir_all(shows).is_ok() && mark_library_root(shows).is_ok());
-        self.change_settings(|settings| {
-            settings.movies_dir = path.to_owned();
-            // Not if a shows folder was chosen meanwhile.
-            if let Some(shows) = shows
-                && settings.shows_dir == shows_before
-            {
-                settings.shows_dir = shows;
-            }
-        })
+        prepare_library_folder(path, create)?;
+        self.change_settings(|settings| settings.movies_dir = path.to_owned())
     }
 
     /// Use `path` as the shows library, as [`Engine::use_movies_folder`]
     /// does for films.
     pub fn use_shows_folder(&self, path: &Path, create: bool) -> Result<Settings, CommandError> {
-        if create {
-            fs::create_dir_all(path)?;
-        }
-        mark_library_root(path)?;
+        prepare_library_folder(path, create)?;
         self.change_settings(|settings| settings.shows_dir = path.to_owned())
+    }
+
+    /// A TV shows folder to offer beside the films folder `films`: one that
+    /// is there already, or a `Shows` folder to make. Nothing is made.
+    pub fn suggest_shows_folder(&self, films: &Path) -> Option<ShowsSuggestion> {
+        shows_beside(films)
     }
 
     /// Stop looking at the drive (after the disc in progress, if any), or start again.
@@ -4562,10 +4558,7 @@ impl Engine {
         let staging = settings.staging_dir.clone();
         let free = tokio::task::spawn_blocking(move || {
             // The staging folder may not exist yet; its disk is what counts.
-            staging
-                .ancestors()
-                .find(|dir| dir.is_dir())
-                .and_then(crate::fsutil::free_bytes)
+            crate::fsutil::free_for(&staging)
         })
         .await
         .ok()
@@ -6212,6 +6205,65 @@ fn load_shares(path: &Path) -> BTreeMap<PathBuf, String> {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
+}
+
+/// Make (with `create`) and mark `path` as a library folder, unless the disk
+/// or share it is on is not connected: a folder made there would be on the
+/// system disk, and a folder found there was left behind on it.
+fn prepare_library_folder(path: &Path, create: bool) -> Result<(), CommandError> {
+    if let Some(volume) = crate::fsutil::missing_volume(path) {
+        return Err(CommandError::NotConnected(volume.display().to_string()));
+    }
+    if create {
+        fs::create_dir_all(path)?;
+    }
+    mark_library_root(path)?;
+    Ok(())
+}
+
+/// A folder to offer for TV shows. `exists` is false for one that would be
+/// made when it is confirmed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ShowsSuggestion {
+    pub path: PathBuf,
+    pub exists: bool,
+}
+
+/// Names a TV library folder is often given, in the order they are offered.
+const SHOWS_FOLDER_NAMES: [&str; 4] = ["tv", "tv shows", "series", "shows"];
+
+/// A TV shows folder beside the films folder `films`: one already there,
+/// whatever its case (one already chosen in the app first), or else a
+/// `Shows` folder that would be made. `None` when the films folder's
+/// parent cannot be listed, or a file is in the way of `Shows`.
+fn shows_beside(films: &Path) -> Option<ShowsSuggestion> {
+    let parent = films.parent()?;
+    if crate::fsutil::missing_volume(parent).is_some() {
+        return None;
+    }
+    let rank = |name: &str| {
+        let plain = name.to_lowercase().replace(['-', '_', '.'], " ");
+        SHOWS_FOLDER_NAMES.iter().position(|n| *n == plain)
+    };
+    let mut found: Vec<(bool, usize, PathBuf)> = fs::read_dir(parent)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let rank = rank(entry.file_name().to_str()?)?;
+            (path != films && path.is_dir())
+                .then(|| (!path.join(LIBRARY_MARKER).is_file(), rank, path))
+        })
+        .collect();
+    found.sort();
+    if let Some((_, _, path)) = found.into_iter().next() {
+        return Some(ShowsSuggestion { path, exists: true });
+    }
+    let shows = parent.join("Shows");
+    (!shows.exists() && films != shows).then_some(ShowsSuggestion {
+        path: shows,
+        exists: false,
+    })
 }
 
 /// Bring the note of shares up to date for the library folders `dirs`, given
@@ -12666,6 +12718,92 @@ fi
             fs::create_dir_all(&bench.engine.settings().shows_dir).unwrap();
             mark_library_root(&bench.engine.settings().shows_dir).unwrap();
             assert!(bench.engine.reconnect_libraries().await);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn choosing_a_films_folder_makes_no_shows_folder_and_offers_the_tv_one_beside_it() {
+            let bench = Bench::start(&[], false);
+            let library = bench.movies.parent().unwrap().join("Library");
+            let films = library.join("Films");
+            fs::create_dir_all(&films).unwrap();
+            fs::create_dir_all(library.join("TV Shows")).unwrap();
+            let shows_before = bench.engine.settings().shows_dir;
+
+            bench.engine.use_movies_folder(&films, false).unwrap();
+            let settings = bench.engine.settings();
+            assert_eq!(settings.movies_dir, films);
+            assert_eq!(settings.shows_dir, shows_before, "not changed unasked");
+            assert!(!library.join("Shows").exists(), "nothing is made");
+
+            assert_eq!(
+                bench.engine.suggest_shows_folder(&films),
+                Some(ShowsSuggestion {
+                    path: library.join("TV Shows"),
+                    exists: true,
+                })
+            );
+            bench.engine.shutdown();
+        }
+
+        #[test]
+        fn a_tv_folder_beside_the_films_is_offered_whatever_its_case() {
+            let dir = TempDir::new().unwrap();
+            let films = dir.path().join("films");
+            fs::create_dir_all(&films).unwrap();
+            let offered = || shows_beside(&films).unwrap();
+
+            // None there: a Shows folder is offered, and not made.
+            assert_eq!(
+                offered(),
+                ShowsSuggestion {
+                    path: dir.path().join("Shows"),
+                    exists: false,
+                }
+            );
+            assert!(!dir.path().join("Shows").exists());
+
+            // A file of a likely name is not a folder.
+            fs::write(dir.path().join("tv"), b"").unwrap();
+            fs::create_dir_all(dir.path().join("SERIES")).unwrap();
+            assert_eq!(offered().path, dir.path().join("SERIES"));
+            assert!(offered().exists);
+
+            fs::create_dir_all(dir.path().join("Tv_Shows")).unwrap();
+            assert_eq!(offered().path, dir.path().join("Tv_Shows"));
+
+            // One already chosen in the app comes first.
+            mark_library_root(&dir.path().join("SERIES")).unwrap();
+            assert_eq!(offered().path, dir.path().join("SERIES"));
+        }
+
+        #[test]
+        fn nothing_is_offered_when_a_file_is_where_shows_would_go() {
+            let dir = TempDir::new().unwrap();
+            let films = dir.path().join("Films");
+            fs::create_dir_all(&films).unwrap();
+            fs::write(dir.path().join("Shows"), b"").unwrap();
+            assert_eq!(shows_beside(&films), None);
+        }
+
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn no_library_folder_is_made_or_chosen_on_a_disk_that_is_not_connected() {
+            let bench = Bench::start(&[], true);
+            let gone = Path::new("/Volumes/rox-test-no-such-disk");
+            for create in [true, false] {
+                assert!(matches!(
+                    bench.engine.use_movies_folder(&gone.join("Films"), create),
+                    Err(CommandError::NotConnected(_))
+                ));
+                assert!(matches!(
+                    bench.engine.use_shows_folder(&gone.join("TV"), create),
+                    Err(CommandError::NotConnected(_))
+                ));
+            }
+            assert!(!gone.exists());
+            assert_eq!(bench.engine.settings().movies_dir, bench.movies);
+            assert_eq!(shows_beside(&gone.join("Films")), None);
             bench.engine.shutdown();
         }
 

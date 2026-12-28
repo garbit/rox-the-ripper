@@ -456,11 +456,18 @@ export type CheckId = "makemkv" | "tmdb" | "movies" | "shows" | "staging" | "aut
 export interface Check {
   id: CheckId;
   status: "ok" | "warning" | "action";
-  /** What exactly was found, e.g. `not_found`, `unmarked`, `ready`. */
+  /** What exactly was found, e.g. `not_found`, `not_connected`, `unmarked`, `ready`. */
   code: string;
   path: string | null;
   /** True when ripping cannot start until this is fixed. */
   required: boolean;
+}
+
+/** A folder offered for TV shows beside the films folder. */
+export interface ShowsSuggestion {
+  path: string;
+  /** False when it would be made once confirmed. */
+  exists: boolean;
 }
 
 export interface Preflight {

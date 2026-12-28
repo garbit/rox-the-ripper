@@ -26,7 +26,11 @@
 //   filed, still in the drive: being filed, waiting for the library, filing
 //   stopped, or filing failed with the copy safe in staging), tvclash (a TV disc
 //   in review because two of its episodes are in the library as different files),
-//   tvstop (a TV disc copying, four of its six episodes done, to stop and keep them)
+//   tvstop (a TV disc copying, four of its six episodes done, to stop and keep them),
+//   setupoffline (setup with the films and TV folders on a network share that
+//   isn't connected; Reconnect brings it back), setuptv (setup where the films
+//   folder you choose has a TV folder beside it, offered for TV shows; in
+//   `setup` a Shows folder is offered instead, made only once confirmed)
 // With `cuts` and `drivescuts`, `&also=` sets the offer up, its parts separated
 // by commas: `open` shows the list open, numbers tick those items from the
 // start (1 is the director's cut, 2 to 6 the bonus features: `&also=1,3`),
@@ -392,7 +396,7 @@ export function mockBackend(): Backend {
   // In the `offline` scene, whether Reconnect has been pressed.
   let librariesBack = false;
 
-  let jobs: Job[] = scene === "empty" || scene === "setup" ? [] : history();
+  let jobs: Job[] = scene === "empty" || scene.startsWith("setup") ? [] : history();
   // The demo plays these two discs itself, so they are not already in the list.
   if (scene === "parts") {
     jobs = [
@@ -1321,7 +1325,12 @@ export function mockBackend(): Backend {
       status.drive = null;
       break;
     case "setup":
+    case "setuptv":
+    case "setupoffline":
       settings = { ...settings, setup_done: false, tmdb_credential: null };
+      if (scene === "setupoffline") {
+        settings = { ...settings, movies_dir: "/Volumes/media/films", shows_dir: "/Volumes/media/tv-shows" };
+      }
       moviesReady = false;
       showsReady = false;
       autoplayIgnored = false;
@@ -1330,6 +1339,8 @@ export function mockBackend(): Backend {
       break;
   }
 
+  // In `setupoffline`, the share the library folders are on, until Reconnect is pressed.
+  const notConnected = (path: string) => scene === "setupoffline" && !librariesBack && path.startsWith("/Volumes/media/");
   const preflight = (): Preflight => {
     const hasKey = Boolean(settings.tmdb_credential);
     const checks: Preflight["checks"] = [
@@ -1350,14 +1361,14 @@ export function mockBackend(): Backend {
       {
         id: "movies",
         status: moviesReady ? "ok" : "action",
-        code: moviesReady ? "ready" : "not_found",
+        code: moviesReady ? "ready" : notConnected(settings.movies_dir) ? "not_connected" : "not_found",
         path: settings.movies_dir,
         required: true,
       },
       {
         id: "shows",
         status: showsReady ? "ok" : "action",
-        code: showsReady ? "ready" : "not_found",
+        code: showsReady ? "ready" : notConnected(settings.shows_dir) ? "not_connected" : "not_found",
         path: settings.shows_dir,
         required: true,
       },
@@ -1495,19 +1506,22 @@ export function mockBackend(): Backend {
         : Promise.reject("the address must start with http:// or https://");
     },
     useShowsFolder(path) {
+      if (notConnected(path)) return Promise.reject("the disk or network share this folder is on (/Volumes/media) isn't connected; connect it and try again");
       showsReady = true;
       settings = { ...settings, shows_dir: path };
       return later(settings);
     },
     useMoviesFolder(path) {
+      if (notConnected(path)) return Promise.reject("the disk or network share this folder is on (/Volumes/media) isn't connected; connect it and try again");
       moviesReady = true;
-      // As the app does: with no shows folder yet, one is made beside the films.
-      if (!showsReady) {
-        showsReady = true;
-        settings = { ...settings, shows_dir: `${path.replace(/\/[^/]*$/, "")}/Shows` };
-      }
+      // As the app does: the shows folder is left alone, and offered separately.
       settings = { ...settings, movies_dir: path };
       return later(settings);
+    },
+    suggestShowsFolder(path) {
+      const parent = path.replace(/\/[^/]*$/, "");
+      if (notConnected(parent + "/")) return later(null);
+      return later(scene === "setuptv" ? { path: `${parent}/TV`, exists: true } : { path: `${parent}/Shows`, exists: false });
     },
     disableAutoplay() {
       autoplayIgnored = true;
@@ -1942,6 +1956,8 @@ export function mockBackend(): Backend {
     },
     reconnectLibraries() {
       librariesBack = true;
+      // The share comes back with the folders chosen before on it.
+      if (scene === "setupoffline") moviesReady = showsReady = true;
       return later(true, 1200);
     },
     stopFiling(jobId) {

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Icon } from "../components/Icon";
 import { FilmPicker } from "../components/FilmPicker";
 import { Banner, Chip, Empty, Page, PathText, Poster, RevealButton, useAction } from "../components/ui";
+import { RECONNECT_FAILED } from "../lib/copy";
 import { dayLabel, plural, runtime, size } from "../lib/format";
 import { normalise, search } from "../lib/fuzzy";
 import { libraryVersion } from "../lib/libraryVersion";
@@ -328,7 +329,7 @@ export function Library() {
           }
         >
           {stillAway
-            ? "Couldn't reconnect. Check the drive is plugged in or the NAS is switched on; a share RoxTheRipper hasn't used before has to be connected in Finder first (Go, then Connect to Server)."
+            ? RECONNECT_FAILED
             : `Can't read ${view.unavailable.length === 1 ? "this folder" : "these folders"}. Is the drive or network share connected?`}
           <ul className="banner__paths">
             {view.unavailable.map((p) => (

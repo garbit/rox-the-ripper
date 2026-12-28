@@ -115,6 +115,90 @@ pub fn free_bytes(_path: &Path) -> Option<u64> {
     None
 }
 
+/// Bytes free on the disk `dir` is on, or will be on once it is made: the
+/// nearest folder above it that is there. `None` when its disk or share is
+/// not connected, as the nearest folder is then on the system disk.
+pub fn free_for(dir: &Path) -> Option<u64> {
+    if missing_volume(dir).is_some() {
+        return None;
+    }
+    dir.ancestors()
+        .find(|dir| dir.is_dir())
+        .and_then(free_bytes)
+}
+
+/// Where removable disks and network shares are mounted, and how many
+/// folders down the mount point is: `/Volumes/NAME` on macOS, and
+/// `/media/USER/NAME`, `/run/media/USER/NAME` or `/mnt/NAME` on Linux.
+#[cfg(target_os = "macos")]
+const MOUNT_ROOTS: &[(&str, usize)] = &[("/Volumes", 1)];
+#[cfg(target_os = "linux")]
+const MOUNT_ROOTS: &[(&str, usize)] = &[("/run/media", 2), ("/media", 2), ("/mnt", 1)];
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+const MOUNT_ROOTS: &[(&str, usize)] = &[];
+
+/// The mount point of the disk or share `path` is on, when that disk or
+/// share is not connected: its folder is missing, or is a plain folder left
+/// on the system disk. `None` when it is connected, or when `path` is not
+/// somewhere disks are mounted. A folder on the system disk that the walk
+/// up from `path` would reach instead is never the right place to measure
+/// or to write.
+pub fn missing_volume(path: &Path) -> Option<PathBuf> {
+    missing_volume_in(path, MOUNT_ROOTS, &is_mount_point)
+}
+
+fn missing_volume_in(
+    path: &Path,
+    roots: &[(&str, usize)],
+    mounted: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let point = mount_point_in(path, roots)?;
+    (!mounted(&point)).then_some(point)
+}
+
+/// The folder `depth` levels under one of `roots` that `path` is inside.
+fn mount_point_in(path: &Path, roots: &[(&str, usize)]) -> Option<PathBuf> {
+    use std::path::Component;
+    roots.iter().find_map(|&(root, depth)| {
+        let rest = path.strip_prefix(root).ok()?;
+        let names: Vec<_> = rest
+            .components()
+            .take(depth)
+            .map(|part| match part {
+                Component::Normal(name) => Some(name),
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
+        (names.len() == depth).then(|| names.iter().fold(PathBuf::from(root), |p, n| p.join(n)))
+    })
+}
+
+/// True when `dir` is a folder on a different disk from the folder above
+/// it, or a link to a folder (macOS links the system disk's own name in
+/// `/Volumes` to `/`).
+#[cfg(unix)]
+fn is_mount_point(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(own) = fs::symlink_metadata(dir) else {
+        return false;
+    };
+    if own.file_type().is_symlink() {
+        return dir.is_dir();
+    }
+    if !own.is_dir() {
+        return false;
+    }
+    match dir.parent().map(fs::metadata) {
+        Some(Ok(above)) => above.dev() != own.dev(),
+        _ => true,
+    }
+}
+
+#[cfg(not(unix))]
+fn is_mount_point(dir: &Path) -> bool {
+    dir.is_dir()
+}
+
 /// A name for the temporary file no other writer (another thread, or the
 /// command-line tool saving at the same moment) will pick.
 fn temp_beside(path: &Path, parent: &Path) -> PathBuf {
@@ -150,6 +234,47 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"two");
         let names: Vec<_> = fs::read_dir(dir.path()).unwrap().flatten().collect();
         assert_eq!(names.len(), 1, "no temporary file is left behind");
+    }
+
+    const ROOTS: &[(&str, usize)] = &[("/Volumes", 1), ("/media", 2)];
+
+    #[test]
+    fn finds_the_mount_point_a_folder_would_be_on() {
+        let at = |path: &str| mount_point_in(Path::new(path), ROOTS);
+        assert_eq!(at("/Volumes/NAS/Films"), Some("/Volumes/NAS".into()));
+        assert_eq!(at("/Volumes/NAS"), Some("/Volumes/NAS".into()));
+        assert_eq!(at("/media/me/USB/TV"), Some("/media/me/USB".into()));
+        assert_eq!(at("/media/me"), None, "not deep enough to be a disk");
+        assert_eq!(at("/Volumes"), None);
+        assert_eq!(at("/Users/me/Movies"), None);
+        assert_eq!(at("/Volumesque/Films"), None);
+    }
+
+    #[test]
+    fn a_disk_that_is_not_mounted_is_missing() {
+        let mounted = |dir: &Path| dir == Path::new("/Volumes/NAS");
+        let missing = |path: &str| missing_volume_in(Path::new(path), ROOTS, &mounted);
+        assert_eq!(missing("/Volumes/NAS/Films"), None);
+        assert_eq!(missing("/Volumes/USB/Staging"), Some("/Volumes/USB".into()));
+        assert_eq!(missing("/Users/me/Staging"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_left_where_a_disk_was_is_not_a_mount_point() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let left = dir.path().join("USB");
+        assert!(!is_mount_point(&left), "not there at all");
+        fs::create_dir(&left).unwrap();
+        assert!(!is_mount_point(&left), "a plain folder on the same disk");
+        // The system's devices are a file system of their own.
+        assert!(is_mount_point(Path::new("/dev")));
+    }
+
+    #[test]
+    fn free_space_is_measured_on_the_nearest_folder_there() {
+        let dir = tempfile::TempDir::new().unwrap();
+        assert!(free_for(&dir.path().join("not/made/yet")).is_some());
     }
 
     #[cfg(unix)]

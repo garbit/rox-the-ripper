@@ -10,6 +10,10 @@ export const TMDB_LOGIN = "https://www.themoviedb.org/login";
 export const MAKEMKV_BETA_KEY = "https://forum.makemkv.com/forum/viewtopic.php?t=1053";
 export const MAKEMKV_BUY = "https://www.makemkv.com/buy/";
 
+/** Said when Reconnect found a library folder still out of reach. */
+export const RECONNECT_FAILED =
+  "Couldn't reconnect. Check the drive is plugged in or the NAS is switched on; a share RoxTheRipper hasn't used before has to be connected in Finder first (Go, then Connect to Server).";
+
 /** One line for lists. */
 export function reviewHeadline(reason: ReviewReason | null): string {
   switch (reason) {
