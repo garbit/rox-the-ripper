@@ -47,7 +47,9 @@
 //   it in Setup or Settings has them looked up again and filed. A key with
 //   "offline" in it can't be checked: "Save it anyway and check later" saves it
 //   unchecked, and the rips wait until you look them up again or check it),
-//   lookupfailed (two rips that couldn't reach TMDB, to look them all up again)
+//   lookupfailed (two rips that couldn't reach TMDB, to look them all up again),
+//   history (History with a TV disc filed, a disc passed over as its film is
+//   filed already, and a rip whose filing was stopped; add `&view=history`)
 // With `cuts` and `drivescuts`, `&also=` sets the offer up, its parts separated
 // by commas: `open` shows the list open, numbers tick those items from the
 // start (1 is the director's cut, 2 to 6 the bonus features: `&also=1,3`),
@@ -544,6 +546,46 @@ export function mockBackend(): Backend {
       }),
       done("j-phantom1", 55 * 60, FILMS.phantom, { label: "PHANTOM_D1", discs: 2 }),
       ...jobs.filter((j) => j.id !== "r-phantom"),
+    ];
+  }
+  if (scene === "history") {
+    // History with a TV disc filed, a disc passed over because its film is filed already, and a
+    // rip whose filing was stopped, so its counts and Needs action have each kind to show.
+    const season = `${settings.shows_dir}/The Lone Ranger (1949) [tmdbid-31179]/Season 02`;
+    jobs = [
+      job("h-ranger", 30 * 60, {
+        state: "done",
+        kind: "tv",
+        main_title: null,
+        label: "LONE_RANGER_S2_D1",
+        disc_name: "The Lone Ranger",
+        target: `${season}/The Lone Ranger (1949) S02E01.mkv`,
+        titles: [1, 2, 3].map((n, i) => ({
+          title_id: i,
+          duration_secs: 22 * 60,
+          size_bytes: 1_150_000_000,
+          file: null,
+          target: `${season}/The Lone Ranger (1949) S02E0${n}.mkv`,
+        })),
+        finished_at: NOW - 30 * 60 + 1500,
+      }),
+      job("h-again", 70 * 60, {
+        state: "done",
+        label: "COSMOS_LAUNDROMAT",
+        disc_name: "Cosmos Laundromat",
+        choice: choice(FILMS.cosmos),
+        target: filedAt(FILMS.cosmos),
+        note: "Already in the library, so this disc was not ripped.",
+        finished_at: NOW - 70 * 60 + 90,
+      }),
+      job("s-elephants", 4 * HOUR, {
+        state: "filing_stopped",
+        label: "ELEPHANTS_DREAM",
+        disc_name: "Elephants Dream",
+        choice: choice(FILMS.elephants),
+        titles: ripped("s-elephants", [10.9]),
+      }),
+      ...jobs.filter((j) => j.id !== "r-ranger"),
     ];
   }
   if (scene === "demo") jobs = jobs.filter((j) => j.id !== "h-general" && j.id !== "r-sintel");

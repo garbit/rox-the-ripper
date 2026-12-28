@@ -144,11 +144,14 @@ export function JobRow({
   job,
   showDay = true,
   showTiming = false,
+  openInLibrary = false,
 }: {
   job: Job;
   showDay?: boolean;
   /** Add how long the rip took, where that was recorded. */
   showTiming?: boolean;
+  /** Offer to show a filed rip's title in the Library screen. */
+  openInLibrary?: boolean;
 }) {
   const { state, backend, go } = useApp();
   const action = useAction();
@@ -195,6 +198,17 @@ export function JobRow({
       </div>
       <div className="jobrow__side">
         {job.state === "done" && filedAs && <RevealButton path={filedAs} label="Show" />}
+        {openInLibrary && job.state === "done" && filedAs && (
+          <button
+            type="button"
+            className="btn btn--quiet btn--sm"
+            title="Show this title in the Library screen"
+            onClick={() => go("library", job.id)}
+          >
+            <Icon name="film" size={14} />
+            Open in Library
+          </button>
+        )}
         {job.state === "needs_review" && (
           <button type="button" className="btn btn--sm" onClick={() => go("review", job.id)}>
             Review

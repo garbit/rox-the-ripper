@@ -183,6 +183,17 @@ the joined file's length is checked before it is filed. Joining needs
 [MKVToolNix](https://mkvtoolnix.download), installed separately
 (`brew install mkvtoolnix` on a Mac).
 
+## History
+
+**History** lists every disc the app has finished with, newest first, and how
+many films and TV discs were filed, how many were passed over because the
+film was already in your library, and how many rips are still in staging.
+Search by a film's name, the disc's label or the file it was filed as.
+**Needs action** shows only the rips waiting for you: ones to name, ones
+whose filing was stopped, ones waiting for their next disc, and ones that
+failed or were cut short. **Open in Library** on a filed rip shows its film
+or show in the Library screen.
+
 ## Files you ripped earlier
 
 **Organise a folder** files a folder of existing rips. It shows a preview

@@ -3,7 +3,7 @@ import { Icon } from "../components/Icon";
 import { FilmPicker } from "../components/FilmPicker";
 import { Banner, Chip, Empty, Page, PathText, Poster, RevealButton, useAction } from "../components/ui";
 import { RECONNECT_FAILED } from "../lib/copy";
-import { dayLabel, plural, runtime, size } from "../lib/format";
+import { dayLabel, jobName, plural, runtime, size } from "../lib/format";
 import { normalise, search } from "../lib/fuzzy";
 import { libraryVersion } from "../lib/libraryVersion";
 import { useApp } from "../lib/store";
@@ -11,6 +11,7 @@ import type {
   CatalogueView,
   Details,
   FilmEntry,
+  Job,
   MovieChoice,
   RefileReport,
   SeriesSummary,
@@ -116,13 +117,37 @@ function discName(disc: Disc): string {
   return disc === "dvd" ? "DVD" : disc === "bluray" ? "Blu-ray" : "Not known";
 }
 
+/** `path` is `folder` or inside it, whichever way its slashes go. */
+function within(path: string, folder: string): boolean {
+  const trimmed = folder.replace(/[\\/]+$/, "");
+  return path === trimmed || path.startsWith(`${trimmed}/`) || path.startsWith(`${trimmed}\\`);
+}
+
+/**
+ * The film or show a rip was filed as: the one holding the file it was filed
+ * as, else the one whose own folder that file is in, else (for a film) the
+ * one TMDB says is the same film. The library's top folders are no film's own.
+ */
+function itemForJob(items: Item[], job: Job, jobs: Job[], roots: string[]): Item | undefined {
+  const onto = job.joined_onto ? jobs.find((other) => other.id === job.joined_onto) : undefined;
+  const paths = [job.target, onto?.target, ...job.titles.map((t) => t.target)].filter((p): p is string => p != null);
+  const holding = items.find((item) => paths.some((path) => filesOf(item.kind === "film" ? item.film : item.show).some((f) => f.path === path)));
+  if (holding) return holding;
+  const folders = (item: Item) =>
+    (item.kind === "film" ? [item.film.folder] : item.show.folders).filter((f) => !roots.some((root) => within(root, f)));
+  const inFolder = items.find((item) => folders(item).some((folder) => paths.some((path) => within(path, folder))));
+  if (inFolder) return inFolder;
+  const film = job.kind === "movie" ? job.choice?.tmdb_id : undefined;
+  return film == null ? undefined : items.find((item) => item.kind === "film" && item.film.tmdb_id === film);
+}
+
 /** Sort ignoring a leading "The", "A" or "An", as the library folders do. */
 function titleKey(title: string): string {
   return title.toLowerCase().replace(/^(the|a|an)\s+/, "");
 }
 
 export function Library() {
-  const { backend, state, go } = useApp();
+  const { backend, state, go, focusJob } = useApp();
   const loading = useAction();
   const reconnecting = useAction();
   const [stillAway, setStillAway] = useState(false);
@@ -133,6 +158,16 @@ export function Library() {
   const [disc, setDisc] = useState<Disc>("any");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
+  // Opened from History for a rip: the rip whose title is still to be found and shown.
+  const [finding, setFinding] = useState<string | null>(focusJob);
+  // Whether the page reads the library again on opening, so a title not in the list it remembers may yet turn up.
+  const [readsOnOpening] = useState(
+    () =>
+      !remembered ||
+      readAt !== libraryVersion(state) ||
+      (remembered.behind && !state.jobs.some((job) => job.state === "moving")),
+  );
+  const [readHere, setReadHere] = useState(false);
 
   const version = libraryVersion(state);
 
@@ -158,6 +193,7 @@ export function Library() {
       if (!current()) return;
       remembered = next;
       setView(next);
+      setReadHere(true);
       // Posters and overviews arrive in batches after the list is shown.
       setFilling(next.missing > 0);
       try {
@@ -222,6 +258,33 @@ export function Library() {
   }, [all, tab, disc, scores, sort]);
 
   const current = all.find((item) => item.key === selected);
+
+  // A rip opened from History: select its title once the list has it, or say
+  // why not once the list is as fresh as it will get.
+  useEffect(() => {
+    if (!finding || !view) return;
+    const job = state.jobs.find((j) => j.id === finding);
+    const roots = [state.settings.movies_dir, state.settings.shows_dir].filter(Boolean);
+    const item = job && itemForJob(all, job, state.jobs, roots);
+    if (item) {
+      setTab("all");
+      setDisc("any");
+      setQuery("");
+      setSelected(item.key);
+      setFinding(null);
+      return;
+    }
+    if (loading.busy || (readsOnOpening && !readHere)) return;
+    setNotice(
+      `${job ? jobName(job) : "That rip"} isn't in the library as it was read just now. It may have been moved or renamed since it was filed.`,
+    );
+    setFinding(null);
+  }, [finding, view, all, loading.busy, readHere]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Bring a title chosen from History into view.
+  useEffect(() => {
+    if (selected && focusJob) document.querySelector(".libcard--on")?.scrollIntoView({ block: "nearest" });
+  }, [selected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Arrow keys step through the titles on screen; Esc clears the selection.
   useEffect(() => {
