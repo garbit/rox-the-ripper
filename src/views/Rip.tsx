@@ -47,6 +47,18 @@ interface Scene {
   brief?: ReactNode;
   /** The drive wants a person: a disc to take out, or something gone wrong. */
   wantsYou?: boolean;
+  /**
+   * What a screen reader is told when this changes, if not the eyebrow and
+   * headline. Only ever a change of state: never a figure that moves as the
+   * disc copies, or it would be read out again at every tick.
+   */
+  says?: string;
+}
+
+/** The sentence a screen reader hears for `scene`. */
+function announce(scene: Scene): string {
+  if (scene.says) return scene.says;
+  return [scene.eyebrow, scene.headline].filter(Boolean).join(". ") + ".";
 }
 
 /** What holds up every drive at once. With several drives it is said once, above their rows. */
@@ -115,6 +127,7 @@ export function Rip() {
   const recent = jobs.filter((job) => !working.some((w) => w.id === job.id)).slice(0, 8);
   const canPause = activity.kind !== "blocked" && activity.kind !== "starting";
   const filing = jobs.filter((job) => job.state === "moving");
+  const heldScene = held ? sceneFor(activity, context(undefined, action.busy, run)) : null;
 
   return (
     <Page
@@ -140,6 +153,14 @@ export function Rip() {
       }
     >
       <div className={`rip rip--${busyDrives > 0 ? "working" : "idle"}${several ? " rip--drives" : ""}`}>
+      {/* Strips that come and go are said aloud from here, which is always there, and only by
+          their state: their figures change every second. */}
+      <p className="sr-only" aria-live="polite">
+        {heldScene ? announce(heldScene) : ""}
+      </p>
+      <p className="sr-only" aria-live="polite">
+        {filingSays(filing)}
+      </p>
       {status.makemkv_key_expired && activity.kind !== "blocked" && (
         <Banner
           tone="warn"
@@ -155,7 +176,7 @@ export function Rip() {
       )}
       {several ? (
         <>
-          {held && <HeldStrip scene={sceneFor(activity, context(undefined, action.busy, run))} error={action.error} />}
+          {heldScene && <HeldStrip scene={heldScene} error={action.error} />}
           <ul className="drives">
             {drives.map(({ drive, activity: doing }) => (
               <DriveRow
@@ -232,7 +253,11 @@ function StagePanel({
   error: string | null;
 }) {
   return (
-    <section className={`stage stage--${scene.disc}${scene.working ? " stage--working" : ""}`} aria-live="polite">
+    <section className={`stage stage--${scene.disc}${scene.working ? " stage--working" : ""}`}>
+      {/* Only what changes of state: the figures beside it change every second. */}
+      <p className="sr-only" aria-live="polite">
+        {announce(scene)}
+      </p>
       <Disc mode={scene.disc} glyph={scene.glyph} fraction={scene.fraction} size={discSize} />
       <div className="stage__text">
         {/* Always there, even empty, so headlines line up from state to state. */}
@@ -252,7 +277,11 @@ function StagePanel({
           </dl>
         )}
         {scene.bar !== undefined && <ProgressBar fraction={scene.bar} />}
-        {error && <p className="stage__error">{error}</p>}
+        {error && (
+          <p className="stage__error" role="alert">
+            {error}
+          </p>
+        )}
         {scene.actions && <div className="stage__actions">{scene.actions}</div>}
       </div>
       {/* The poster's place is kept from the moment a disc goes in, so the
@@ -270,12 +299,16 @@ function StagePanel({
 /** With several drives: what holds all of them up, said once above their rows. */
 function HeldStrip({ scene, error }: { scene: Scene; error: string | null }) {
   return (
-    <section className="heldstrip" aria-live="polite">
+    <section className="heldstrip">
       <Icon name={scene.glyph ?? "disc"} size={20} />
       <div className="heldstrip__text">
         <h2>{scene.headline}</h2>
         {scene.detail && <p>{scene.detail}</p>}
-        {error && <p className="stage__error">{error}</p>}
+        {error && (
+          <p className="stage__error" role="alert">
+            {error}
+          </p>
+        )}
       </div>
       {scene.actions && <div className="heldstrip__actions">{scene.actions}</div>}
     </section>
@@ -319,7 +352,11 @@ function DriveRow({
           <Disc mode={scene.disc} glyph={scene.glyph} fraction={scene.fraction} size={64} />
         )}
       </div>
-      <div className="driverow__main" aria-live="polite">
+      <div className="driverow__main">
+        {/* The row's figures change every second, so only its state is said aloud. */}
+        <p className="sr-only" aria-live="polite">
+          {label}: {announce(scene)}
+        </p>
         <div className="driverow__top">
           <span className="driverow__drive" title={label}>
             {label}
@@ -334,7 +371,11 @@ function DriveRow({
         </h2>
         <div className="driverow__detail">{figures || scene.brief || scene.detail || "\u00a0"}</div>
         <div className="driverow__bar">{scene.bar !== undefined && <ProgressBar fraction={scene.bar} />}</div>
-        {action.error && <p className="stage__error">{action.error}</p>}
+        {action.error && (
+          <p className="stage__error" role="alert">
+            {action.error}
+          </p>
+        )}
       </div>
       <div className="driverow__actions">{scene.actions}</div>
       {/* The same five steps as the big panel has, along the foot of the row. */}
@@ -1004,6 +1045,7 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
       fraction: progress.fraction,
       eyebrow: "Copying the whole disc",
       headline: name,
+      says: `${name}. Copying the whole disc.`,
       detail: "Then it's read from this copy, without unlocking the disc again.",
       stats: [
         ["Copied", progress.fraction != null ? percent(progress.fraction) : "…"],
@@ -1021,6 +1063,7 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
       fraction: null,
       eyebrow: "Reading the disc",
       headline: name,
+      says: `${name}. Reading the disc.`,
       detail: unlocking ? UNLOCKING_NOTE : undefined,
       stats: [["Now", preparing(progress)], soFar],
       // Unlocking has no measure: MakeMKV's own bar sits full for minutes, which looks finished or stuck.
@@ -1033,6 +1076,7 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
       fraction: null,
       eyebrow: "Identifying",
       headline: name,
+      says: `${name}. Identifying.`,
       // The lookup takes seconds; on a busy network share the library check
       // after it can take longer, so the wording covers both.
       stats: [["Now", "Looking it up and checking your library"], soFar],
@@ -1074,6 +1118,8 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
           ? `Copying · title ${progress.title_index} of ${progress.title_count}`
           : "Copying",
     headline: name,
+    // Which title of how many is left out: it changes as the disc copies.
+    says: `${name}. ${after.length === 1 ? `Copying ${after[0]!.name}` : after.length > 0 ? copyingNow(after, undefined) : "Copying"}.`,
     detail: [note, before ?? (job.doubted ? null : finish)].filter(Boolean).join(" ") || undefined,
     stats: [
       ["Copied", fraction != null ? percent(fraction) : "…"],
@@ -1152,7 +1198,7 @@ function FilingNow({ jobs, progress }: { jobs: Job[]; progress: Record<string, P
   const moving = started.length > 0 ? started : oldestFirst.slice(0, 1);
   const queued = jobs.length - moving.length;
   return (
-    <section className="filing" aria-live="polite">
+    <section className="filing">
       <Icon name="folder" size={16} />
       <ul className="filing__list">
         {moving.map((job) => (
@@ -1162,6 +1208,14 @@ function FilingNow({ jobs, progress }: { jobs: Job[]; progress: Record<string, P
       </ul>
     </section>
   );
+}
+
+/** What a screen reader is told about filing: which rips, never how far along. */
+function filingSays(jobs: Job[]): string {
+  if (jobs.length === 0) return "";
+  const names = [...jobs].reverse().map(jobName);
+  const last = names.pop()!;
+  return `Filing ${names.length > 0 ? `${names.join(", ")} and ${last}` : last} in the library.`;
 }
 
 function FilingRow({ job, progress }: { job: Job; progress: Progress | undefined }) {
@@ -1177,7 +1231,11 @@ function FilingRow({ job, progress }: { job: Job; progress: Progress | undefined
           </span>
         </div>
         <ProgressBar fraction={fraction} />
-        {action.error && <p className="stage__error">{action.error}</p>}
+        {action.error && (
+          <p className="stage__error" role="alert">
+            {action.error}
+          </p>
+        )}
       </div>
       <button
         type="button"
