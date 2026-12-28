@@ -302,6 +302,20 @@ so far been tested only against a simulated MakeMKV.
 If another program (MakeMKV's own window, or a second copy of RoxTheRipper)
 is holding the drive, the app says so rather than failing to open the disc.
 
+## A scratched or dirty disc
+
+While a disc copies, the Rip screen says when the drive has trouble reading
+it, with how many times so far. The copy carries on, but the file may skip
+or freeze where that happened: once it is filed you are told to check that
+it plays through. If the copy stops moving on for 2 minutes while it is
+being saved, the Rip screen says "No progress for 2 minutes": the drive may
+be stuck on a scratch, and you can stop the rip if it stays stuck (on a TV
+disc, keeping the episodes already copied). This is never said while
+MakeMKV opens or unlocks a disc, which can take ten minutes or so on a
+healthy one. A drive that says nothing new for 10 minutes is stopped, and
+the rest of the disc tried. A real scratched disc has not been tried with
+this yet.
+
 ## If the app closes in the middle of a rip
 
 If the app is closed unexpectedly (a crash, or something stopping it) while

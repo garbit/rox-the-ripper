@@ -373,6 +373,10 @@ export interface Progress {
   titles_copied?: number;
   /** Every title is copied in one run, so none is counted as copied until it ends, though stopping keeps those finished. */
   copying_all?: boolean;
+  /** How many times the drive has had trouble reading the disc so far in this rip. The copy goes on. */
+  read_errors?: number;
+  /** The copy hasn't moved on for this many seconds while saving: a fixed mark, not a clock. Null once it moves again. */
+  no_progress_secs?: number | null;
   /** When the window received this (milliseconds), set by the window itself. */
   received_at?: number;
 }

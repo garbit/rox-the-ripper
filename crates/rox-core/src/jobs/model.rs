@@ -616,6 +616,16 @@ pub struct Progress {
     /// stopping a TV disc and keeping its episodes keeps those finished.
     #[serde(default)]
     pub copying_all: bool,
+    /// How many times the drive has had trouble reading the disc so far in
+    /// this rip. The copy goes on; the files may skip where it happened.
+    #[serde(default)]
+    pub read_errors: u32,
+    /// The copy has not moved on for this many seconds (MakeMKV may be
+    /// retrying a scratched spot), counted only while saving the files.
+    /// The figure is the fixed mark, not a clock: it stays the same until
+    /// the copy moves on and it goes back to `None`.
+    #[serde(default)]
+    pub no_progress_secs: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

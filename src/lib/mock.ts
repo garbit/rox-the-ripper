@@ -38,6 +38,9 @@
 //   third title's length unknown so it is named but not checked),
 //   tvstop (a TV disc copying, four of its six episodes done, to stop and keep them;
 //   `&onerun` copies them all in one run, so no count is known),
+//   scratched (a film copying from a scratched disc: the drive keeps having
+//   trouble reading it, the count going up as it retries; `&stuck` has the
+//   copy also stopped moving on, said after two minutes while saving),
 //   partfiled (History with a film filed before its longer cut failed to go:
 //   Discard deletes only the cut in staging and leaves the rip done),
 //   offline (set up, with the films and TV folders on a network share that
@@ -1381,6 +1384,54 @@ export function mockBackend(): Backend {
             copying_all: oneRun,
           },
         });
+      }, 0);
+      break;
+    }
+    case "scratched": {
+      // A film copying from a scratched disc: the count of read errors goes up while it retries.
+      const stuck = new URLSearchParams(window.location.search).has("stuck");
+      const f = FILMS.sherlock;
+      setTimeout(() => {
+        putJob({
+          ...job("scratched", 0, {
+            state: "ripping",
+            label: "SHERLOCK_JR",
+            disc_name: f.title,
+            choice: choice(f),
+            target: filedAt(f),
+            titles: [{ title_id: 0, duration_secs: f.runtime * 60, size_bytes: 2_300_000_000, file: null, target: filedAt(f) }],
+          }),
+          created_at: NOW,
+        });
+        setStatus({ kind: "working", job_id: "scratched" }, { ...inDrive, disc_label: "SHERLOCK_JR" });
+        let errors = 6;
+        const tell = () =>
+          emit({
+            type: "progress",
+            data: {
+              job_id: "scratched",
+              stage: "rip",
+              task: "Saving to MKV file",
+              fraction: 0.23,
+              title_index: 1,
+              title_count: 1,
+              eta_secs: stuck ? null : 1900,
+              elapsed_secs: 610,
+              active_secs: 420,
+              phase_fraction: 0.23,
+              phase_number: 3,
+              bytes_per_sec: stuck ? null : 410_000,
+              bytes_done: 529_000_000,
+              bytes_total: 2_300_000_000,
+              read_errors: errors,
+              no_progress_secs: stuck ? 120 : null,
+            },
+          });
+        tell();
+        setInterval(() => {
+          errors += 1;
+          tell();
+        }, 1500);
       }, 0);
       break;
     }

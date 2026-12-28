@@ -414,6 +414,12 @@
   color: var(--err);
 }
 
+/* Trouble reading the disc while it copies: not an error, the copy goes on. */
+.stage__trouble {
+  color: var(--warn);
+  font-weight: 500;
+}
+
 .stage__actions {
   display: flex;
   flex-wrap: wrap;

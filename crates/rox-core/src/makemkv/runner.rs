@@ -30,6 +30,10 @@ const RIP_STALL: Duration = Duration::from_secs(600);
 /// How long MakeMKV may say nothing while it works out a disc's keys. That
 /// step is silent and has taken eight minutes on a healthy drive.
 const DECRYPT_STALL: Duration = Duration::from_secs(30 * 60);
+/// How long a copy may go without moving on before the window says so
+/// (see [`ProgressEvent::NoProgress`]). Far short of [`RIP_STALL`]: a
+/// scratched disc can keep MakeMKV retrying the same spot for that long.
+pub const NO_PROGRESS: Duration = Duration::from_secs(2 * 60);
 
 /// What went wrong with `makemkvcon`, each in a complete sentence that can
 /// be shown as it is. What MakeMKV itself said, where it is not part of the
@@ -217,6 +221,15 @@ pub enum ProgressEvent {
         name: String,
     },
     Message(Message),
+    /// MakeMKV said again, while copying, that the disc could not be read
+    /// properly (see [`codes::says_hard_to_read`]). Each one is counted in
+    /// [`RipSummary::read_errors`] too.
+    ReadError,
+    /// While copying, nothing has moved on for this long, though MakeMKV
+    /// may still be saying things (retrying a scratched spot, say). `None`
+    /// once it moves on again. Never said while MakeMKV opens or unlocks a
+    /// disc, which is silent for minutes on a healthy one.
+    NoProgress(Option<Duration>),
 }
 
 /// Result of a completed rip.
@@ -360,6 +373,8 @@ pub struct MakeMkv {
     /// Raised when MakeMKV says its key has expired, whether or not the run
     /// then worked. MakeMKV says so once only, so the owner must not miss it.
     key_expired: Option<Arc<AtomicBool>>,
+    /// See [`NO_PROGRESS`].
+    no_progress_after: Duration,
 }
 
 impl MakeMkv {
@@ -381,7 +396,16 @@ impl MakeMkv {
             settings_file: config_file::default_path(),
             read_disc_files: true,
             key_expired: None,
+            no_progress_after: NO_PROGRESS,
         }
+    }
+
+    /// Say a copy has made no progress after `after` rather than after
+    /// [`NO_PROGRESS`] (for tests).
+    #[must_use]
+    pub fn with_no_progress_after(mut self, after: Duration) -> Self {
+        self.no_progress_after = after;
+        self
     }
 
     /// Raise `flag` whenever MakeMKV reports that its key has expired.
@@ -611,12 +635,21 @@ impl MakeMkv {
         // disc sets off harmless read errors of its own.
         let mut saving = false;
         let mut read_errors = 0;
-        self.run(args, RIP_STALL, cancel, |line, _| {
+        let limits = Limits {
+            no_progress: Some(self.no_progress_after),
+            ..Limits::new(RIP_STALL)
+        };
+        self.run_with(args, limits, cancel, |seen| {
+            let line = match seen {
+                Seen::Line(line, _) => line,
+                Seen::NoProgress(after) => return on_event(ProgressEvent::NoProgress(after)),
+            };
             starting.take();
             match &line {
                 RobotLine::TotalTask { code, .. } => saving = *code == codes::SAVING_TO_MKV,
                 RobotLine::Message { code, .. } if saving && codes::says_hard_to_read(*code) => {
                     read_errors += 1;
+                    on_event(ProgressEvent::ReadError);
                 }
                 _ => {}
             }
@@ -757,20 +790,30 @@ impl MakeMkv {
         args: Vec<OsString>,
         stall: Duration,
         cancel: &CancellationToken,
-        on_line: impl FnMut(RobotLine, &str),
+        mut on_line: impl FnMut(RobotLine, &str),
     ) -> Result<(), Error> {
-        self.run_with(args, stall, DECRYPT_STALL.max(stall), cancel, on_line)
-            .await
+        self.run_with(args, Limits::new(stall), cancel, |seen| {
+            if let Seen::Line(line, raw) = seen {
+                on_line(line, raw);
+            }
+        })
+        .await
     }
 
+    /// As [`Self::run`], within `limits`, and also telling `on_seen` when a
+    /// copy stops and starts moving on (see [`Limits::no_progress`]).
     async fn run_with(
         &self,
         args: Vec<OsString>,
-        stall: Duration,
-        decrypt_stall: Duration,
+        limits: Limits,
         cancel: &CancellationToken,
-        mut on_line: impl FnMut(RobotLine, &str),
+        mut on_seen: impl FnMut(Seen<'_>),
     ) -> Result<(), Error> {
+        let Limits {
+            stall,
+            decrypting: decrypt_stall,
+            no_progress,
+        } = limits;
         let mut command = Command::new(&self.exe);
         command
             .arg("--robot")
@@ -800,13 +843,24 @@ impl MakeMkv {
         let mut deadline = tokio::time::Instant::now() + stall;
         // What MakeMKV was at, kept to explain a stall.
         let mut doing = Doing::default();
+        // When the copy last moved on, and whether it has been said that it
+        // hasn't for a while. A message is not moving on: a drive stuck on
+        // a scratch says a different thing about it every few seconds.
+        let mut moved_at = tokio::time::Instant::now();
+        let mut said_stuck = false;
 
         loop {
             buf.clear();
+            let watching = no_progress.is_some() && !said_stuck && doing.watched();
+            let stuck_at = moved_at + no_progress.unwrap_or_default();
             tokio::select! {
                 () = cancel.cancelled() => {
                     let _ = child.kill().await;
                     return Err(Error::Cancelled);
+                }
+                () = tokio::time::sleep_until(stuck_at), if watching => {
+                    said_stuck = true;
+                    on_seen(Seen::NoProgress(no_progress));
                 }
                 read = tokio::time::timeout_at(deadline, reader.read_until(b'\n', &mut buf)) => match read {
                     Err(_) => {
@@ -826,8 +880,18 @@ impl MakeMkv {
                         if fresh {
                             deadline = tokio::time::Instant::now()
                                 + doing.allowance(stall, decrypt_stall);
+                            if !matches!(line, RobotLine::Message { .. }) {
+                                moved_at = tokio::time::Instant::now();
+                            }
                         }
-                        on_line(line, &raw);
+                        // Moving on again, or now at a step that is allowed
+                        // to be quiet.
+                        let moving = moved_at.elapsed() < no_progress.unwrap_or_default();
+                        if said_stuck && (moving || !doing.watched()) {
+                            said_stuck = false;
+                            on_seen(Seen::NoProgress(None));
+                        }
+                        on_seen(Seen::Line(line, &raw));
                     }
                 },
             }
@@ -842,10 +906,42 @@ impl MakeMkv {
     }
 }
 
+/// How long a `makemkvcon` run may go without saying or doing anything new.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    /// Saying nothing new for this long ends the run as stuck.
+    stall: Duration,
+    /// The same, while it works out a disc's keys or has said a step is slow.
+    decrypting: Duration,
+    /// Saving files without moving on for this long is said (see
+    /// [`ProgressEvent::NoProgress`]), though the run goes on. `None` says
+    /// nothing of it.
+    no_progress: Option<Duration>,
+}
+
+impl Limits {
+    fn new(stall: Duration) -> Self {
+        Self {
+            stall,
+            decrypting: DECRYPT_STALL.max(stall),
+            no_progress: None,
+        }
+    }
+}
+
+/// What a `makemkvcon` run has to tell.
+enum Seen<'a> {
+    /// A line it printed, parsed and as written.
+    Line(RobotLine, &'a str),
+    /// See [`ProgressEvent::NoProgress`].
+    NoProgress(Option<Duration>),
+}
+
 /// The latest of what `makemkvcon` has reported about its work.
 #[derive(Default)]
 struct Doing {
     task: Option<String>,
+    task_code: Option<u32>,
     step: Option<String>,
     step_code: Option<u32>,
     progress: Option<(u32, u32)>,
@@ -857,7 +953,10 @@ struct Doing {
 impl Doing {
     fn note(&mut self, line: &RobotLine) {
         match line {
-            RobotLine::TotalTask { name, .. } => self.task = Some(name.clone()),
+            RobotLine::TotalTask { code, name, .. } => {
+                self.task = Some(name.clone());
+                self.task_code = Some(*code);
+            }
             RobotLine::CurrentTask { code, name, .. } => {
                 // What it asked patience for ends with the step it was in.
                 if self.step_code != Some(*code) {
@@ -878,11 +977,19 @@ impl Doing {
     /// How long MakeMKV may now go without saying anything new: longer
     /// while it works out a disc's keys, or once it has said the step is slow.
     fn allowance(&self, usual: Duration, decrypting: Duration) -> Duration {
-        if self.step_code == Some(codes::DECRYPTING_DATA) || self.asked_for_patience {
-            decrypting
-        } else {
-            usual
-        }
+        if self.patient() { decrypting } else { usual }
+    }
+
+    /// At a step that is given [`Limits::decrypting`]: one that can be
+    /// silent for many minutes and still be fine.
+    fn patient(&self) -> bool {
+        self.step_code == Some(codes::DECRYPTING_DATA) || self.asked_for_patience
+    }
+
+    /// Whether going without moving on now is worth saying: only while the
+    /// files are being saved, and not at a step allowed to be slow.
+    fn watched(&self) -> bool {
+        self.task_code == Some(codes::SAVING_TO_MKV) && !self.patient()
     }
 
     /// For example: `during "Scanning CD-ROM devices", step "Opening
@@ -1355,6 +1462,101 @@ echo 'MSG:5036,0,1,"Copy complete. 1 titles saved.","Copy complete. %1 titles sa
         assert_eq!(summary.read_errors, 2);
     }
 
+    /// The events of a rip by a fake `makemkvcon` running `body`, said to
+    /// have made no progress after 400 ms.
+    #[cfg(unix)]
+    async fn rip_events(body: &str) -> Vec<ProgressEvent> {
+        let dir = tempfile::TempDir::new().unwrap();
+        let out = dir.path().join("out");
+        let body = format!(
+            "{body}\necho 'MSG:5036,0,1,\"Copy complete. 1 titles saved.\",\"Copy complete. %1 titles saved.\",\"1\"'\ntouch \"{}/title_t00.mkv\"",
+            out.display()
+        );
+        let makemkv = fake_makemkvcon(dir.path(), &body)
+            .with_disc_files(false)
+            .with_no_progress_after(Duration::from_millis(400));
+        let mut events = Vec::new();
+        makemkv
+            .rip(
+                &Source::Disc(0),
+                TitleSelection::One(0),
+                &out,
+                None,
+                &CancellationToken::new(),
+                |event| events.push(event),
+            )
+            .await
+            .unwrap();
+        events
+    }
+
+    fn said_no_progress(events: &[ProgressEvent]) -> Vec<Option<Duration>> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                ProgressEvent::NoProgress(after) => Some(*after),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_copy_stuck_on_a_scratch_is_said_while_makemkv_keeps_talking() {
+        // Saving, then frozen at 10% while the drive retries: MakeMKV says a
+        // different thing about it every 50 ms, so it is never silent long
+        // enough to count as stalled. Then it moves on again.
+        let body = r#"echo 'PRGT:5024,0,"Saving to MKV file"'
+echo 'PRGV:6553,6553,65536'
+i=0
+while [ $i -lt 24 ]; do
+  echo "MSG:2003,0,3,\"Error 'Scsi error - MEDIUM ERROR' occurred while reading '/VIDEO_TS/VTS_01_1.VOB' at offset '$i'\",\"x\",\"y\",\"z\",\"$i\""
+  i=$((i+1)); sleep 0.05
+done
+echo 'PRGV:13107,13107,65536'"#;
+
+        let events = rip_events(body).await;
+
+        let read_errors = events
+            .iter()
+            .filter(|e| matches!(e, ProgressEvent::ReadError))
+            .count();
+        assert_eq!(read_errors, 24);
+        assert_eq!(
+            said_no_progress(&events),
+            [Some(Duration::from_millis(400)), None],
+            "said once it was stuck, and once it moved on"
+        );
+        // The count was told as it went, before the copy moved on.
+        let first_said = events
+            .iter()
+            .position(|e| matches!(e, ProgressEvent::NoProgress(Some(_))))
+            .unwrap();
+        assert!(
+            events[..first_said]
+                .iter()
+                .any(|e| matches!(e, ProgressEvent::ReadError))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn no_progress_is_never_said_while_a_disc_is_opened_or_unlocked() {
+        // Quiet while opening the disc, and while unlocking it during the
+        // save, each for longer than the mark's 400 ms.
+        let body = r#"echo 'PRGT:5018,0,"Scanning CD-ROM devices"'
+sleep 0.9
+echo 'PRGT:5024,0,"Saving to MKV file"'
+echo 'PRGC:3104,0,"Decrypting data"'
+sleep 0.9
+echo 'PRGC:5017,0,"Saving title 1"'
+echo 'PRGV:65536,65536,65536'"#;
+
+        let events = rip_events(body).await;
+
+        assert_eq!(said_no_progress(&events), [], "{events:?}");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_makemkv_that_will_not_exit_is_not_waited_for() {
@@ -1481,14 +1683,12 @@ echo 'MSG:5070,0,0,"Backup done","Backup done"'"#;
         let run = |decrypting| {
             let makemkv = makemkv.clone();
             async move {
+                let limits = Limits {
+                    decrypting,
+                    ..Limits::new(usual)
+                };
                 makemkv
-                    .run_with(
-                        Vec::new(),
-                        usual,
-                        decrypting,
-                        &CancellationToken::new(),
-                        |_, _| {},
-                    )
+                    .run_with(Vec::new(), limits, &CancellationToken::new(), |_| {})
                     .await
             }
         };

@@ -385,6 +385,14 @@ pub enum PipelineEvent {
         current: f32,
         total: f32,
     },
+    /// The drive had trouble reading the disc once more while copying (see
+    /// [`makemkv::ProgressEvent::ReadError`]).
+    ReadError,
+    /// The copy has not moved on for this long, or, with `None`, has moved
+    /// on again (see [`makemkv::ProgressEvent::NoProgress`]).
+    NoProgress {
+        after: Option<std::time::Duration>,
+    },
     /// The disc has been read. Sent before any lookup, so the disc can be
     /// named even if identification fails.
     Scanned {
@@ -2015,6 +2023,8 @@ fn forward(on_event: Events<'_>) -> impl FnMut(ProgressEvent) + Send {
         }
         ProgressEvent::CurrentTask(name) => on_event(PipelineEvent::Task { name }),
         ProgressEvent::TotalTask { code, name } => on_event(PipelineEvent::Phase { code, name }),
+        ProgressEvent::ReadError => on_event(PipelineEvent::ReadError),
+        ProgressEvent::NoProgress(after) => on_event(PipelineEvent::NoProgress { after }),
         ProgressEvent::Message(_) => {}
     }
 }

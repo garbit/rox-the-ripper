@@ -658,6 +658,10 @@ impl<'a> Ripper<'a> {
                 PipelineEvent::Progress { current, total } => {
                     status.event(ProgressEvent::Progress { current, total });
                 }
+                PipelineEvent::NoProgress { after: Some(after) } => status.note(&format!(
+                    "  No progress for {} minutes: the drive may be stuck on a scratch",
+                    after.as_secs() / 60
+                )),
                 PipelineEvent::Identified { identification } => {
                     if let Some(best) = identification.best() {
                         status.note(&format!(
@@ -693,7 +697,9 @@ impl<'a> Ripper<'a> {
                 PipelineEvent::Scanned { .. }
                 | PipelineEvent::Phase { .. }
                 | PipelineEvent::RipPlan { .. }
-                | PipelineEvent::TitleCopied { .. } => {}
+                | PipelineEvent::TitleCopied { .. }
+                | PipelineEvent::ReadError
+                | PipelineEvent::NoProgress { after: None } => {}
             })
             .await;
         status.finish();
@@ -1235,7 +1241,9 @@ impl Status {
                     }
                 }
             }
-            ProgressEvent::TotalTask { .. } => {}
+            ProgressEvent::TotalTask { .. }
+            | ProgressEvent::ReadError
+            | ProgressEvent::NoProgress(_) => {}
             ProgressEvent::Message(message) => {
                 if self.verbose {
                     self.clear();

@@ -13,7 +13,7 @@ pub mod selection;
 
 pub use model::{DiscScan, Drive, DriveState, Message, Stream, Title, clips_of};
 pub use runner::{
-    DEFAULT_MIN_LENGTH_SECS, Error, MakeMkv, ProgressEvent, RipSummary, Source, TitleSelection,
-    with_detail,
+    DEFAULT_MIN_LENGTH_SECS, Error, MakeMkv, NO_PROGRESS, ProgressEvent, RipSummary, Source,
+    TitleSelection, with_detail,
 };
 pub use selection::{AudioPolicy, SelectionContext, SubtitlePolicy, TrackPolicy, selection_rule};

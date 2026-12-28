@@ -48,6 +48,8 @@ interface Scene {
   brief?: ReactNode;
   /** The drive wants a person: a disc to take out, or something gone wrong. */
   wantsYou?: boolean;
+  /** Trouble reading the disc, in a few words, for a drive's row in place of its figures. */
+  trouble?: string;
   /**
    * What a screen reader is told when this changes, if not the eyebrow and
    * headline. Only ever a change of state: never a figure that moves as the
@@ -399,7 +401,9 @@ function DriveRow({
         <h2 className="driverow__headline" title={scene.headline}>
           {scene.headline}
         </h2>
-        <div className="driverow__detail">{figures || scene.brief || scene.detail || "\u00a0"}</div>
+        <div className="driverow__detail">
+          {scene.trouble ? <span className="stage__trouble">{scene.trouble}</span> : figures || scene.brief || scene.detail || "\u00a0"}
+        </div>
         <div className="driverow__bar">{scene.bar !== undefined && <ProgressBar fraction={scene.bar} />}</div>
         {action.error && (
           <p className="stage__error" role="alert">
@@ -1060,6 +1064,35 @@ function copyingNow(items: DiscItem[], progress: Progress | undefined): string {
   return `Copying ${what}${several ? ` · ${progress.title_index} of ${progress.title_count}` : ""}`;
 }
 
+/**
+ * Trouble reading the disc while it copies: a sentence or two for under its name, a few words
+ * for a drive's row, and what a screen reader is told. That last only changes with the state
+ * (trouble begins, the copy stops moving on, it moves again), never with the count.
+ */
+function readTrouble(progress: Progress | undefined): { long: string; short: string; says: string } | null {
+  if (progress?.stage !== "rip") return null;
+  const errors = progress.read_errors ?? 0;
+  const times = errors === 1 ? "once" : `${errors} times`;
+  const stuck = progress.no_progress_secs;
+  if (stuck != null) {
+    const mins = Math.max(1, Math.round(stuck / 60));
+    const forHow = plural(mins, "minute");
+    return {
+      long: `No progress for ${forHow}${errors > 0 ? `, with ${plural(errors, "read error")}` : ""}. The drive may be stuck on a scratch.`,
+      short: `No progress for ${forHow}`,
+      says: `No progress for ${forHow}. The drive may be stuck on a scratch.`,
+    };
+  }
+  if (errors > 0) {
+    return {
+      long: `The drive has had trouble reading the disc ${times}. The file may skip where that happened.`,
+      short: `Trouble reading the disc ${times}`,
+      says: "The drive is having trouble reading the disc.",
+    };
+  }
+  return null;
+}
+
 /** `about 16:42`, for a copy with this many seconds to go. */
 function finishTime(now: number, etaSecs: number | null | undefined): string | null {
   if (etaSecs == null || etaSecs < 90) return null;
@@ -1152,6 +1185,10 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
   const finish = fraction != null ? finishTime(now, progress?.eta_secs) : null;
   // Before the first figure arrives MakeMKV is opening (and maybe unlocking) the disc again.
   const before = fraction == null ? `${preparing(progress)}.` : null;
+  const trouble = readTrouble(progress);
+  // Stuck: the last speed and the time left from it no longer hold.
+  const stuck = progress?.no_progress_secs != null;
+  const saysCopying = `${name}. ${after.length === 1 ? `Copying ${after[0]!.name}` : after.length > 0 ? copyingNow(after, undefined) : "Copying"}.`;
 
   return {
     ...base,
@@ -1163,14 +1200,20 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
           ? `Copying · title ${progress.title_index} of ${progress.title_count}`
           : "Copying",
     headline: name,
-    // Which title of how many is left out: it changes as the disc copies.
-    says: `${name}. ${after.length === 1 ? `Copying ${after[0]!.name}` : after.length > 0 ? copyingNow(after, undefined) : "Copying"}.`,
-    detail: [note, before ?? (job.doubted ? null : finish)].filter(Boolean).join(" ") || undefined,
+    // Which title of how many is left out, and how many read errors: they change as the disc copies.
+    says: trouble ? `${saysCopying} ${trouble.says}` : saysCopying,
+    // Trouble reading the disc matters more than the rest, which it would push out of its two lines.
+    detail: trouble ? (
+      <span className="stage__trouble">{trouble.long}</span>
+    ) : (
+      [note, before ?? (job.doubted ? null : finish)].filter(Boolean).join(" ") || undefined
+    ),
+    trouble: trouble?.short,
     stats: [
       ["Copied", fraction != null ? percent(fraction) : "…"],
       ["Read", read ? sizeOf(read.done, read.total) : "…"],
-      ["Speed", rate ? speed(rate) : "…"],
-      ["Time left", timeLeftShort(progress?.eta_secs ?? null) ?? "…"],
+      ["Speed", rate && !stuck ? speed(rate) : "…"],
+      ["Time left", (!stuck && timeLeftShort(progress?.eta_secs ?? null)) || "…"],
     ],
     bar: fraction ?? (before === `${UNLOCKING}.` ? null : phase),
   };

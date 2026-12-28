@@ -297,6 +297,9 @@ pub struct Options {
     /// whose rip did not finish well is never kept in mind so: put back, it
     /// is tried again.
     pub let_go_grace: Duration,
+    /// How long a copy may go without moving on before the window says so
+    /// (see [`makemkv::NO_PROGRESS`]).
+    pub no_progress_after: Duration,
 }
 
 /// The default [`Options::let_go_grace`].
@@ -314,6 +317,7 @@ impl Default for Options {
             keep_awake: true,
             reconnect_shares: true,
             let_go_grace: LET_GO_GRACE,
+            no_progress_after: makemkv::NO_PROGRESS,
         }
     }
 }
@@ -4105,6 +4109,7 @@ impl Engine {
             .with_min_length(settings.min_length_secs)
             .with_settings_file(self.inner.options.makemkv_settings_file.clone())
             .with_disc_files(self.inner.options.read_disc_files)
+            .with_no_progress_after(self.inner.options.no_progress_after)
             .with_key_expiry_flag(self.inner.key_expired.clone()))
     }
 
@@ -6073,6 +6078,8 @@ impl Engine {
                 setup_secs: None,
                 titles_copied: 0,
                 copying_all: false,
+                read_errors: 0,
+                no_progress_secs: None,
             }));
             tokio::select! {
                 () = self.inner.shutdown.cancelled() => return false,
@@ -7518,6 +7525,10 @@ impl<'a> Watch<'a> {
             PipelineEvent::Progress { current, total } => {
                 self.meter.event(ProgressEvent::Progress { current, total });
             }
+            PipelineEvent::ReadError => self.meter.event(ProgressEvent::ReadError),
+            PipelineEvent::NoProgress { after } => {
+                self.meter.event(ProgressEvent::NoProgress(after));
+            }
             // Told with the next figures, which follow within moments.
             PipelineEvent::TitleCopied { .. } => self.meter.titles_copied += 1,
             PipelineEvent::Identified { .. } | PipelineEvent::IdentifiedTv { .. } => {}
@@ -7558,6 +7569,13 @@ struct Meter<'a> {
     titles_copied: u32,
     /// The run under way copies every title at once.
     copying_all: bool,
+    /// The fraction last sent, for sending the figures again when only
+    /// the trouble below has changed.
+    fraction: Option<f32>,
+    /// Times the drive had trouble reading the disc in this stage.
+    read_errors: u32,
+    /// The run under way has not moved on for this long.
+    no_progress: Option<Duration>,
 }
 
 impl<'a> Meter<'a> {
@@ -7584,6 +7602,9 @@ impl<'a> Meter<'a> {
             last_sent: None,
             titles_copied: 0,
             copying_all: false,
+            fraction: None,
+            read_errors: 0,
+            no_progress: None,
         }
     }
 
@@ -7599,6 +7620,7 @@ impl<'a> Meter<'a> {
         self.phases = 0;
         self.saving = false;
         self.phase_fraction = None;
+        self.no_progress = None;
         self.run_started = Instant::now();
         // The pause while the next run reads the disc is not copying.
         self.samples.clear();
@@ -7688,6 +7710,19 @@ impl<'a> Meter<'a> {
                 });
                 self.send(fraction);
             }
+            ProgressEvent::ReadError => {
+                self.read_errors += 1;
+                // Many can come at once; the figure is sent with the next.
+                if !self.last_sent.is_some_and(|t| t.elapsed() < PROGRESS_GAP) {
+                    self.send(self.fraction);
+                }
+            }
+            ProgressEvent::NoProgress(after) => {
+                if self.no_progress != after {
+                    self.no_progress = after;
+                    self.send(self.fraction);
+                }
+            }
             ProgressEvent::Message(_) => {}
         }
     }
@@ -7748,6 +7783,7 @@ impl<'a> Meter<'a> {
 
     fn send(&mut self, fraction: Option<f32>) {
         self.last_sent = Some(Instant::now());
+        self.fraction = fraction;
         let eta_secs = self
             .time_left()
             .or_else(|| match (fraction, self.saving_since) {
@@ -7776,6 +7812,10 @@ impl<'a> Meter<'a> {
                 .map(|setup| setup.as_secs().try_into().unwrap_or(u32::MAX)),
             titles_copied: self.titles_copied,
             copying_all: self.copying_all,
+            read_errors: self.read_errors,
+            no_progress_secs: self
+                .no_progress
+                .map(|after| after.as_secs().try_into().unwrap_or(u32::MAX)),
         }));
     }
 }
@@ -8697,7 +8737,8 @@ mod tests {
         /// title 0) that comes out, unless the test left a `title-N.mkv`
         /// for title N: that title then comes out as that file under its
         /// own name. `hold-title-N` keeps title N's copy open until the
-        /// file is taken away, and `fail-title-N` makes it fail. With
+        /// file is taken away, and `fail-title-N` makes it fail; with
+        /// `scratched` it says it can't read the disc all the while. With
         /// `unreadable-title-N` the disc cannot be opened for title N, as
         /// when it has gone bad. The titles asked for are listed in
         /// `ripped`, one run to a line. A run of every title (`all`) with
@@ -8755,7 +8796,14 @@ else
   if [ -f "$dir/hold-title-$title" ]; then
     echo 'MSG:1005,0,1,"MakeMKV started","%1 started","MakeMKV"'
     echo 'PRGT:5024,0,"Saving to MKV file"'
-    while [ -f "$dir/hold-title-$title" ]; do sleep 0.02; done
+    n=0
+    while [ -f "$dir/hold-title-$title" ]; do
+      if [ -f "$dir/scratched" ]; then
+        n=$((n+1))
+        echo "MSG:2003,0,3,\"Error 'Scsi error - MEDIUM ERROR' occurred while reading '/VIDEO_TS/VTS_01_1.VOB' at offset '$n'\",\"x\",\"y\",\"z\",\"$n\""
+      fi
+      sleep 0.02
+    done
   fi
   if [ -f "$dir/fail-title-$title" ]; then
     echo 'MSG:5003,0,2,"Failed to save title to file","Failed to save title %1 to file %2","0","x"'
@@ -9195,6 +9243,13 @@ fi
                             Duration::ZERO
                         } else {
                             LET_GO_GRACE
+                        },
+                        // Short, for a test leaving this file among the
+                        // tools: its drive is stuck on a scratch.
+                        no_progress_after: if tools.join("scratched").exists() {
+                            Duration::from_millis(300)
+                        } else {
+                            makemkv::NO_PROGRESS
                         },
                     },
                 );
@@ -13093,6 +13148,7 @@ fi
                     keep_awake: false,
                     reconnect_shares: false,
                     let_go_grace: LET_GO_GRACE,
+                    no_progress_after: makemkv::NO_PROGRESS,
                 },
             );
             let ejects = Arc::new(AtomicU32::new(0));
@@ -15115,6 +15171,52 @@ fi
             ));
             let after = job_named(&bench, &job.id);
             assert_eq!(state_of(&after, 5), Some(DiscItemState::Offered));
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn trouble_reading_a_disc_is_shown_while_it_copies() {
+            let mut bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    fs::write(tools.join("hold-title-0"), "").unwrap();
+                    fs::write(tools.join("scratched"), "").unwrap();
+                },
+            );
+            let tools = bench.tools();
+            let ripping = bench.job_in(JobState::Ripping).await;
+
+            // Stuck on a scratch: the count goes up as the drive retries,
+            // and the copy is said not to have moved on.
+            let stuck = async {
+                loop {
+                    match bench.events.recv().await {
+                        Ok(Event::Progress(progress))
+                            if progress.job_id == ripping.id
+                                && progress.read_errors >= 3
+                                && progress.no_progress_secs.is_some() =>
+                        {
+                            return progress;
+                        }
+                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => panic!("no more events"),
+                    }
+                }
+            };
+            let stuck = tokio::time::timeout(Duration::from_secs(20), stuck)
+                .await
+                .expect("the trouble is shown while the disc copies");
+            assert_eq!(stuck.stage, Stage::Rip);
+            assert_eq!(bench.engine.snapshot().jobs[0].state, JobState::Ripping);
+
+            // It is not counted as stuck for good: the copy finishes and is
+            // filed, with the usual warning about the file.
+            fs::remove_file(tools.join("hold-title-0")).unwrap();
+            let done = bench.job_in(JobState::Done).await;
+            assert!(done.hard_to_read.is_some());
             bench.engine.shutdown();
         }
 
