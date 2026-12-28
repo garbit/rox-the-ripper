@@ -342,8 +342,9 @@ pub struct Job {
     #[serde(default)]
     pub keep_for_next_disc: bool,
     /// A person said, while the disc was ripping, that the film the app
-    /// matched it to is not the right one: the rip waits in review to be
-    /// named instead of being filed under that film.
+    /// matched it to is not the right one, or for a TV disc that the
+    /// episodes it placed it as are not: the rip waits in review to be
+    /// named instead of being filed as that.
     #[serde(default)]
     pub doubted: bool,
     /// This disc was joined onto the end of another disc of the same film,

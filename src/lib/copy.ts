@@ -72,6 +72,13 @@ export function reviewHeadline(reason: ReviewReason | null): string {
 /** A sentence or two for the review screen. */
 export function reviewExplanation(job: Job): string {
   const count = job.titles.length;
+  // Said wrong while it copied: that, and not the app's doubt, is why it's here.
+  if (job.doubted && job.review === "tv") {
+    return "You said while it copied that these aren't the episodes RoxTheRipper took them for, so nothing was filed. Check its guess below against the box, put right what's wrong, and file them.";
+  }
+  if (job.doubted && job.review === "not_confident") {
+    return "You said while it copied that this isn't the film RoxTheRipper took it for, so nothing was filed. Pick the right one.";
+  }
   switch (job.review) {
     case "generic_label":
       return `The disc is labelled “${job.label}”, which says nothing about what's on it, so there was nothing to look up. Search for the film below.`;

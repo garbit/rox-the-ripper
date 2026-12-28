@@ -235,6 +235,8 @@ export function Rip() {
 
       {!several && working.filter(canNameNow).map((job) => <NameWhileRipping key={job.id} job={job} bring />)}
       {!several && working.filter(canSayBoxNow).map((job) => <EpisodesOrFilm key={job.id} job={job} bring />)}
+      {/* Nothing waits on it, so it is not scrolled to. */}
+      {!several && working.filter(placedWhileRipping).map((job) => <PlacedWhileRipping key={job.id} job={job} />)}
       {!several && working.filter(asksWhichCopy).map((job) => <CopyWhileRipping key={job.id} job={job} bring />)}
       {/* An offer, not a question: it is not scrolled to, and nothing waits on it. */}
       {!several &&
@@ -420,6 +422,7 @@ function DriveRow({
       />
       {job && canNameNow(job) && <NameWhileRipping job={job} />}
       {job && canSayBoxNow(job) && <EpisodesOrFilm job={job} />}
+      {job && placedWhileRipping(job) && <PlacedWhileRipping job={job} />}
       {job && asksWhichCopy(job) && <CopyWhileRipping job={job} />}
       {/* What else the disc holds is an offer: it never makes this the drive that needs you. */}
       {job && offersMore(job) && <AlsoOnDisc job={job} progress={ctx.progress[job.id]} />}
@@ -782,7 +785,9 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
           disc: "done",
           eyebrow: "Ripped",
           headline: `${name} needs a look`,
-          detail: `It's ripped, but RoxTheRipper couldn't name it with confidence, so it's waiting in Needs review. ${takeOut}`,
+          detail: finished?.doubted
+            ? `It's ripped, and waiting in Needs review because you said it wasn't ${finished.kind === "tv" ? "those episodes" : "that film"}. ${takeOut}`
+            : `It's ripped, but RoxTheRipper couldn't name it with confidence, so it's waiting in Needs review. ${takeOut}`,
           brief: "Ripped, and waiting in Needs review. Take the disc out.",
           wantsYou: true,
           actions: (
@@ -930,14 +935,28 @@ function canNameNow(job: Job): boolean {
   );
 }
 
-/** Episodes the app couldn't place, still ripping: the season and disc number off the box can be given now. */
 /** A film still copying that the library already has as another copy: which to keep can be said now. */
 function asksWhichCopy(job: Job): boolean {
   return job.state === "ripping" && job.kind === "movie" && job.in_the_way != null && !job.doubted;
 }
 
+/** Episodes the app couldn't place, still ripping: the season and disc number off the box can be given now. */
 function canSayBoxNow(job: Job): boolean {
   return job.state === "ripping" && job.kind === "tv" && job.titles.every((t) => !t.target);
+}
+
+/**
+ * Episodes the app placed by itself, still ripping, to be filed unseen: what they will be filed as
+ * can be shown now, and said to be wrong. Not a disc you named as a film while it copied.
+ */
+function placedWhileRipping(job: Job): boolean {
+  return (
+    job.state === "ripping" &&
+    job.kind === "tv" &&
+    job.choice == null &&
+    job.titles.length > 0 &&
+    job.titles.every((t) => t.target != null)
+  );
 }
 
 /** Bytes of the disc read so far, judged from MakeMKV's progress. */
@@ -1206,7 +1225,7 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
     detail: trouble ? (
       <span className="stage__trouble">{trouble.long}</span>
     ) : (
-      [note, before ?? (job.doubted ? null : finish)].filter(Boolean).join(" ") || undefined
+      [note, before ?? (job.doubted && job.kind === "movie" ? null : finish)].filter(Boolean).join(" ") || undefined
     ),
     trouble: trouble?.short,
     stats: [
@@ -1584,6 +1603,65 @@ function EpisodesOrFilm({ job, bring = false }: { job: Job; bring?: boolean }) {
     <NameWhileRipping job={job} bring={bring} onTv={() => setFilm(false)} />
   ) : (
     <BoxWhileRipping job={job} bring={bring} onFilm={() => setFilm(true)} />
+  );
+}
+
+/**
+ * Which episodes a placed disc will be filed as: `episodes 1–3`, or null when they don't run on
+ * from one another or the app has doubts about them.
+ */
+function placedEpisodes(job: Job): string | null {
+  const tv = job.tv;
+  if (!tv || tv.doubts.length > 0 || tv.assignments.length === 0) return null;
+  const spans = tv.assignments
+    .map((a) => [a.episode, a.last_episode ?? a.episode] as const)
+    .sort((a, b) => a[0] - b[0]);
+  const runOn = spans.every(([first], i) => i === 0 || first === spans[i - 1]![1] + 1);
+  if (!runOn) return null;
+  const first = spans[0]![0];
+  const last = spans[spans.length - 1]![1];
+  return first === last ? `episode ${first}` : `episodes ${first}–${last}`;
+}
+
+/**
+ * A TV disc the app placed by itself, still ripping: which series, season and episodes it will be
+ * filed as, and "Not these episodes?", which keeps it in Needs review when the copy finishes (or
+ * when you stop it keeping the episodes copied) instead of filing it.
+ */
+function PlacedWhileRipping({ job }: { job: Job }) {
+  const { backend } = useApp();
+  const action = useAction();
+  const series = job.tv?.candidates[0]?.series ?? null;
+  const season = job.tv?.season ?? null;
+  const episodes = placedEpisodes(job);
+  const what =
+    series && season != null
+      ? `${series.name}${series.year ? ` (${series.year})` : ""}, season ${season}${episodes ? `, ${episodes}` : ""}`
+      : (job.note ?? jobName(job));
+  const doubted = Boolean(job.doubted);
+  return (
+    <section className="namenow namenow--quiet" aria-label="Which episodes these are">
+      <div className="namenow__head">
+        <h2>{doubted ? `You said these aren't ${what}` : what}</h2>
+        <p className="muted">
+          {doubted
+            ? "The copy carries on. When it finishes, or you stop it and keep the episodes copied, the disc waits in Needs review for you to say which episodes they are."
+            : "When the copy finishes they're filed as these episodes. If that's wrong, say so and the disc waits in Needs review instead."}
+        </p>
+      </div>
+      {action.error && <Banner tone="err">{action.error}</Banner>}
+      <div className="namenow__ways">
+        <button
+          type="button"
+          className="btn btn--sm"
+          disabled={action.busy}
+          title={doubted ? `File them as ${what} when the copy finishes` : undefined}
+          onClick={() => void action.run(() => backend.doubtMatch(job.id, !doubted))}
+        >
+          {doubted ? "They are the right episodes" : "Not these episodes?"}
+        </button>
+      </div>
+    </section>
   );
 }
 

@@ -934,6 +934,8 @@ function EpisodesForm({
       other.id !== job.id &&
       other.state === "needs_review" &&
       other.review === "tv" &&
+      // One said to be the wrong episodes while it copied isn't placed with the others.
+      !other.doubted &&
       guessedSeries != null &&
       other.tv?.candidates[0]?.series.id === guessedSeries.id,
   ).length;
@@ -956,7 +958,8 @@ function EpisodesForm({
               ))}
             </ul>
           )}
-          {sameSeries > 0 && guessedSeries && (
+          {/* Not for a disc you said was the wrong episodes: it isn't placed with the others. */}
+          {sameSeries > 0 && guessedSeries && !job.doubted && (
             <p>
               {plural(sameSeries, "other disc")} of {guessedSeries.name} {sameSeries === 1 ? "is" : "are"} waiting here
               too. The guess treats them as one set, and filing this disc also files the others if it settles

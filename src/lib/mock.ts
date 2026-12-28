@@ -36,8 +36,11 @@
 //   search found but doesn't fit the name; each title's episode name and
 //   whether its length fits follow the series, season and numbers given, the
 //   third title's length unknown so it is named but not checked),
-//   tvstop (a TV disc copying, four of its six episodes done, to stop and keep them;
-//   `&onerun` copies them all in one run, so no count is known),
+//   tvstop (a TV disc placed by itself, copying, four of its six episodes done,
+//   to stop and keep them, or say with Not these episodes? that they aren't
+//   those episodes, so what is kept waits in Needs review; `&onerun` copies
+//   them all in one run, so no count is known; `&doubted` starts with them
+//   said not to be those episodes),
 //   scratched (a film copying from a scratched disc: the drive keeps having
 //   trouble reading it, the count going up as it retries; `&stuck` has the
 //   copy also stopped moving on, said after two minutes while saving),
@@ -1342,6 +1345,7 @@ export function mockBackend(): Backend {
             state: "ripping",
             kind: "tv",
             main_title: null,
+            doubted: new URLSearchParams(window.location.search).has("doubted"),
             label: "LONE_RANGER_S1_D1",
             disc_name: "The Lone Ranger",
             note: "The Lone Ranger (1949), season 1",
@@ -2075,6 +2079,22 @@ export function mockBackend(): Backend {
       const copied = current.titles.slice(0, 4);
       const rest = current.titles.slice(4);
       const stem = (t: Job["titles"][number]) => t.target?.replace(/^.*\//, "").replace(/\.mkv$/, "") ?? `title ${t.title_id}`;
+      if (current.doubted) {
+        // Said to be the wrong episodes while it copied: the kept ones wait in review, unplaced.
+        patchJob(jobId, {
+          state: "needs_review",
+          review: "tv",
+          titles: copied.map((t) => ({
+            ...t,
+            target: null,
+            file: `${STAGING}/${jobId}/t0${t.title_id}/title_t0${t.title_id}.mkv`,
+          })),
+          missing: `You stopped the copy after ${copied.length} of ${current.titles.length} episodes. Not copied: ${rest.map(stem).join(", ")}.`,
+          ripped_at: NOW,
+        });
+        setStatus({ kind: "disc_finished", job_id: jobId }, status.drive);
+        return later(undefined);
+      }
       patchJob(jobId, {
         state: "moving",
         titles: copied.map((t) => ({ ...t, file: `${STAGING}/${jobId}/t0${t.title_id}/title_t0${t.title_id}.mkv` })),

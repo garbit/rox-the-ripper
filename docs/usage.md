@@ -187,6 +187,15 @@ as stopping a film does. A disc whose episodes are all copied in one run says
 which are finished only when that run ends, so it offers **Stop and keep the
 episodes copied so far** from the start, and keeps any it finished.
 
+A TV disc placed by itself, to be filed unseen, shows under its progress on
+the Rip screen which series and season it will be filed as, and which
+episodes, while it copies. If that's wrong, **Not these episodes?** lets the
+copy carry on but keeps the disc in Needs review when it finishes, to be
+numbered there, instead of filing it; **They are the right episodes** takes
+that back. If you then stop it keeping the episodes copied, those wait in
+Needs review too. A disc you said this of is not placed with the series'
+other discs waiting in review.
+
 As a last resort, **Work it out from the subtitles** in Needs review reads
 the subtitles off a DVD's first and last titles, turns them into text on your
 computer, and compares what is said with published subtitles from

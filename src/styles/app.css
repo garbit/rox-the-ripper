@@ -2037,6 +2037,12 @@
   font-size: 12.5px;
 }
 
+/* Telling, not asking: a TV disc placed by itself, filed as shown unless you say otherwise. */
+.namenow--quiet {
+  border-color: var(--line);
+  box-shadow: none;
+}
+
 /* ---- What else is on the disc, offered while the film copies ---- */
 
 /* An offer, not a question: no accent down its edge, and one line until it is

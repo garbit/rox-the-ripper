@@ -194,7 +194,7 @@ export interface Backend {
   checkSubtitleAccount(): Promise<SubtitleAllowance | null>;
   /** Name the film of a disc that is still ripping; `null` takes it back. */
   chooseDuringRip(jobId: string, choice: MovieChoice | null, keepForNextDisc: boolean): Promise<void>;
-  /** While a matched film rips: say the match is wrong, so the rip waits in review instead of being filed. */
+  /** While a matched film, or a TV disc placed by itself, rips: say the match is wrong, so the rip waits in review instead of being filed. */
   doubtMatch(jobId: string, doubted: boolean): Promise<void>;
   /** What joining a rip onto the film in its way involves; null when that isn't on offer. */
   joinOffer(jobId: string): Promise<JoinOffer | null>;

@@ -3204,9 +3204,11 @@ impl Engine {
     }
 
     /// Say, while a disc is being ripped, that the film the app matched it
-    /// to is wrong (or, with `doubted` false, that it was right after all).
-    /// The copy carries on; when it finishes the rip waits in review to be
-    /// named, instead of being filed under the wrong film.
+    /// to is wrong, or for a TV disc that the episodes it placed it as are
+    /// (or, with `doubted` false, that it was right after all). The copy
+    /// carries on; when it finishes, or a TV disc is stopped keeping the
+    /// episodes copied, the rip waits in review to be named, instead of
+    /// being filed under the wrong name.
     pub fn doubt_match(&self, job_id: &str, doubted: bool) -> Result<(), CommandError> {
         let job = {
             let mut shared = self.lock();
@@ -4947,14 +4949,35 @@ impl Engine {
             }
             Ok(Decision::File) if self.job(&id).is_some_and(|job| job.doubted) => {
                 // A person said the match is wrong: keep the rip to be named.
+                // Episodes wait to be numbered, and are left out of placing
+                // the series' discs as a set, which would file them unseen.
+                let tv = self
+                    .job(&id)
+                    .is_some_and(|job| job.kind == Some(JobKind::Tv));
                 self.update_job(&id, |job| {
                     job.state = JobState::NeedsReview;
-                    job.review = Some(ReviewReason::NotConfident);
+                    job.review = Some(if tv {
+                        ReviewReason::Tv
+                    } else {
+                        ReviewReason::NotConfident
+                    });
+                    // Where the episodes were to go is what was said to be
+                    // wrong. Kept, an episode not copied would look filed.
+                    if tv {
+                        for title in &mut job.titles {
+                            title.target = None;
+                        }
+                    }
                 });
                 notice = self.job(&id).map(|job| Notice {
                     kind: NoticeKind::NeedsReview,
                     title: format!("Needs review: {}", job.display_name()),
-                    body: "It is ripped and waiting for you to say which film it is.".to_owned(),
+                    body: if tv {
+                        "It is ripped and waiting for you to say which episodes these are."
+                    } else {
+                        "It is ripped and waiting for you to say which film it is."
+                    }
+                    .to_owned(),
                     job_id: Some(id.clone()),
                 });
             }
@@ -7172,9 +7195,18 @@ fn after_naming_during_rip(job: &Job) -> JobState {
 /// one time a person can say the match is wrong before it is filed.
 fn can_doubt_match(job: &Job) -> bool {
     job.state == JobState::Ripping
-        && job.kind == Some(JobKind::Movie)
-        && job.choice.is_some()
-        && !job.chosen_during_rip
+        && match job.kind {
+            Some(JobKind::Movie) => job.choice.is_some() && !job.chosen_during_rip,
+            // Episodes the app placed itself, before copying, to be filed
+            // unseen. One it couldn't place goes to review anyway, and a
+            // person can give the season and disc number meanwhile.
+            Some(JobKind::Tv) => {
+                job.choice.is_none()
+                    && !job.titles.is_empty()
+                    && job.titles.iter().all(|t| t.target.is_some())
+            }
+            Some(JobKind::Unknown) | None => false,
+        }
 }
 
 fn can_choose_during_rip(job: &Job) -> bool {
@@ -7323,10 +7355,13 @@ fn is_tv_clash(job: &Job) -> bool {
 /// True for a TV rip waiting in review whose series is known, so it can be
 /// placed together with the series' other discs. Not one with episodes
 /// missing: laid end to end with the others, it would leave no room for them.
+/// Nor one a person said, while it copied, was placed wrong: placed again
+/// with the others, it could be filed unseen as the same episodes.
 fn in_a_set(job: &Job) -> bool {
     job.state == JobState::NeedsReview
         && job.review == Some(ReviewReason::Tv)
         && job.kind == Some(JobKind::Tv)
+        && !job.doubted
         && !said_to_be_a_film(job)
         && job.titles.iter().any(|t| t.file.is_some())
         && series_of(job).is_some()
@@ -8442,11 +8477,46 @@ mod tests {
         assert!(!can_doubt_match(&job));
         job.chosen_during_rip = false;
 
-        // Episodes are not films, and a filed film is put right in the library.
-        job.kind = Some(JobKind::Tv);
-        assert!(!can_doubt_match(&job));
-        job.kind = Some(JobKind::Movie);
+        // A filed film is put right in the library.
         job.state = JobState::Done;
+        assert!(!can_doubt_match(&job));
+    }
+
+    #[test]
+    fn only_episodes_the_app_placed_itself_can_be_doubted_while_they_rip() {
+        let title = |id: u32, target: Option<&str>| RippedTitle {
+            replaces: None,
+            title_id: id,
+            duration_secs: Some(1800),
+            size_bytes: None,
+            file: None,
+            target: target.map(PathBuf::from),
+        };
+        let mut job = Job::new("1-x".into(), "BLACKADDER".into(), "/s/1-x".into(), 0);
+        job.kind = Some(JobKind::Tv);
+        job.state = JobState::Ripping;
+        // Not placed: it goes to review anyway, where it is numbered.
+        job.titles = vec![title(0, None), title(1, None)];
+        assert!(!can_doubt_match(&job));
+        job.titles = vec![title(0, Some("/tv/S01E01.mkv")), title(1, None)];
+        assert!(!can_doubt_match(&job));
+
+        job.titles = vec![
+            title(0, Some("/tv/S01E01.mkv")),
+            title(1, Some("/tv/S01E02.mkv")),
+        ];
+        assert!(can_doubt_match(&job));
+
+        // Named as a film while it copied: that is changed by naming again.
+        job.choice = Some(MovieChoice {
+            tmdb_id: 603,
+            title: "The Matrix".into(),
+            year: Some(1999),
+            poster_path: None,
+        });
+        assert!(!can_doubt_match(&job));
+        job.choice = None;
+        job.state = JobState::Moving;
         assert!(!can_doubt_match(&job));
     }
 
@@ -15670,6 +15740,149 @@ fi
                 missing.starts_with("You stopped the copy after 2 of 3 episodes."),
                 "{missing}"
             );
+            bench.engine.shutdown();
+        }
+
+        /// [`disc_of_episodes`], labelled as Blackadder's first disc of
+        /// series 1: its three episodes are placed as 1 to 3 before they
+        /// are copied, and filed unseen.
+        fn first_disc_of_blackadder(tools: &Path) {
+            disc_of_episodes(tools);
+            let label = "BLACKADDER_SEASON_1_DISC_1";
+            for file in ["scan.txt", "drives.txt"] {
+                let text = fs::read_to_string(tools.join(file))
+                    .unwrap()
+                    .replace("\"DVD_VIDEO\"", &format!("\"{label}\""))
+                    .replace("\"Blackadder\"", &format!("\"{label}\""));
+                fs::write(tools.join(file), text).unwrap();
+            }
+        }
+
+        /// The episodes filed in Blackadder's series 1 folder.
+        fn filed_episodes(shows: &Path) -> Vec<String> {
+            let season = shows.join("Blackadder (1983) [tmdbid-7246]/Season 01");
+            let mut names: Vec<String> = fs::read_dir(season)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            names
+        }
+
+        #[tokio::test]
+        async fn a_placed_tv_disc_said_to_be_the_wrong_episodes_while_it_copies_waits_in_review() {
+            let mut bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    first_disc_of_blackadder(tools);
+                    fs::write(tools.join("hold-title-1"), "").unwrap();
+                },
+            );
+            let tools = bench.tools();
+            let ripping = bench.job_in(JobState::Ripping).await;
+            assert_eq!(ripping.kind, Some(JobKind::Tv));
+            assert!(
+                ripping.titles.iter().all(|t| t.target.is_some()),
+                "placed before it is copied: {:?}",
+                ripping.titles
+            );
+
+            bench.engine.doubt_match(&ripping.id, true).unwrap();
+            assert!(bench.engine.job(&ripping.id).unwrap().doubted);
+            fs::remove_file(tools.join("hold-title-1")).unwrap();
+
+            let after = bench
+                .job_when("left ripping", |job| job.state != JobState::Ripping)
+                .await;
+            assert_eq!(
+                (after.state, after.review),
+                (JobState::NeedsReview, Some(ReviewReason::Tv))
+            );
+            assert_eq!(bench.copied(), ["0", "1", "2"], "the copy carried on");
+            assert!(
+                after
+                    .titles
+                    .iter()
+                    .all(|t| t.file.as_ref().is_some_and(|f| f.is_file()))
+            );
+            assert!(after.titles.iter().all(|t| t.target.is_none()));
+            assert_eq!(filed_episodes(&bench.shows), Vec::<String>::new());
+            assert!(bench.notices().contains(&NoticeKind::NeedsReview));
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_placed_tv_disc_not_doubted_is_filed_unseen() {
+            // As above, without the doubt: what makes the difference.
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    first_disc_of_blackadder(tools);
+                },
+            );
+            let done = bench
+                .job_when("left ripping", |job| {
+                    !matches!(
+                        job.state,
+                        JobState::Scanning
+                            | JobState::Identifying
+                            | JobState::Ripping
+                            | JobState::Moving
+                    )
+                })
+                .await;
+            assert_eq!(done.state, JobState::Done, "{done:#?}");
+            assert_eq!(filed_episodes(&bench.shows).len(), 3);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn episodes_kept_from_a_doubted_tv_disc_wait_in_review() {
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    first_disc_of_blackadder(tools);
+                    fs::write(tools.join("hold-title-2"), "").unwrap();
+                },
+            );
+            let ripping = bench.job_in(JobState::Ripping).await;
+            bench.copying(&["0", "1", "2"]).await;
+            bench.engine.doubt_match(&ripping.id, true).unwrap();
+
+            bench.engine.stop_and_keep(&ripping.id).unwrap();
+
+            let kept = bench
+                .job_when("left ripping", |job| job.state != JobState::Ripping)
+                .await;
+            assert_eq!(
+                (kept.state, kept.review),
+                (JobState::NeedsReview, Some(ReviewReason::Tv))
+            );
+            let copied: Vec<u32> = kept
+                .titles
+                .iter()
+                .filter(|t| t.file.as_ref().is_some_and(|f| f.is_file()))
+                .map(|t| t.title_id)
+                .collect();
+            assert_eq!(copied, [0, 1]);
+            assert!(
+                kept.titles.iter().all(|t| t.target.is_none()),
+                "the episode not copied is not taken for one filed"
+            );
+            assert_eq!(filed_episodes(&bench.shows), Vec::<String>::new());
             bench.engine.shutdown();
         }
 
