@@ -29,7 +29,7 @@ use rox_core::makemkv::install::{self, InstallStep};
 use rox_core::media::probe;
 use rox_core::organise::{
     Applied, ApplyReport, Correction, Libraries, OrganisePlan, Proposal, ProposalStatus,
-    apply_plan, correct, plan_folder_with, undo_last,
+    apply_plan, correct, plan_folder_with, undo_last_and_refresh,
 };
 use rox_core::outbound::{self, Jellyfin, Plex, PlexAccount, send_webhook};
 use rox_core::platform::{DiscLabel, EjectError, OpticalDrive};
@@ -1764,16 +1764,7 @@ async fn organise_apply(
 
     // A journal is only written when something moved.
     if report.journal.is_some() {
-        let settings = app.engine.settings();
-        if outbound::has_media_server(&settings) {
-            tauri::async_runtime::spawn(async move {
-                for (server, result) in outbound::refresh_media_servers(&settings).await {
-                    if let Err(error) = result {
-                        eprintln!("rox: {server}: {error}");
-                    }
-                }
-            });
-        }
+        outbound::refresh_media_servers_soon(&app.engine.settings());
     }
     Ok(ApplyView { report, remaining })
 }
@@ -1823,9 +1814,11 @@ async fn organise_undo(app: State<'_, App>) -> CommandResult<Option<UndoReport>>
     if app.updates.installing() {
         return Err(UPDATING_NOW.into());
     }
+    // The media servers are asked to look again, as after an organise.
+    let settings = app.engine.settings();
     let results = tauri::async_runtime::spawn_blocking(move || {
         let _organising = organising;
-        undo_last(&journals)
+        undo_last_and_refresh(&journals, &settings)
     })
     .await
     .map_err(text)?

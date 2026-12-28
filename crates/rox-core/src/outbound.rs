@@ -441,6 +441,25 @@ pub async fn refresh_media_servers(
     asked
 }
 
+/// After files in the library have moved, ask every media server set up in
+/// `settings` to look again, in the background: nothing waits for them, and
+/// a server that cannot be reached is only logged. Gives the task when one
+/// was started, which needs a Tokio runtime to be running.
+pub fn refresh_media_servers_soon(settings: &Settings) -> Option<tokio::task::JoinHandle<()>> {
+    if !has_media_server(settings) {
+        return None;
+    }
+    let runtime = tokio::runtime::Handle::try_current().ok()?;
+    let settings = settings.clone();
+    Some(runtime.spawn(async move {
+        for (server, result) in refresh_media_servers(&settings).await {
+            if let Err(error) = result {
+                eprintln!("rox: {server}: {error}");
+            }
+        }
+    }))
+}
+
 /// True when the settings name a media server to tell about new files.
 pub fn has_media_server(settings: &Settings) -> bool {
     let set = |a: &Option<String>, b: &Option<String>| {
@@ -492,7 +511,7 @@ pub async fn send_webhook(url: &str, notice: &Notice) -> Result<(), OutboundErro
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -501,7 +520,7 @@ mod tests {
 
     /// Serve one request with `status` and `body`; returns the address and
     /// what the request said.
-    async fn serve_once(
+    pub(crate) async fn serve_once(
         status: u16,
         body: &'static str,
     ) -> (String, tokio::task::JoinHandle<String>) {

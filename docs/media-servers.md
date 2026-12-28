@@ -42,7 +42,8 @@ Settings → **Telling other apps** has two optional addresses, also usable by
 `rox-cli` through the settings file:
 
 - **Jellyfin server** (`jellyfin_url`, `jellyfin_api_key`): after filing,
-  RoxTheRipper asks the server to scan its libraries, so a disc shows up
+  and after Organise a folder moves files or undoes a move, RoxTheRipper
+  asks the server to scan its libraries, so a disc shows up (or goes)
   within a minute or so. Make the key in Jellyfin under Dashboard → API Keys.
   The whole library is scanned rather than the new folders, because the
   server often sees them under other names (a share that is `/Volumes/Media`
@@ -52,8 +53,9 @@ Settings → **Telling other apps** has two optional addresses, also usable by
   choose one. Your Plex password never passes through RoxTheRipper, and only
   the chosen server's own token is kept (`plex_url`, `plex_token`). From a
   terminal, `rox-cli plex` does the same and `rox-cli plex --sign-out`
-  forgets the server. After filing, every library on the server is scanned,
-  for the same reason as with Jellyfin.
+  forgets the server. After filing, and after Organise moves files or undoes
+  a move, every library on the server is scanned, for the same reason as
+  with Jellyfin.
 - **Webhook** (`webhook_url`): every notification (a disc filed, needing
   review, failed or waiting for its library) is also sent as JSON:
 

@@ -21,6 +21,7 @@ use crate::library::{
     Journal, JournalEntry, MediaServer, MoveError, MoveOutcome, MovieName, SeriesName, UndoOutcome,
     already_filed, find_episode_code, last_filed_episode, move_into_library, sanitize_component,
 };
+use crate::settings::Settings;
 use crate::source::{FolderItem, FolderScan, MediaFile};
 
 const MIN_FEATURE_SECS: u32 = 60 * 60;
@@ -846,6 +847,25 @@ pub fn undo_last(journal_dir: &Path) -> io::Result<Option<Vec<(JournalEntry, Und
     Ok(Some(results))
 }
 
+/// Undo the most recent organise, as [`undo_last`] does, and when any file
+/// went back ask the media servers in `settings` to look again, as after an
+/// organise: what they show has changed. They are asked in the background,
+/// which needs a Tokio runtime (a blocking task of one will do).
+pub fn undo_last_and_refresh(
+    journal_dir: &Path,
+    settings: &Settings,
+) -> io::Result<Option<Vec<(JournalEntry, UndoOutcome)>>> {
+    let results = undo_last(journal_dir)?;
+    let restored = results
+        .iter()
+        .flatten()
+        .any(|(_, outcome)| *outcome == UndoOutcome::Restored);
+    if restored {
+        crate::outbound::refresh_media_servers_soon(settings);
+    }
+    Ok(results)
+}
+
 /// A doubt about a TV match, in plain words.
 fn explain(doubt: TvDoubt, label: &LabelInfo) -> String {
     match doubt {
@@ -1487,6 +1507,40 @@ mod tests {
         assert_eq!(listing(&a.shows).len(), 1);
         // Undone once; nothing further to undo.
         assert_eq!(undo_last(&a.journals).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn undoing_an_organise_asks_the_media_servers_to_look_again() {
+        let a = Applying::new();
+        let film = a.rip("HEAT/title_t00.mkv");
+        let target = a
+            .movies
+            .join("Heat (1995) [tmdbid-949]/Heat (1995) [tmdbid-949].mkv");
+        let plan = OrganisePlan {
+            root: a.rips.clone(),
+            proposals: vec![a.proposal(&film, ProposalStatus::Ready, Some(target))],
+        };
+        apply_plan(&plan, a.libraries(), &a.journals, &mut |_, _, _| {}).unwrap();
+        let (jellyfin, request) = crate::outbound::tests::serve_once(204, "").await;
+        let settings = Settings {
+            jellyfin_url: Some(jellyfin),
+            jellyfin_api_key: Some("k".into()),
+            ..Settings::default()
+        };
+
+        let undone = undo_last_and_refresh(&a.journals, &settings)
+            .unwrap()
+            .unwrap();
+
+        assert!(undone.iter().all(|(_, o)| *o == UndoOutcome::Restored));
+        assert!(film.exists());
+        let request = tokio::time::timeout(std::time::Duration::from_secs(5), request)
+            .await
+            .expect("Jellyfin was asked")
+            .unwrap();
+        assert!(request.starts_with("POST /Library/Refresh "), "{request}");
+        // With nothing left to undo, nothing changed and no one is asked.
+        assert_eq!(undo_last_and_refresh(&a.journals, &settings).unwrap(), None);
     }
 
     #[test]
