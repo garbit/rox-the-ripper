@@ -136,6 +136,10 @@ pub struct SeriesDetails {
     pub popularity: f64,
     #[serde(default)]
     pub vote_count: u32,
+    /// The last episode shown so far, as `(season, episode)`: those after it
+    /// are listed but haven't aired. None when TMDB doesn't say.
+    #[serde(default)]
+    pub last_aired: Option<(u32, u32)>,
 }
 
 impl SeriesDetails {
@@ -403,6 +407,15 @@ struct SeriesDto {
     seasons: Vec<SeasonSummaryDto>,
     #[serde(default)]
     overview: Option<String>,
+    /// Only in a series' details, not in search results.
+    #[serde(default)]
+    last_episode_to_air: Option<AiredEpisodeDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AiredEpisodeDto {
+    season_number: u32,
+    episode_number: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -464,6 +477,9 @@ impl From<SeriesDto> for SeriesDetails {
             original_language: non_empty(dto.original_language),
             popularity: dto.popularity,
             vote_count: dto.vote_count,
+            last_aired: dto
+                .last_episode_to_air
+                .map(|e| (e.season_number, e.episode_number)),
         }
     }
 }
@@ -624,10 +640,17 @@ mod tests {
         let dto: SeriesDto = serde_json::from_str(
             r#"{"id": 1668, "name": "Friends", "first_air_date": "1994-09-22",
                 "seasons": [{"season_number": 0, "episode_count": 40},
-                            {"season_number": 1, "episode_count": 24}]}"#,
+                            {"season_number": 1, "episode_count": 24}],
+                "last_episode_to_air": {"id": 85987, "name": "The Last One", "air_date": "2004-05-06",
+                                        "episode_number": 18, "season_number": 10}}"#,
         )
         .unwrap();
         let details = SeriesDetails::from(dto);
+        assert_eq!(details.last_aired, Some((10, 18)));
+        let unaired: SeriesDto =
+            serde_json::from_str(r#"{"id": 1, "name": "Soon", "last_episode_to_air": null}"#)
+                .unwrap();
+        assert_eq!(SeriesDetails::from(unaired).last_aired, None);
         assert_eq!(
             details.seasons,
             [

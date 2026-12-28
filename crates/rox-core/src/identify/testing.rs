@@ -177,6 +177,8 @@ impl TvMetadata for Offline {
 pub(crate) struct FakeTv {
     series: Vec<SeriesSummary>,
     seasons: Vec<(u64, Season)>,
+    /// The last episode aired, by series.
+    aired: Vec<(u64, (u32, u32))>,
     strict: bool,
     failing: bool,
     searches: Mutex<Vec<String>>,
@@ -210,6 +212,12 @@ impl FakeTv {
             })
             .collect();
         self.seasons.push((series_id, Season { number, episodes }));
+        self
+    }
+
+    /// Say the last episode of a series shown so far.
+    pub(crate) fn aired_to(mut self, series_id: u64, season: u32, episode: u32) -> Self {
+        self.aired.push((series_id, (season, episode)));
         self
     }
 
@@ -308,6 +316,11 @@ impl TvMetadata for FakeTv {
             original_language: series.original_language.clone(),
             popularity: series.popularity,
             vote_count: series.vote_count,
+            last_aired: self
+                .aired
+                .iter()
+                .find(|(series_id, _)| *series_id == id)
+                .map(|(_, aired)| *aired),
         })
     }
 

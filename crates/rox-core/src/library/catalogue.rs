@@ -679,6 +679,10 @@ pub struct Details {
     /// from before this was noted, which are as good as never fetched.
     #[serde(default)]
     pub fetched_unix: u64,
+    /// Series: the last episode shown so far, as `(season, episode)`. Those
+    /// listed after it haven't aired, so are not missing from the library.
+    #[serde(default)]
+    pub last_aired: Option<(u32, u32)>,
 }
 
 /// How old a show's details may get before they are fetched again: a show
@@ -686,8 +690,9 @@ pub struct Details {
 /// against them. Films don't change, so theirs are kept.
 pub const SHOW_DETAILS_KEPT_SECS: u64 = 30 * 24 * 60 * 60;
 
-/// A show's details that TMDB listed no seasons in are asked for again after
-/// a day rather than a month: a show announced but not yet listed in full.
+/// A show's details that TMDB listed no seasons in, or no episode shown yet,
+/// are asked for again after a day rather than a month: a show announced but
+/// not yet on.
 const EMPTY_SHOW_DETAILS_KEPT_SECS: u64 = 24 * 60 * 60;
 
 impl Details {
@@ -696,7 +701,7 @@ impl Details {
         if !key.starts_with("tv:") {
             return false;
         }
-        let kept = if self.season_sizes.is_empty() {
+        let kept = if self.season_sizes.is_empty() || self.last_aired.is_none() {
             EMPTY_SHOW_DETAILS_KEPT_SECS
         } else {
             SHOW_DETAILS_KEPT_SECS
@@ -794,6 +799,7 @@ pub async fn fetch_details(
                     runtime_mins: film.runtime_mins,
                     season_sizes: Vec::new(),
                     fetched_unix: now,
+                    last_aired: None,
                 }
             }
             "tv" => {
@@ -816,6 +822,7 @@ pub async fn fetch_details(
                         .map(|s| (s.number, s.episode_count))
                         .collect(),
                     fetched_unix: now,
+                    last_aired: series.last_aired,
                 }
             }
             _ => continue,
@@ -824,6 +831,111 @@ pub async fn fetch_details(
         added += 1;
     }
     Ok((added, not_found))
+}
+
+/// What one season of a show in the library is missing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeasonGaps {
+    pub number: u32,
+    /// Whether any of its episodes are in the library.
+    pub held: bool,
+    /// How many of its episodes have aired, when TMDB's details say.
+    pub aired: Option<u32>,
+    /// Episodes of a season held that are not in the library: with TMDB's
+    /// details, every one up to the last aired; without, those between the
+    /// first and last held. Empty for a season not held at all: it is
+    /// listed whole as absent.
+    pub missing: Vec<u32>,
+}
+
+/// How many episodes of each season have aired, from TMDB's details. A
+/// season listed after the last episode shown has none; with nothing said
+/// of what has aired, or only that a special has, all listed count.
+fn aired_sizes(details: &Details) -> BTreeMap<u32, u32> {
+    details
+        .season_sizes
+        .iter()
+        .map(|&(season, listed)| {
+            let aired = match details.last_aired {
+                Some((0, _)) => listed,
+                Some((last, _)) if season < last => listed,
+                Some((last, episode)) if season == last => episode,
+                Some(_) => 0,
+                None => listed,
+            };
+            (season, aired)
+        })
+        .collect()
+}
+
+/// What each numbered season of `show` is missing, judged against TMDB's
+/// `details` when there are some: every season held, and every season TMDB
+/// lists that has aired. Specials (season 0) are never counted: no one is
+/// expected to have them all.
+pub fn season_gaps(show: &ShowEntry, details: Option<&Details>) -> Vec<SeasonGaps> {
+    let aired = details.map(aired_sizes).unwrap_or_default();
+    let mut gaps: Vec<SeasonGaps> = show
+        .seasons
+        .iter()
+        .filter(|season| season.number > 0)
+        .map(|season| {
+            let aired = aired.get(&season.number).copied();
+            let missing = match aired {
+                // Every episode up to the last aired, or the last held if
+                // TMDB lists fewer, that isn't held.
+                Some(aired) => {
+                    let held = |n: u32| {
+                        season
+                            .episodes
+                            .iter()
+                            .any(|e| (e.episode..=e.last_episode.max(e.episode)).contains(&n))
+                    };
+                    let last_held = season
+                        .episodes
+                        .iter()
+                        .map(|e| e.last_episode.max(e.episode))
+                        .max()
+                        .unwrap_or(0);
+                    (1..=aired.max(last_held)).filter(|&n| !held(n)).collect()
+                }
+                // Without TMDB, only what is between episodes held is known.
+                None => season.gaps.clone(),
+            };
+            SeasonGaps {
+                number: season.number,
+                held: true,
+                aired,
+                missing,
+            }
+        })
+        .collect();
+    for (&number, &count) in &aired {
+        if number > 0 && count > 0 && !gaps.iter().any(|g| g.number == number) {
+            gaps.push(SeasonGaps {
+                number,
+                held: false,
+                aired: Some(count),
+                missing: Vec::new(),
+            });
+        }
+    }
+    gaps.sort_by_key(|g| g.number);
+    gaps
+}
+
+/// [`season_gaps`] for every show in `catalogue`, by the show's main folder.
+pub fn shows_gaps(
+    catalogue: &Catalogue,
+    cache: &DetailsCache,
+) -> BTreeMap<PathBuf, Vec<SeasonGaps>> {
+    catalogue
+        .shows
+        .iter()
+        .map(|show| {
+            let details = show.name.tmdb_id.and_then(|id| cache.get(&tv_key(id)));
+            (show.folder.clone(), season_gaps(show, details))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1266,6 +1378,7 @@ mod tests {
             runtime_mins: None,
             season_sizes: season_sizes.to_vec(),
             fetched_unix,
+            last_aired: Some((1, 1)),
         }
     }
 
@@ -1342,5 +1455,132 @@ mod tests {
             .unwrap();
         assert_eq!(gone, ["tv:300"]);
         assert_eq!(cache["tv:300"].season_sizes, [(1, 6)]);
+    }
+
+    /// A show holding the given episodes, by season.
+    fn holding(seasons: &[(u32, &[u32])]) -> ShowEntry {
+        let mut entries: Vec<SeasonEntry> = seasons
+            .iter()
+            .map(|&(number, episodes)| SeasonEntry {
+                number,
+                episodes: episodes
+                    .iter()
+                    .map(|&episode| EpisodeEntry {
+                        episode,
+                        last_episode: episode,
+                        file: VideoFile {
+                            path: PathBuf::from(format!("S{number:02}E{episode:02}.mkv")),
+                            size_bytes: 1,
+                            duration_secs: None,
+                            added_unix: 0,
+                            height: None,
+                        },
+                        copies: Vec::new(),
+                    })
+                    .collect(),
+                gaps: Vec::new(),
+            })
+            .collect();
+        tidy_seasons(&mut entries);
+        ShowEntry {
+            folder: PathBuf::from("Show (2020) [tmdbid-1]"),
+            folders: vec![PathBuf::from("Show (2020) [tmdbid-1]")],
+            name: NameParts {
+                title: "Show".into(),
+                year: Some(2020),
+                tmdb_id: Some(1),
+            },
+            seasons: entries,
+            unrecognised: 0,
+            unrecognised_height: None,
+        }
+    }
+
+    fn missing_of(gaps: &[SeasonGaps]) -> Vec<(u32, bool, Option<u32>, Vec<u32>)> {
+        gaps.iter()
+            .map(|g| (g.number, g.held, g.aired, g.missing.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn episodes_after_the_last_one_held_are_missing_too() {
+        let show = holding(&[(1, &[1, 2, 4]), (2, &[2, 3])]);
+        let mut known = details(NOW, &[(1, 6), (2, 4)]);
+        known.last_aired = Some((2, 4));
+        assert_eq!(
+            missing_of(&season_gaps(&show, Some(&known))),
+            [
+                (1, true, Some(6), vec![3, 5, 6]),
+                (2, true, Some(4), vec![1, 4]),
+            ]
+        );
+        // Without TMDB, only what lies between the episodes held is known.
+        assert_eq!(
+            missing_of(&season_gaps(&show, None)),
+            [(1, true, None, vec![3]), (2, true, None, vec![])]
+        );
+    }
+
+    #[test]
+    fn episodes_not_aired_yet_and_specials_are_not_missing() {
+        let show = holding(&[(0, &[1]), (2, &[1, 2])]);
+        let mut known = details(NOW, &[(0, 30), (1, 8), (2, 10), (3, 8)]);
+        // Season 2 is on now: episode 5 is the last shown, and season 3 is
+        // only announced.
+        known.last_aired = Some((2, 5));
+        assert_eq!(
+            missing_of(&season_gaps(&show, Some(&known))),
+            [
+                (1, false, Some(8), vec![]),
+                (2, true, Some(5), vec![3, 4, 5]),
+            ]
+        );
+    }
+
+    #[test]
+    fn with_no_word_of_what_aired_every_listed_episode_counts() {
+        let show = holding(&[(1, &[1])]);
+        let mut known = details(NOW, &[(1, 3)]);
+        known.last_aired = None;
+        assert_eq!(
+            missing_of(&season_gaps(&show, Some(&known))),
+            [(1, true, Some(3), vec![2, 3])]
+        );
+        // A special shown last says nothing of the numbered seasons.
+        known.last_aired = Some((0, 4));
+        assert_eq!(
+            missing_of(&season_gaps(&show, Some(&known))),
+            [(1, true, Some(3), vec![2, 3])]
+        );
+        // More held than TMDB lists: nothing beyond them is missing.
+        let show = holding(&[(1, &[1, 5])]);
+        known.last_aired = Some((1, 3));
+        assert_eq!(
+            missing_of(&season_gaps(&show, Some(&known))),
+            [(1, true, Some(3), vec![2, 3, 4])]
+        );
+    }
+
+    #[tokio::test]
+    async fn what_has_aired_comes_with_a_shows_details() {
+        use crate::identify::testing::{Fake, FakeBoth, FakeTv};
+
+        let meta = FakeBoth {
+            films: Fake::new(&[]),
+            tv: FakeTv::default()
+                .series(100, "Friends", 1994)
+                .season(100, 1, &[Some(22); 24])
+                .aired_to(100, 1, 20),
+        };
+        let mut cache = DetailsCache::new();
+        fetch_details(&meta, &["tv:100".into()], &mut cache, NOW)
+            .await
+            .unwrap();
+        assert_eq!(cache["tv:100"].last_aired, Some((1, 20)));
+        let mut catalogue = shows_and_a_film();
+        catalogue.shows.retain(|s| s.name.tmdb_id == Some(100));
+        let gaps = shows_gaps(&catalogue, &cache);
+        let friends = &gaps[&catalogue.shows[0].folder];
+        assert_eq!(friends[0].missing, (2..=20).collect::<Vec<_>>());
     }
 }

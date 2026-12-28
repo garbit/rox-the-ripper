@@ -10,10 +10,12 @@ import { useApp } from "../lib/store";
 import type {
   CatalogueView,
   Details,
+  DetailsView,
   FilmEntry,
   Job,
   MovieChoice,
   RefileReport,
+  SeasonGaps,
   SeriesSummary,
   ShowEntry,
   VideoFile,
@@ -34,7 +36,7 @@ function fromDisc(item: Item, disc: Disc): boolean {
 /** A film or a show, with what every list needs about it worked out once. */
 type Item =
   | ({ kind: "film"; film: FilmEntry } & Common)
-  | ({ kind: "show"; show: ShowEntry } & Common);
+  | ({ kind: "show"; show: ShowEntry; gaps: SeasonGaps[] } & Common);
 
 interface Common {
   key: string;
@@ -71,12 +73,34 @@ function episodeCount(show: ShowEntry): number {
   );
 }
 
-function gapCount(show: ShowEntry): number {
-  return show.seasons.reduce((n, s) => n + s.gaps.length, 0);
+/** Episodes missing from the seasons held, from the backend's reckoning. */
+function gapCount(gaps: SeasonGaps[]): number {
+  return gaps.reduce((n, s) => n + s.missing.length, 0);
 }
 
 function ep(n: number): string {
   return `E${String(n).padStart(2, "0")}`;
+}
+
+/** Episode numbers as short runs: "E04, E06–E24". */
+function episodeRuns(numbers: number[]): string {
+  const runs: [number, number][] = [];
+  for (const n of [...numbers].sort((a, b) => a - b)) {
+    const last = runs[runs.length - 1];
+    if (last && n === last[1] + 1) last[1] = n;
+    else runs.push([n, n]);
+  }
+  return runs.map(([a, b]) => (a === b ? ep(a) : b === a + 1 ? `${ep(a)}, ${ep(b)}` : `${ep(a)}–${ep(b)}`)).join(", ");
+}
+
+/** What a show's seasons are missing; a list from before the backend sent them is told from the gaps it read. */
+function gapsOf(view: CatalogueView, show: ShowEntry): SeasonGaps[] {
+  return (
+    view.gaps?.[show.folder] ??
+    show.seasons
+      .filter((s) => s.number > 0)
+      .map((s) => ({ number: s.number, held: true, aired: null, missing: s.gaps }))
+  );
 }
 
 /** Every film and show as one list. Titles from TMDB win over folder names. */
@@ -108,6 +132,7 @@ function itemsOf(view: CatalogueView): Item[] {
   const shows: Item[] = view.shows.map((show) => ({
     kind: "show",
     show,
+    gaps: gapsOf(view, show),
     ...common(show, `show:${show.folder}`, show.tmdb_id != null ? view.details[`tv:${show.tmdb_id}`] : undefined),
   }));
   return [...films, ...shows];
@@ -198,9 +223,9 @@ export function Library() {
       setFilling(next.missing > 0);
       try {
         while (next.missing > 0 && current()) {
-          const [details, missing] = await backend.libraryFillDetails();
+          const got = await backend.libraryFillDetails();
           if (!current()) return;
-          next = { ...next, details, missing };
+          next = { ...next, ...got };
           remembered = next;
           setView(next);
         }
@@ -260,10 +285,10 @@ export function Library() {
   const current = all.find((item) => item.key === selected);
 
   // One title's details fetched again: the rest of the page keeps up.
-  const gotDetails = (details: Record<string, Details>, missing: number) =>
+  const gotDetails = (got: DetailsView) =>
     setView((was) => {
       if (!was) return was;
-      const next = { ...was, details, missing };
+      const next = { ...was, details: got.details, missing: got.missing, gaps: { ...was.gaps, ...got.gaps } };
       remembered = next;
       return next;
     });
@@ -581,8 +606,8 @@ function Card({
         ];
   const flag = !item.identified
     ? "Not identified"
-    : item.kind === "show" && gapCount(item.show) > 0
-      ? `Missing ${gapCount(item.show)}`
+    : item.kind === "show" && gapCount(item.gaps) > 0
+      ? `Missing ${gapCount(item.gaps)}`
       : null;
   // Exactly two lines of text under every poster; anything else is a badge
   // on the poster, so every card is the same height.
@@ -621,7 +646,7 @@ function Overview({
   const shows = all.filter((i): i is Extract<Item, { kind: "show" }> => i.kind === "show");
   const recent = [...all].sort((a, b) => b.added - a.added).slice(0, 5);
   const unidentified = all.filter((i) => !i.identified);
-  const gappy = shows.filter((i) => gapCount(i.show) > 0);
+  const gappy = shows.filter((i) => gapCount(i.gaps) > 0);
 
   const row = (item: Item, note: string) => (
     <li key={item.key}>
@@ -663,7 +688,7 @@ function Overview({
           <h3>Needs attention</h3>
           <ul className="overview__list">
             {unidentified.map((item) => row(item, "Not identified"))}
-            {gappy.map((item) => row(item, `missing ${plural(gapCount(item.show), "episode")}`))}
+            {gappy.map((item) => row(item, `missing ${plural(gapCount(item.gaps), "episode")}`))}
           </ul>
         </section>
       )}
@@ -672,7 +697,7 @@ function Overview({
   );
 }
 
-type OnDetails = (details: Record<string, Details>, missing: number) => void;
+type OnDetails = (got: DetailsView) => void;
 
 function DetailHead({
   item,
@@ -693,8 +718,7 @@ function DetailHead({
     void refreshing.run(async () => {
       if (!detailsKey) return;
       setRefreshed(false);
-      const [details, missing] = await backend.libraryRefreshDetails(detailsKey);
-      onDetails(details, missing);
+      onDetails(await backend.libraryRefreshDetails(detailsKey));
       setRefreshed(true);
     });
   return (
@@ -791,13 +815,12 @@ function FilmDetail({
 
 /**
  * Seasons with nothing in the library. With TMDB's season list, every
- * numbered season it knows of; without it, only those between the first and
- * last held.
+ * numbered season it knows of that has begun to air; without it, only those
+ * between the first and last held.
  */
-function absentSeasons(show: ShowEntry, sizes: Map<number, number>): number[] {
+function absentSeasons(show: ShowEntry, sizes: Map<number, number>, gaps: SeasonGaps[]): number[] {
   const held = new Set(show.seasons.map((s) => s.number));
-  const known = [...sizes.keys()].filter((n) => n > 0);
-  if (known.length > 0) return known.filter((n) => !held.has(n)).sort((a, b) => a - b);
+  if (sizes.size > 0) return gaps.filter((g) => !g.held).map((g) => g.number);
   const numbered = [...held].filter((n) => n > 0);
   if (numbered.length === 0) return [];
   const [first, last] = [Math.min(...numbered), Math.max(...numbered)];
@@ -816,7 +839,8 @@ function ShowDetail({
   onDetails: OnDetails;
 }) {
   const sizes = new Map(item.details?.season_sizes ?? []);
-  const absent = absentSeasons(show, sizes);
+  const gaps = item.kind === "show" ? item.gaps : [];
+  const absent = absentSeasons(show, sizes, gaps);
   const listed = [
     ...show.seasons.map((season) => ({ number: season.number, season })),
     ...absent.map((number) => ({ number, season: null })),
@@ -853,12 +877,13 @@ function ShowDetail({
               );
             }
             const held = season.episodes.reduce((n, e) => n + e.last_episode - e.episode + 1, 0);
+            const missing = gaps.find((g) => g.number === number)?.missing ?? (number === 0 ? [] : season.gaps);
             return (
               <li key={number}>
                 <div className="seasons__head">
                   <strong>{name}</strong>
                   <span className="muted">{total ? `${held} of ${total} episodes` : plural(held, "episode")}</span>
-                  {season.gaps.length > 0 && <Chip tone="warn">missing {season.gaps.map(ep).join(", ")}</Chip>}
+                  {missing.length > 0 && <Chip tone="warn">missing {episodeRuns(missing)}</Chip>}
                 </div>
                 <div className="seasons__eps">
                   {season.episodes.map((e) => {

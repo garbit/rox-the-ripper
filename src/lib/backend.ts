@@ -17,7 +17,7 @@ import type {
   ApplyReport,
   CatalogueView,
   Correction,
-  Details,
+  DetailsView,
   InstallStep,
   MovieChoice,
   MovieSummary,
@@ -242,10 +242,10 @@ export interface Backend {
   libraryCatalogue(): Promise<CatalogueView>;
   /** The library as last read, without reading its folders; null if never read. */
   libraryRemembered(): Promise<CatalogueView | null>;
-  /** Look up a batch of missing details. Resolves to all details and how many are still missing. */
-  libraryFillDetails(): Promise<[Record<string, Details>, number]>;
+  /** Look up a batch of missing details. Resolves to all details, how many are still missing, and each show's gaps. */
+  libraryFillDetails(): Promise<DetailsView>;
   /** Look up one title's details again now (key `movie:<id>` or `tv:<id>`). Resolves as libraryFillDetails does. */
-  libraryRefreshDetails(key: string): Promise<[Record<string, Details>, number]>;
+  libraryRefreshDetails(key: string): Promise<DetailsView>;
 
   pickFolder(title: string, startAt?: string): Promise<string | null>;
   pickFile(title: string): Promise<string | null>;

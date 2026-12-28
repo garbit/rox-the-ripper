@@ -21,7 +21,8 @@ use rox_core::jobs::{
 };
 use rox_core::legal;
 use rox_core::library::catalogue::{
-    self, Catalogue, DetailsCache, fetch_details, missing_details, scan_catalogue,
+    self, Catalogue, DetailsCache, SeasonGaps, fetch_details, missing_details, scan_catalogue,
+    shows_gaps,
 };
 use rox_core::library::refile::{self, RefileReport};
 use rox_core::library::{Journal, MovieName, SeriesName};
@@ -1468,11 +1469,39 @@ struct CatalogueView {
     #[serde(flatten)]
     catalogue: Catalogue,
     details: DetailsCache,
-    /// How many items still have no details.
+    /// How many items still have no details, or are due to be refreshed.
     missing: usize,
+    /// What each show is missing, by its main folder, judged against the
+    /// details there are so far.
+    gaps: std::collections::BTreeMap<PathBuf, Vec<SeasonGaps>>,
     /// True when this is the library as last read, not as it is now: the
     /// folders have not been read since.
     behind: bool,
+}
+
+/// The TMDB details there are after looking some up, with what follows from
+/// them: how many are still to look up, and what each show is missing.
+#[derive(Serialize)]
+struct DetailsView {
+    details: DetailsCache,
+    missing: usize,
+    gaps: std::collections::BTreeMap<PathBuf, Vec<SeasonGaps>>,
+}
+
+impl DetailsView {
+    fn of(app: &App, catalogue: Option<&Catalogue>, details: DetailsCache) -> Self {
+        let (missing, gaps) = catalogue.map_or_else(Default::default, |catalogue| {
+            (
+                app.missing(catalogue, &details).len(),
+                shows_gaps(catalogue, &details),
+            )
+        });
+        Self {
+            details,
+            missing,
+            gaps,
+        }
+    }
 }
 
 /// Where the library as last read is kept between runs.
@@ -1517,11 +1546,16 @@ async fn library_remembered(app: State<'_, App>) -> CommandResult<Option<Catalog
     let cache = tauri::async_runtime::spawn_blocking(move || catalogue::load_cache(&cache_path))
         .await
         .map_err(text)?;
-    let missing = app.missing(&catalogue, &cache).len();
+    let DetailsView {
+        details,
+        missing,
+        gaps,
+    } = DetailsView::of(&app, Some(&catalogue), cache);
     Ok(Some(CatalogueView {
         catalogue,
-        details: cache,
+        details,
         missing,
+        gaps,
         behind: true,
     }))
 }
@@ -1585,14 +1619,19 @@ async fn library_catalogue(app: State<'_, App>) -> CommandResult<CatalogueView> 
     })
     .await
     .map_err(text)?;
-    let missing = app.missing(&catalogue, &cache).len();
     if let Ok(mut last) = app.catalogue.lock() {
         *last = Some(catalogue.clone());
     }
+    let DetailsView {
+        details,
+        missing,
+        gaps,
+    } = DetailsView::of(&app, Some(&catalogue), cache);
     Ok(CatalogueView {
         catalogue,
-        details: cache,
+        details,
         missing,
+        gaps,
         behind: false,
     })
 }
@@ -1600,7 +1639,7 @@ async fn library_catalogue(app: State<'_, App>) -> CommandResult<CatalogueView> 
 /// Look up details for up to `FILL_BATCH` items that have none, save them,
 /// and return the whole cache with how many are still missing.
 #[tauri::command]
-async fn library_fill_details(app: State<'_, App>) -> CommandResult<(DetailsCache, usize)> {
+async fn library_fill_details(app: State<'_, App>) -> CommandResult<DetailsView> {
     const FILL_BATCH: usize = 25;
     let _one_at_a_time = app.filling.lock().await;
     let settings = app.engine.settings();
@@ -1630,18 +1669,14 @@ async fn library_fill_details(app: State<'_, App>) -> CommandResult<(DetailsCach
     if let Ok(mut unfindable) = app.unfindable.lock() {
         unfindable.extend(not_found);
     }
-    let left = app.missing(&catalogue, &cache).len();
-    Ok((cache, left))
+    Ok(DetailsView::of(&app, Some(&catalogue), cache))
 }
 
 /// Look up one film's or show's details again now (`movie:634`, `tv:1668`),
 /// however recently they were fetched, and return the whole cache with how
 /// many are still missing. What was known is kept if the lookup fails.
 #[tauri::command]
-async fn library_refresh_details(
-    app: State<'_, App>,
-    key: String,
-) -> CommandResult<(DetailsCache, usize)> {
+async fn library_refresh_details(app: State<'_, App>, key: String) -> CommandResult<DetailsView> {
     let _one_at_a_time = app.filling.lock().await;
     let settings = app.engine.settings();
     let cache_path = catalogue_cache(app.engine.paths());
@@ -1669,8 +1704,7 @@ async fn library_refresh_details(
         unfindable.remove(&key);
     }
     let known = app.catalogue.lock().ok().and_then(|c| c.clone());
-    let left = known.map_or(0, |catalogue| app.missing(&catalogue, &cache).len());
-    Ok((cache, left))
+    Ok(DetailsView::of(&app, known.as_ref(), cache))
 }
 
 /// Where undo journals are kept: beside the settings file, as `rox-cli` does.

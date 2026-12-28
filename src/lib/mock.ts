@@ -89,6 +89,7 @@ import type {
   Activity,
   AppEvent,
   Details,
+  DetailsView,
   DiscItem,
   DriveInfo,
   IfFilmFiled,
@@ -101,7 +102,9 @@ import type {
   Preflight,
   Progress,
   Room,
+  SeasonGaps,
   Settings,
+  ShowEntry,
   Status,
   SubtitleAllowance,
   SubtitleStep,
@@ -435,6 +438,39 @@ export function mockBackend(): Backend {
 
   let lastPlan: OrganisePlan | null = null;
   let libraryDetails: Record<string, Details> = {};
+  let libraryShows: ShowEntry[] = [];
+  /** What each show is missing, worked out as the backend's `season_gaps` does. */
+  const libraryGaps = (): Record<string, SeasonGaps[]> =>
+    Object.fromEntries(
+      libraryShows.map((show) => {
+        const details = show.tmdb_id != null ? libraryDetails[`tv:${show.tmdb_id}`] : undefined;
+        const last = details?.last_aired;
+        const aired = new Map(
+          (details?.season_sizes ?? []).map(([n, listed]): [number, number] => [
+            n,
+            !last || last[0] === 0 || n < last[0] ? listed : n === last[0] ? last[1] : 0,
+          ]),
+        );
+        const held: SeasonGaps[] = show.seasons
+          .filter((s) => s.number > 0)
+          .map((s) => {
+            const count = aired.get(s.number);
+            const has = (n: number) => s.episodes.some((e) => n >= e.episode && n <= Math.max(e.episode, e.last_episode));
+            const top = Math.max(count ?? 0, ...s.episodes.map((e) => Math.max(e.episode, e.last_episode)));
+            return {
+              number: s.number,
+              held: true,
+              aired: count ?? null,
+              missing: count == null ? s.gaps : Array.from({ length: top }, (_, i) => i + 1).filter((n) => !has(n)),
+            };
+          });
+        const absent: SeasonGaps[] = [...aired]
+          .filter(([n, count]) => n > 0 && count > 0 && !held.some((g) => g.number === n))
+          .map(([number, count]) => ({ number, held: false, aired: count, missing: [] }));
+        return [show.folder, [...held, ...absent].sort((a, b) => a.number - b.number)];
+      }),
+    );
+  const detailsView = (missing: number): DetailsView => ({ details: libraryDetails, missing, gaps: libraryGaps() });
   let lastOrganise: LastOrganise | null = null;
   let previewStopped = false;
   // The website's demo should not dwell on a progress bar.
@@ -2548,10 +2584,7 @@ export function mockBackend(): Backend {
           },
         ]),
       );
-      return later(
-        {
-          films: entries,
-          shows: [
+      libraryShows = [
             {
               folder: rangerFolder,
               title: "The Lone Ranger",
@@ -2565,10 +2598,15 @@ export function mockBackend(): Backend {
               unrecognised: 1,
               unrecognised_height: 576,
             },
-          ],
+          ];
+      return later(
+        {
+          films: entries,
+          shows: libraryShows,
           unavailable: scene === "offline" && !librariesBack ? [MOVIES, "/Volumes/media/tv-shows"] : [],
           details: libraryDetails,
           missing: films.length - 4 + 1,
+          gaps: libraryGaps(),
         },
         500,
       );
@@ -2591,14 +2629,15 @@ export function mockBackend(): Backend {
         overview: "A masked former Texas Ranger rights wrongs with his friend Tonto.",
         runtime_mins: null,
         season_sizes: [[1, 24], [2, 24], [3, 25], [4, 24]],
+        last_aired: [4, 24],
       };
-      return later([libraryDetails, 0] as [Record<string, Details>, number], 1500);
+      return later(detailsView(0), 1500);
     },
     libraryRefreshDetails(key) {
       const known = libraryDetails[key];
       if (!known) return Promise.reject("TMDB no longer lists this title under its id, so its details can't be refreshed.");
       libraryDetails = { ...libraryDetails, [key]: { ...known, fetched_unix: Math.floor(Date.now() / 1000) } };
-      return later([libraryDetails, 0] as [Record<string, Details>, number], 900);
+      return later(detailsView(0), 900);
     },
     pickFolder: (title) => later(`${HOME}/${title.includes("rips") ? "Old rips" : "Films"}`),
     pickFile: () => later("/opt/makemkv/bin/makemkvcon"),

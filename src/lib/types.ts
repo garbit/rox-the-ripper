@@ -696,6 +696,29 @@ export interface Details {
   season_sizes: [number, number][];
   /** Seconds since the Unix epoch these were fetched; 0 when not known. A show's are fetched again after 30 days. */
   fetched_unix?: number;
+  /** Series: the last episode shown so far, as [season, episode]. */
+  last_aired?: [number, number] | null;
+}
+
+/** What one numbered season of a show in the library is missing. Specials are never counted. */
+export interface SeasonGaps {
+  number: number;
+  /** Whether any of its episodes are in the library. */
+  held: boolean;
+  /** How many of its episodes have aired, when TMDB's details say. */
+  aired: number | null;
+  /**
+   * Episodes of a held season not in the library: with TMDB's details, every
+   * one up to the last aired; without, those between the first and last held.
+   */
+  missing: number[];
+}
+
+/** The TMDB details after looking some up, with how many are still to look up and what each show is missing. */
+export interface DetailsView {
+  details: Record<string, Details>;
+  missing: number;
+  gaps: Record<string, SeasonGaps[]>;
 }
 
 export interface CatalogueView {
@@ -706,6 +729,8 @@ export interface CatalogueView {
   details: Record<string, Details>;
   /** How many items still have no details, or have a show's that are due to be fetched again. */
   missing: number;
+  /** What each show is missing, by its main folder. */
+  gaps: Record<string, SeasonGaps[]>;
   /** True when this is the library as last read, not as it is now. */
   behind?: boolean;
 }

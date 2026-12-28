@@ -214,6 +214,12 @@ which say how many episodes each season has, are fetched again once they are
 film's are kept. **Refresh details** beside a title fetches its details again
 straight away.
 
+A show's **Missing** count, and each season's "missing" list, take in every
+episode TMDB lists that has already been shown and isn't in your library,
+including those after the last one you have. Episodes not shown yet, and
+specials, are never counted as missing. Without TMDB details, only the
+episodes between the first and last you have are counted.
+
 ## Files you ripped earlier
 
 **Organise a folder** files a folder of existing rips. It shows a preview
