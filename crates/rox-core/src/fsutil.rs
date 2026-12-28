@@ -155,14 +155,17 @@ struct MountRoot {
     kind: RootKind,
 }
 
-#[cfg(target_os = "macos")]
-const MOUNT_ROOTS: &[MountRoot] = &[MountRoot {
+/// Where macOS mounts disks and shares.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MACOS_MOUNT_ROOTS: &[MountRoot] = &[MountRoot {
     dir: "/Volumes",
     depth: 1,
     kind: RootKind::DisksOnly,
 }];
-#[cfg(target_os = "linux")]
-const MOUNT_ROOTS: &[MountRoot] = &[
+
+/// Where Linux mounts disks and shares.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const LINUX_MOUNT_ROOTS: &[MountRoot] = &[
     MountRoot {
         dir: "/run/media",
         depth: 2,
@@ -179,6 +182,11 @@ const MOUNT_ROOTS: &[MountRoot] = &[
         kind: RootKind::Mixed,
     },
 ];
+
+#[cfg(target_os = "macos")]
+const MOUNT_ROOTS: &[MountRoot] = MACOS_MOUNT_ROOTS;
+#[cfg(target_os = "linux")]
+const MOUNT_ROOTS: &[MountRoot] = LINUX_MOUNT_ROOTS;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const MOUNT_ROOTS: &[MountRoot] = &[];
 
@@ -221,10 +229,10 @@ fn missing_volume_in(path: &Path, roots: &[MountRoot], mounts: &Mounts) -> Optio
             (!(mounts.there)(path) && !(mounts.mounted)(&point)).then_some(point)
         }
         RootKind::Mixed => {
-            if (mounts.there)(path) {
-                return None;
-            }
-            // The deepest disk listed to be mounted above `path`, if it is not.
+            // The deepest disk listed to be mounted at `path` or above it.
+            // Looked at first: when it is not mounted, the folder it would
+            // be mounted on is still there, empty, on the system disk, and
+            // so may be `path` itself or a folder left inside it.
             let listed = mounts
                 .listed
                 .iter()
@@ -232,6 +240,7 @@ fn missing_volume_in(path: &Path, roots: &[MountRoot], mounts: &Mounts) -> Optio
                 .max_by_key(|listed| listed.components().count());
             match listed {
                 Some(listed) if !(mounts.mounted)(listed) => Some(listed.clone()),
+                _ if (mounts.there)(path) => None,
                 _ => (!(mounts.there)(&point)).then_some(point),
             }
         }
@@ -352,7 +361,7 @@ fn is_mount_point(dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     if let Ok(table) = fs::read_to_string("/proc/self/mountinfo") {
         let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
-        return mount_points_in(&table, 4).any(|point| point == dir);
+        return mounted_in_mountinfo(&table, &dir);
     }
     match (fs::metadata(dir), dir.parent().map(fs::metadata)) {
         (Ok(own), Some(Ok(above))) => own.is_dir() && above.dev() != own.dev(),
@@ -370,17 +379,29 @@ fn is_mount_point(dir: &Path) -> bool {
 #[cfg(target_os = "linux")]
 fn listed_mount_points() -> Vec<PathBuf> {
     fs::read_to_string("/etc/fstab")
-        .map(|table| {
-            mount_points_in(&table, 1)
-                .filter(|point| point.is_absolute())
-                .collect()
-        })
+        .map(|table| listed_in_fstab(&table))
         .unwrap_or_default()
 }
 
 #[cfg(not(target_os = "linux"))]
 fn listed_mount_points() -> Vec<PathBuf> {
     Vec::new()
+}
+
+/// The mount points an `/etc/fstab` lists (not `swap` and the like, which
+/// are not paths).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn listed_in_fstab(table: &str) -> Vec<PathBuf> {
+    mount_points_in(table, 1)
+        .filter(|point| point.is_absolute())
+        .collect()
+}
+
+/// True when `/proc/self/mountinfo`'s `table` has something mounted on `dir`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn mounted_in_mountinfo(table: &str, dir: &Path) -> bool {
+    // Its fifth column is the mount point.
+    mount_points_in(table, 4).any(|point| point == dir)
 }
 
 /// The paths in column `column` (from 0) of a mount table such as
@@ -571,6 +592,148 @@ mod tests {
             missing_on("/mnt/nas/share/films", &there, &[], &listed),
             Some("/mnt/nas/share".into())
         );
+    }
+
+    #[test]
+    fn a_listed_disk_under_mnt_that_is_not_mounted_is_not_connected_though_its_folder_is_there() {
+        // The films folder is the share's mount point itself: `/mnt/nas`.
+        let listed = ["/", "/mnt/nas", "/mnt/scratch"];
+        let there = ["/mnt/nas", "/mnt/scratch/rox"];
+        assert_eq!(
+            missing_on("/mnt/nas", &there, &[], &listed),
+            Some("/mnt/nas".into())
+        );
+        // Staging in a folder left inside the empty mount folder.
+        assert_eq!(
+            missing_on("/mnt/scratch/rox", &there, &[], &listed),
+            Some("/mnt/scratch".into())
+        );
+        // Mounted, they are folders like any other.
+        let mounted = ["/mnt/nas", "/mnt/scratch"];
+        assert_eq!(missing_on("/mnt/nas", &there, &mounted, &listed), None);
+        assert_eq!(
+            missing_on("/mnt/scratch/rox", &there, &mounted, &listed),
+            None
+        );
+        // A plain folder under /mnt that isn't listed stays a folder.
+        assert_eq!(
+            missing_on("/mnt/storage", &["/mnt/storage"], &[], &listed),
+            None
+        );
+    }
+
+    /// A made-up Linux system, read from its `/etc/fstab` and
+    /// `/proc/self/mountinfo` as the real one is.
+    fn missing_on_linux(
+        path: &str,
+        there: &[&str],
+        fstab: &str,
+        mountinfo: &str,
+    ) -> Option<PathBuf> {
+        let listed = listed_in_fstab(fstab);
+        let there_fn = |p: &Path| there.iter().any(|t| Path::new(t).starts_with(p));
+        let mounted_fn = |p: &Path| mounted_in_mountinfo(mountinfo, p);
+        missing_volume_in(
+            Path::new(path),
+            LINUX_MOUNT_ROOTS,
+            &Mounts {
+                there: &there_fn,
+                mounted: &mounted_fn,
+                listed: &listed,
+            },
+        )
+    }
+
+    const FSTAB: &str = "\
+# <file system> <mount point> <type> <options> <dump> <pass>
+UUID=1111 / ext4 errors=remount-ro 0 1
+UUID=2222 none swap sw 0 0
+//nas/films /mnt/nas cifs credentials=/root/.nas,_netdev,nofail 0 0
+UUID=3333 /mnt/scratch ext4 defaults,nofail 0 2
+//nas/tv /mnt/My\\040TV cifs _netdev,nofail 0 0
+";
+
+    const MOUNTINFO_ROOT_ONLY: &str = "\
+22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro
+23 22 0:5 / /proc rw,nosuid,nodev,noexec,relatime shared:12 - proc proc rw
+";
+
+    const MOUNTINFO_ALL: &str = "\
+22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro
+23 22 0:5 / /proc rw,nosuid,nodev,noexec,relatime shared:12 - proc proc rw
+41 22 0:40 / /mnt/nas rw,relatime shared:30 - cifs //nas/films rw,vers=3.1.1
+42 22 8:17 / /mnt/scratch rw,relatime shared:31 - ext4 /dev/sdb1 rw
+43 22 0:41 / /mnt/My\\040TV rw,relatime shared:32 - cifs //nas/tv rw,vers=3.1.1
+";
+
+    #[test]
+    fn linux_reads_which_listed_disks_are_mounted_from_its_tables() {
+        let there = ["/mnt/nas", "/mnt/scratch/rox", "/mnt/My TV", "/mnt/storage"];
+        let missing =
+            |path: &str, mountinfo: &str| missing_on_linux(path, &there, FSTAB, mountinfo);
+        // Nothing but the system disk is mounted: the empty mount folders
+        // are not the films, staging or TV folders.
+        assert_eq!(
+            missing("/mnt/nas", MOUNTINFO_ROOT_ONLY),
+            Some("/mnt/nas".into())
+        );
+        assert_eq!(
+            missing("/mnt/nas/Films", MOUNTINFO_ROOT_ONLY),
+            Some("/mnt/nas".into())
+        );
+        assert_eq!(
+            missing("/mnt/scratch/rox", MOUNTINFO_ROOT_ONLY),
+            Some("/mnt/scratch".into())
+        );
+        assert_eq!(
+            missing("/mnt/My TV", MOUNTINFO_ROOT_ONLY),
+            Some("/mnt/My TV".into())
+        );
+        // A folder made by hand under /mnt is one like any other.
+        assert_eq!(missing("/mnt/storage", MOUNTINFO_ROOT_ONLY), None);
+        assert_eq!(missing("/mnt/storage/films", MOUNTINFO_ROOT_ONLY), None);
+        // Everything mounted.
+        for path in [
+            "/mnt/nas",
+            "/mnt/nas/Films",
+            "/mnt/scratch/rox",
+            "/mnt/My TV",
+        ] {
+            assert_eq!(missing(path, MOUNTINFO_ALL), None, "{path}");
+        }
+        // Under /media a folder that is there is used as it is.
+        assert_eq!(
+            missing_on_linux(
+                "/media/me/USB/Films",
+                &["/media/me/USB/Films"],
+                FSTAB,
+                MOUNTINFO_ROOT_ONLY
+            ),
+            None
+        );
+        assert_eq!(
+            missing_on_linux("/run/media/me/USB/Films", &[], FSTAB, MOUNTINFO_ROOT_ONLY),
+            Some("/run/media/me/USB".into())
+        );
+    }
+
+    #[test]
+    fn fstab_lists_only_paths() {
+        assert_eq!(
+            listed_in_fstab(FSTAB),
+            [
+                PathBuf::from("/"),
+                PathBuf::from("/mnt/nas"),
+                PathBuf::from("/mnt/scratch"),
+                PathBuf::from("/mnt/My TV"),
+            ]
+        );
+        assert!(mounted_in_mountinfo(MOUNTINFO_ALL, Path::new("/mnt/My TV")));
+        assert!(!mounted_in_mountinfo(MOUNTINFO_ALL, Path::new("/mnt")));
+        assert!(!mounted_in_mountinfo(
+            MOUNTINFO_ROOT_ONLY,
+            Path::new("/mnt/nas")
+        ));
     }
 
     #[test]

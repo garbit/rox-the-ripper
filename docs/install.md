@@ -100,7 +100,10 @@ The app walks you through everything else:
      connected, with a Reconnect button, and no folder is made in its place.
      Reconnect says which folder it couldn't reach. On Linux, a plain folder
      under `/mnt` is used like any other folder; only a disk that should be
-     mounted there and isn't counts as not connected. A disc isn't copied
+     mounted there and isn't counts as not connected. That includes a folder
+     that is itself where a disk listed in `/etc/fstab` is mounted, such as a
+     films folder at `/mnt/nas`: while the disk isn't mounted, its empty
+     folder isn't taken for your films. A disc isn't copied
      (whole or title by title) while the staging folder's disk isn't
      connected, and `rox-cli library init` makes nothing in that case.
 
