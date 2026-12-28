@@ -82,7 +82,7 @@ export function MakemkvInstall({ update = false }: { update?: boolean }) {
           {step && action.busy && (
             <div className="mkinstall__progress">
               <span>{stepText(step)}</span>
-              <ProgressBar fraction={stepFraction(step)} />
+              <ProgressBar fraction={stepFraction(step)} label="Installing MakeMKV" />
             </div>
           )}
           {!step && (

@@ -122,7 +122,7 @@ export function UpdatePanel() {
             Downloading version {update.version}
             {done != null ? `: ${percent(done)}` : "…"}
           </p>
-          <ProgressBar fraction={done} />
+          <ProgressBar fraction={done} label="Downloading the update" />
         </div>
       );
     }

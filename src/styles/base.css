@@ -28,13 +28,13 @@
   --accent-soft: rgba(47, 85, 212, 0.1);
   --on-accent: #ffffff;
 
-  --ok: #177a41;
+  --ok: #11633a;
   --ok-solid: #1f9d55;
   --ok-soft: rgba(31, 157, 85, 0.13);
   --warn: #8a5300;
   --warn-solid: #d98a14;
   --warn-soft: rgba(224, 150, 30, 0.17);
-  --err: #b9291f;
+  --err: #a0221a;
   --err-solid: #cf3a2f;
   --err-soft: rgba(207, 58, 47, 0.1);
 

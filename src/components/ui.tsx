@@ -99,11 +99,12 @@ export function RevealButton({ path, label = "Show in folder" }: { path: string;
   );
 }
 
-export function ProgressBar({ fraction }: { fraction: number | null }) {
+export function ProgressBar({ fraction, label = "Progress" }: { fraction: number | null; label?: string }) {
   return (
     <div
       className={`bar${fraction == null ? " bar--busy" : ""}`}
       role="progressbar"
+      aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={fraction == null ? undefined : Math.floor(fraction * 100)}

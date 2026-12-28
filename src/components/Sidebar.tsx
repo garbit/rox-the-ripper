@@ -182,7 +182,7 @@ export function Sidebar() {
   );
 
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" aria-label="Sidebar">
       <div className="sidebar__top" data-tauri-drag-region />
       <div className="brand" data-tauri-drag-region>
         <span className="brand__mark" aria-hidden="true" />
