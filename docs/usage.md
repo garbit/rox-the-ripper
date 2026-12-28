@@ -220,6 +220,11 @@ including those after the last one you have. Episodes not shown yet, and
 specials, are never counted as missing. Without TMDB details, only the
 episodes between the first and last you have are counted.
 
+When the drive or network share your films or TV folder is on isn't
+connected, the Rip and Library screens say so in the same words, with
+**Reconnect**. On Rip it also says how many rips, and how much, wait in
+staging to be filed once it is back.
+
 ## Files you ripped earlier
 
 **Organise a folder** files a folder of existing rips. It shows a preview

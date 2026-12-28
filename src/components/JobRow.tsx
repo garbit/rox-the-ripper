@@ -60,7 +60,7 @@ function detail(job: Job, moviesDir: string): string {
     case "needs_review":
       return [reviewHeadline(job.review), job.missing, job.hard_to_read].filter(Boolean).join(" ");
     case "waiting_for_library":
-      return "Ripped. It will be filed as soon as the films folder is reachable.";
+      return `Ripped. It will be filed as soon as the ${job.kind === "tv" ? "TV" : "films"} folder is reachable.`;
     case "moving":
       return "Moving into the library.";
     case "awaiting_part":

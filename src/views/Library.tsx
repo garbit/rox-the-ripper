@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Icon } from "../components/Icon";
 import { FilmPicker } from "../components/FilmPicker";
+import { LibraryOffline } from "../components/LibraryOffline";
 import { Banner, Chip, Empty, Page, PathText, Poster, RevealButton, useAction } from "../components/ui";
-import { RECONNECT_FAILED } from "../lib/copy";
 import { dayLabel, jobName, plural, runtime, size } from "../lib/format";
 import { normalise, search } from "../lib/fuzzy";
 import { libraryVersion } from "../lib/libraryVersion";
@@ -174,8 +174,6 @@ function titleKey(title: string): string {
 export function Library() {
   const { backend, state, go, focusJob } = useApp();
   const loading = useAction();
-  const reconnecting = useAction();
-  const [stillAway, setStillAway] = useState(false);
   const [view, setView] = useState<CatalogueView | null>(remembered);
   const [filling, setFilling] = useState(false);
   const [tab, setTab] = useState<Tab>("all");
@@ -198,8 +196,6 @@ export function Library() {
 
   const load = () =>
     void loading.run(async () => {
-      // Whatever the last reconnect came to, this read says how things are now.
-      setStillAway(false);
       readAt = version;
       // A newer read (something landed in the library meanwhile) takes
       // over: this one stops showing results and filling in posters.
@@ -427,44 +423,7 @@ export function Library() {
           the copy is in.
         </Banner>
       )}
-      {view.unavailable.length > 0 && (
-        <Banner
-          tone="warn"
-          action={
-            <button
-              type="button"
-              className="btn btn--sm"
-              disabled={reconnecting.busy || loading.busy}
-              onClick={() =>
-                void reconnecting.run(async () => {
-                  setStillAway(false);
-                  const back = await backend.reconnectLibraries();
-                  // Each folder on its own: the films may be on the share and the TV folder not.
-                  const reached = (path: string) =>
-                    (path === state.settings.movies_dir && back.movies) ||
-                    (path === state.settings.shows_dir && back.shows);
-                  const away = view.unavailable.filter((path) => !reached(path));
-                  if (away.length < view.unavailable.length) load();
-                  if (away.length > 0) setStillAway(true);
-                })
-              }
-            >
-              {reconnecting.busy ? "Reconnecting…" : "Reconnect"}
-            </button>
-          }
-        >
-          {stillAway
-            ? RECONNECT_FAILED
-            : `Can't read ${view.unavailable.length === 1 ? "this folder" : "these folders"}. Is the drive or network share connected?`}
-          <ul className="banner__paths">
-            {view.unavailable.map((p) => (
-              <li key={p}>
-                <PathText path={p} />
-              </li>
-            ))}
-          </ul>
-        </Banner>
-      )}
+      <LibraryOffline paths={view.unavailable} onBack={load} busy={loading.busy} />
 
       {all.length === 0 ? (
         <Empty icon="film" title="Nothing in your library yet">

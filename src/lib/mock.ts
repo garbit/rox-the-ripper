@@ -31,6 +31,9 @@
 //   `&onerun` copies them all in one run, so no count is known),
 //   partfiled (History with a film filed before its longer cut failed to go:
 //   Discard deletes only the cut in staging and leaves the rip done),
+//   offline (set up, with the films and TV folders on a network share that
+//   isn't connected and a rip waiting for it: Rip and Library say so, with
+//   Reconnect, which brings it back),
 //   setupoffline (setup with the films and TV folders on a network share that
 //   isn't connected; Reconnect brings it back), setupsplit (the films and TV
 //   folders on two shares that aren't connected; Reconnect brings back only the
@@ -486,8 +489,6 @@ export function mockBackend(): Backend {
   const quickOrganise = scene === "demo";
   // With `&library=fail`, whether the next reading of the library fails.
   let libraryFails = new URLSearchParams(window.location.search).get("library") === "fail";
-  // In the `offline` scene, whether Reconnect has been pressed.
-  let librariesBack = false;
 
   let jobs: Job[] = scene === "empty" || scene.startsWith("setup") ? [] : history();
   // The demo plays these two discs itself, so they are not already in the list.
@@ -1582,6 +1583,10 @@ export function mockBackend(): Backend {
       };
       status.drive = null;
       break;
+    case "offline":
+      settings = { ...settings, movies_dir: "/Volumes/media/films", shows_dir: "/Volumes/media/tv-shows" };
+      moviesReady = showsReady = false;
+      break;
     case "setup":
     case "setuptv":
     case "setupoffline":
@@ -1611,7 +1616,7 @@ export function mockBackend(): Backend {
 
   // In `setupoffline` and `setupsplit`, the shares the library folders are on,
   // until Reconnect brings them back: in `setupsplit`, only the films one comes back.
-  const awayShares = scene === "setupoffline" ? ["/Volumes/media/"] : scene === "setupsplit" ? ["/Volumes/media/", "/Volumes/backup/"] : [];
+  const awayShares = scene === "setupoffline" || scene === "offline" ? ["/Volumes/media/"] : scene === "setupsplit" ? ["/Volumes/media/", "/Volumes/backup/"] : [];
   const sharesBack = new Set<string>();
   const notConnected = (path: string) => awayShares.some((share) => path.startsWith(share) && !sharesBack.has(share));
   // In `setupunmarked`, the TV folder in settings is there, but wasn't chosen in the app.
@@ -2318,10 +2323,9 @@ export function mockBackend(): Backend {
       return later(undefined);
     },
     reconnectLibraries() {
-      librariesBack = true;
       // The share comes back with the folders chosen before on it; in
       // `setupsplit`, the TV folder's share stays away.
-      if (scene === "setupoffline") moviesReady = showsReady = true;
+      if (scene === "setupoffline" || scene === "offline") moviesReady = showsReady = true;
       if (scene === "setupsplit") moviesReady = true;
       sharesBack.add("/Volumes/media/");
       return later(
@@ -2624,7 +2628,7 @@ export function mockBackend(): Backend {
         {
           films: entries,
           shows: libraryShows,
-          unavailable: scene === "offline" && !librariesBack ? [MOVIES, "/Volumes/media/tv-shows"] : [],
+          unavailable: [settings.movies_dir, settings.shows_dir].filter(notConnected),
           details: libraryDetails,
           missing: films.length - 4 + 1,
           gaps: libraryGaps(),

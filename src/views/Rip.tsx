@@ -6,6 +6,7 @@ import { SeriesPicker, type SeriesPick } from "../components/SeriesPicker";
 import type { IconName } from "../components/Icon";
 import { Icon } from "../components/Icon";
 import { canFileAgain, JobRow, jobStatus } from "../components/JobRow";
+import { LibraryOffline } from "../components/LibraryOffline";
 import { CopyWhileRipping, passedOver } from "../components/WhichCopy";
 import { Banner, Chip, ConfirmButton, Page, Poster, ProgressBar, RevealButton, useAction } from "../components/ui";
 import { demo, type Backend } from "../lib/backend";
@@ -79,8 +80,35 @@ function driveLabels(slots: DriveStatus[]): Map<number, string> {
   return labels;
 }
 
+/**
+ * Library folders whose drive or share isn't connected, as the checks Setup
+ * shows last found, and what waits in staging to go into them.
+ */
+function useLibraryAway(): { paths: string[]; waiting: string | null } {
+  const { state, refreshPreflight } = useApp();
+  const waiting = state.jobs.filter((job) => job.state === "waiting_for_library");
+  // A rip held up for the library is news of a share gone: look again, so the
+  // notice doesn't wait for the window to be brought back to the front.
+  const held = waiting.map((job) => job.id).join(",");
+  useEffect(() => {
+    if (held) void refreshPreflight().catch(() => undefined);
+  }, [held, refreshPreflight]);
+  const paths = (state.preflight?.checks ?? [])
+    .filter((check) => (check.id === "movies" || check.id === "shows") && check.code === "not_connected")
+    .map((check) => check.path ?? (check.id === "movies" ? state.settings.movies_dir : state.settings.shows_dir));
+  if (paths.length === 0 || waiting.length === 0) return { paths, waiting: null };
+  const sizes = waiting.flatMap((job) => job.titles.filter((t) => t.file != null).map((t) => t.size_bytes));
+  const total = sizes.every((s) => s != null) ? sizes.reduce<number>((sum, s) => sum + (s ?? 0), 0) : null;
+  const count = waiting.length === 1 ? "1 rip" : `${waiting.length} rips`;
+  return {
+    paths,
+    waiting: `${count}${total ? ` (${size(total)})` : ""} ${waiting.length === 1 ? "is waiting in staging, and is filed by itself" : "are waiting in staging, and are filed by themselves"} once the library is back.`,
+  };
+}
+
 export function Rip() {
   const { state, backend, go, useMakemkv } = useApp();
+  const away = useLibraryAway();
   const action = useAction();
   const { status, jobs, progress, settings } = state;
   const { activity } = status;
@@ -121,6 +149,7 @@ export function Rip() {
     drive,
     several,
     findMakemkv: () => useMakemkv(null),
+    libraryAway: away.paths.length > 0,
   });
 
   const queue = reviewQueue(jobs);
@@ -174,6 +203,7 @@ export function Rip() {
           {MAKEMKV_KEY_EXPIRED}. {MAKEMKV_KEY_EXPIRED_STILL_RIPPING}
         </Banner>
       )}
+      <LibraryOffline paths={away.paths} waiting={away.waiting} />
       {several ? (
         <>
           {heldScene && <HeldStrip scene={heldScene} error={action.error} />}
@@ -455,6 +485,8 @@ interface SceneContext {
   several: boolean;
   /** Stop using the MakeMKV chosen in Settings, for one found in the usual places. */
   findMakemkv: () => Promise<void>;
+  /** The notice above says the library can't be reached, so a panel needn't say so again. */
+  libraryAway: boolean;
 }
 
 /** The panel's content for `activity`. */
@@ -656,7 +688,9 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
           disc: "done",
           eyebrow: "Not filed yet",
           headline: `${name} is waiting for the library`,
-          detail: `It's copied and safe in staging. It will be filed as soon as the library folder can be reached. ${takeOut}`,
+          detail: context.libraryAway
+            ? `It's copied and safe in staging. ${takeOut}`
+            : `It's copied and safe in staging. It will be filed as soon as the library folder can be reached. ${takeOut}`,
           brief: "Copied, and waiting for the library. Take the disc out.",
           wantsYou: true,
           actions: (

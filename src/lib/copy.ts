@@ -32,6 +32,11 @@ export const TMDB_UNCHECKED = "Your new key hasn't been checked yet";
 export const TMDB_UNCHECKED_DETAIL =
   "TMDB couldn't be reached to check it, so the rips your old key was refused for still wait in review. Once this computer is online, check the key again, or look the rips up again in Needs review.";
 
+/** Said wherever a library folder's drive or network share isn't connected. */
+export function libraryAway(folders: number): string {
+  return `Can't read ${folders === 1 ? "this folder" : "these folders"} of your library. Is the drive or network share connected?`;
+}
+
 /** Said when Reconnect found a library folder still out of reach. */
 export const RECONNECT_FAILED =
   "Couldn't reconnect. Check the drive is plugged in or the NAS is switched on; a share RoxTheRipper hasn't used before has to be connected in Finder first (Go, then Connect to Server).";
