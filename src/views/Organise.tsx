@@ -470,7 +470,9 @@ function Preview({
         : next.status === "skipped"
           ? `${baseName(next.source)} will be left where it is.`
           : next.status === "conflict"
-            ? `${name} is already in the library, so it stays here.`
+            ? next.note === CLASH_HERE
+              ? `Another file in this folder is already going where ${name} would go.`
+              : `${name} is already in the library, so it stays here.`
             : null,
       next.source,
     );
@@ -662,6 +664,12 @@ function Preview({
 /** Files whose answer a person can change. Organised files are left alone and unreadable ones never move. */
 const CHANGEABLE = new Set<ProposalStatus>(["ready", "needs_choice", "conflict", "unmatched", "skipped"]);
 
+/**
+ * The note `correct` in rox-core's organise.rs gives a file going where another
+ * file in the same plan is already going. Kept word for word in step with it.
+ */
+const CLASH_HERE = "another file in this folder is already going there";
+
 /** Which part of a row's answer is being changed: what the file is, or its file name. */
 type Part = "what" | "name";
 
@@ -698,6 +706,8 @@ function PlanRow({
     kind = "Film";
   }
 
+  // In the way of another file in this folder, not of one in the library.
+  const clashHere = row.note === CLASH_HERE;
   const guess = guessFor(row);
   const send = (correction: Correction) =>
     void action.run(async () => onAnswered(await backend.organiseCorrect(row.source, correction), correction));
@@ -738,15 +748,17 @@ function PlanRow({
           )}
           {row.note && <div className="planrow__note">{sentence(row.note)}</div>}
           {row.status === "conflict" &&
-            (row.tv ? (
+            (row.tv && !clashHere ? (
               // Renaming keeps the episode code, so a renamed episode is still in the way.
               <div className="planrow__note">
                 Compare the two. If this is a different episode, change it. Otherwise leave it here: the library
                 already has this episode.
               </div>
             ) : (
+              // Another file in the plan going to the same place: a new name clears it, for an episode too.
               <div className="planrow__note">
-                Compare the two. If this is a different film, change it. To keep both,{" "}
+                {clashHere ? "" : "Compare the two. "}If this is a different {row.tv ? "episode" : "film"}, change it. To
+                keep both,{" "}
                 {row.target ? (
                   <button type="button" className="link" disabled={action.busy} onClick={() => onEdit("name")}>
                     rename this one
@@ -790,7 +802,7 @@ function PlanRow({
             </>
           )}
           <RevealButton path={row.source} label="Show file" />
-          {row.status === "conflict" && row.target && (
+          {row.status === "conflict" && row.target && !clashHere && (
             <RevealButton path={row.target} label="Show the one in the library" />
           )}
           {action.error && <span className="review__error">{sentence(action.error)}</span>}

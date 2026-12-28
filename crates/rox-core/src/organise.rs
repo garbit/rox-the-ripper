@@ -683,6 +683,7 @@ pub async fn correct(
     } else if taken_here {
         (
             ProposalStatus::Conflict,
+            // The Organise screen knows this clash by these words (CLASH_HERE).
             Some("another file in this folder is already going there".to_owned()),
         )
     } else {

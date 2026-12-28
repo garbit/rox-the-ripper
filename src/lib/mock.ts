@@ -1729,6 +1729,13 @@ export function mockBackend(): Backend {
           : [
               // An episode the library already has: renaming it keeps S02E03, so it stays in the way.
               { ...ranger(3), status: "conflict" as const, note: "a file is already at the destination" },
+              // Another file here going to the same episode, with nothing in the library: a new name clears it.
+              {
+                ...ranger(2),
+                source: row("LONE_RANGER_S2_D2/title_t00.mkv", "ready", null).source,
+                status: "conflict" as const,
+                note: "another file in this folder is already going there",
+              },
               // A TV disc with nothing to go on: name one episode and the rest can be numbered on from it.
               ...[0, 1, 2].map((n) =>
                 row(`DISC_3/title_t0${n}.mkv`, "unmatched", null, "the name says nothing about the content"),

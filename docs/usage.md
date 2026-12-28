@@ -242,6 +242,10 @@ same folder under the name you give it. An episode keeps its season and
 episode number whatever it is called, so renaming it doesn't help: change it
 if it is a different episode, or leave it where it is.
 
+Two files in the folder going to the same place, with nothing in the library
+there yet, are told apart the same way: change one if it is something else,
+or rename it to keep both. This works for an episode too.
+
 ## TheDiscDB
 
 [TheDiscDB](https://thediscdb.com) is a community record of what each title on
