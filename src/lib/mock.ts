@@ -2281,6 +2281,7 @@ export function mockBackend(): Backend {
             choice: held.choice,
             finished_at: NOW,
             titles: [],
+            set_aside: [],
             joined: true,
             joined_onto: heldId,
             note: `Joined onto the earlier disc of ${held.choice?.title ?? "the film"}.`,
@@ -2288,6 +2289,8 @@ export function mockBackend(): Backend {
           patchJob(heldId, {
             state: fileNow ? "moving" : "awaiting_part",
             discs: Math.max(held.discs ?? 1, 1) + 1,
+            // Joined from more than one disc, it can't be filed from another title: those set aside go.
+            set_aside: [],
             titles: held.titles.map((t) => ({
               ...t,
               duration_secs: (t.duration_secs ?? 0) + (part.duration_secs ?? 0),
@@ -2370,6 +2373,8 @@ export function mockBackend(): Backend {
             review: null,
             finished_at: NOW,
             titles: [],
+            // As the app does: the titles set aside when it was named go with the join.
+            set_aside: [],
             joined: true,
             note: "Joined onto the end of the film already in the library.",
             target: waiting?.target ?? null,

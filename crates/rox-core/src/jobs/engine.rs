@@ -1604,9 +1604,10 @@ impl Engine {
 
     /// Join the rip `job_id`, in review, onto the end of the film `held_id`
     /// that is waiting in staging for its next disc. `title_id` is the
-    /// rip's title that carries the film on; its other titles are deleted.
-    /// Both files are in staging, so nothing goes to the library until the
-    /// film is filed: at once with `file_now`, or after yet another disc.
+    /// rip's title that carries the film on; its other titles are deleted,
+    /// and so are any the held film's disc set aside. Both files are in
+    /// staging, so nothing goes to the library until the film is filed: at
+    /// once with `file_now`, or after yet another disc.
     ///
     /// This blocks while the film is written out again.
     pub fn join_held(
@@ -1617,7 +1618,7 @@ impl Engine {
         file_now: bool,
     ) -> Result<(), CommandError> {
         let tool = join::find_mkvmerge().ok_or(join::JoinError::ToolMissing)?;
-        let (film, part, leftovers, work, choice) = {
+        let (film, part, work) = {
             let mut shared = self.lock();
             if shared.joining.contains(job_id) || shared.joining.contains(held_id) {
                 return Err(CommandError::Joining);
@@ -1627,32 +1628,20 @@ impl Engine {
                 return Err(CommandError::WrongState);
             }
             let film = held.main_file().cloned().ok_or(CommandError::WrongState)?;
-            let choice = held.choice.clone();
             let job = find_job(&mut shared.jobs, job_id)?;
             if job.state != JobState::NeedsReview {
                 return Err(CommandError::WrongState);
             }
-            let file_of = |t: &RippedTitle| t.file.clone();
             let part = job
                 .titles
                 .iter()
                 .find(|t| t.title_id == title_id)
-                .and_then(file_of)
+                .and_then(|t| t.file.clone())
                 .ok_or(CommandError::UnknownTitle)?;
-            // Its film is joined from both discs now, so no other title of
-            // this one could take its place after a clash: what else it
-            // has, set aside before or not, goes once the join is made.
-            let leftovers: Vec<PathBuf> = job
-                .titles
-                .iter()
-                .filter(|t| t.title_id != title_id)
-                .chain(&job.set_aside)
-                .filter_map(file_of)
-                .collect();
             let work = job.staging_dir.clone();
             shared.joining.insert(job_id.to_owned());
             shared.joining.insert(held_id.to_owned());
-            (film, part, leftovers, work, choice)
+            (film, part, work)
         };
         let joined = join::append_part(&tool, &film, &part, &work);
         {
@@ -1661,12 +1650,47 @@ impl Engine {
             shared.joining.remove(held_id);
         }
         let length = joined?;
+        self.joined_onto_held(job_id, title_id, held_id, length, file_now);
+        Ok(())
+    }
 
-        for file in leftovers {
-            let _ = fs::remove_file(file);
+    /// After [`Engine::join_held`] has written out the film `held_id` with
+    /// the title `title_id` of `job_id` on its end, `length` seconds long:
+    /// the rip is done, and what else either disc has in staging goes.
+    fn joined_onto_held(
+        &self,
+        job_id: &str,
+        title_id: u32,
+        held_id: &str,
+        length: u32,
+        file_now: bool,
+    ) {
+        // The film is joined from more than one disc now, so no other title
+        // of either could take its place after a clash: what else each has,
+        // set aside before or not, goes.
+        let mut leftovers = Vec::new();
+        let mut work = None;
+        let mut film = None;
+        let mut choice = None;
+        self.update_job(held_id, |held| {
+            leftovers.extend(std::mem::take(&mut held.set_aside));
+            film = held.main_file().cloned();
+            choice = held.choice.clone();
+        });
+        self.update_job(job_id, |job| {
+            let others = job.titles.iter().filter(|t| t.title_id != title_id);
+            leftovers.extend(others.cloned());
+            leftovers.extend(std::mem::take(&mut job.set_aside));
+            work = Some(job.staging_dir.clone());
+        });
+        delete_set_aside(leftovers);
+        if let Some(work) = &work {
+            tidy_staging(work);
         }
-        tidy_staging(&work);
-        let size = fs::metadata(&film).map(|m| m.len()).ok();
+        let size = film
+            .as_ref()
+            .and_then(|film| fs::metadata(film).ok())
+            .map(|m| m.len());
         self.update_job(held_id, |held| {
             for title in held.titles.iter_mut().filter(|t| t.file.is_some()) {
                 title.duration_secs = Some(length);
@@ -1685,7 +1709,6 @@ impl Engine {
                 title.file = None;
                 title.target = None;
             }
-            job.set_aside.clear();
             job.kind = Some(JobKind::Movie);
             job.choice = choice;
             job.state = JobState::Done;
@@ -1701,7 +1724,6 @@ impl Engine {
         if file_now {
             self.inner.filing.notify_one();
         }
-        Ok(())
     }
 
     /// The films with a disc waiting in staging for the next one, and how
@@ -1878,23 +1900,33 @@ impl Engine {
         let joined = join::append_part(&tool, &film, &part, &work);
         self.lock().joining.remove(job_id);
         joined?;
+        self.joined_part(job_id, &film, &work);
+        Ok(())
+    }
 
-        tidy_staging(&work);
+    /// After [`Engine::join_part`] has put the rip `job_id` on the end of
+    /// `film` in the library: the rip is done, and the titles passed over
+    /// when it was named, no longer wanted, are deleted before its staging
+    /// folder `work` is tidied, so the folder can go.
+    fn joined_part(&self, job_id: &str, film: &Path, work: &Path) {
+        let mut passed_over = Vec::new();
         self.update_job(job_id, |job| {
+            passed_over = std::mem::take(&mut job.set_aside);
             for title in &mut job.titles {
                 title.file = None;
-                title.target = Some(film.clone());
+                title.target = Some(film.to_owned());
             }
             job.state = JobState::Done;
             job.review = None;
             job.error = None;
             job.error_detail = None;
-            job.target = Some(film.clone());
+            job.target = Some(film.to_owned());
             job.finished_at = Some(unix_now());
             job.joined = true;
             job.note = Some("Joined onto the end of the film already in the library.".to_owned());
         });
-        Ok(())
+        delete_set_aside(passed_over);
+        tidy_staging(work);
     }
 
     /// Look a disc waiting in review up again, from the names and running
@@ -3385,8 +3417,9 @@ impl Engine {
             .any(|job| job.state == JobState::Moving)
     }
 
-    /// How much of the staging folder the titles set aside in review take:
-    /// those passed over for another, kept until that one is filed.
+    /// How much of the staging folder the titles set aside take: those
+    /// passed over for another when a rip was named, kept until that one is
+    /// filed, whatever state its rip is in now.
     pub fn set_aside_bytes(&self) -> u64 {
         self.lock()
             .jobs
@@ -3398,8 +3431,10 @@ impl Engine {
     }
 
     /// A disc refused for lack of room in staging, said with how much of it
-    /// titles set aside in review take, which filing or discarding those
-    /// rips frees. Not for a staging folder on a disk that isn't connected.
+    /// titles set aside take, which filing or discarding their rips frees.
+    /// Those rips may be in Needs review, waiting for the library or failed,
+    /// so no one place is named. Not for a staging folder on a disk that
+    /// isn't connected.
     fn with_set_aside_room(&self, message: String) -> String {
         let held = self.set_aside_bytes();
         let staging = self.settings().staging_dir;
@@ -3407,7 +3442,7 @@ impl Engine {
             return message;
         }
         format!(
-            "{message} Titles you didn't choose in Needs review take up {} of the staging folder until their rips are filed or discarded.",
+            "{message} Titles left out when rips were named take up {} of the staging folder. They're kept until their rips are filed or discarded.",
             gigabytes(held)
         )
     }
@@ -16424,9 +16459,7 @@ fi
                 bench
                     .engine
                     .with_set_aside_room("No room.".into())
-                    .starts_with(
-                        "No room. Titles you didn't choose in Needs review take up 0.0 GB"
-                    )
+                    .starts_with("No room. Titles left out when rips were named take up 0.0 GB")
             );
             bench.engine.shutdown();
 
@@ -16479,6 +16512,133 @@ fi
                 bench.engine.resolve_review(&job.id, 5, fisher_king()),
                 Err(CommandError::UnknownTitle)
             ));
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn joining_a_rip_onto_the_library_after_a_clash_deletes_what_it_set_aside() {
+            // The library has the film's first disc under its name, so the
+            // film chosen from this one, its second, clashes with it.
+            let bench = two_cuts_waiting(Some(b"the first disc"), true);
+            let job = bench.engine.snapshot().jobs[0].clone();
+            let (part, cut) = (
+                job.titles[0].file.clone().unwrap(),
+                job.titles[1].file.clone().unwrap(),
+            );
+            bench
+                .engine
+                .resolve_review(&job.id, 0, fisher_king())
+                .unwrap();
+            clashed(&bench).await;
+            // One title to join on, and the other cut set aside.
+            let (film, joined_part, _) = bench.engine.joinable(&job.id).unwrap();
+            assert_eq!(joined_part, part);
+            assert!(cut.is_file());
+
+            // What mkvmerge leaves: one longer film, and no part.
+            fs::write(&film, "the first disc and the second").unwrap();
+            fs::remove_file(&part).unwrap();
+            bench.engine.joined_part(&job.id, &film, &job.staging_dir);
+
+            let done = bench.engine.snapshot().jobs[0].clone();
+            assert_eq!(done.state, JobState::Done);
+            assert!(done.set_aside.is_empty());
+            assert!(!cut.exists(), "the other cut is deleted with the join");
+            assert!(!job.staging_dir.exists(), "its staging folder is gone");
+            assert_eq!(bench.engine.set_aside_bytes(), 0);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn joining_onto_a_film_held_for_its_next_disc_deletes_what_either_set_aside() {
+            let bench = two_cuts_waiting(None, true);
+            let first = bench.engine.snapshot().jobs[0].clone();
+            let held_cut = first.titles[1].file.clone().unwrap();
+            // The first disc's film, held for its next disc, its other cut set aside.
+            bench
+                .engine
+                .hold_for_next_disc(&first.id, 0, fisher_king())
+                .unwrap();
+            let held = bench.engine.snapshot().jobs[0].clone();
+            assert_eq!(held.state, JobState::AwaitingPart);
+            assert_eq!(
+                held.set_aside
+                    .iter()
+                    .map(|t| t.title_id)
+                    .collect::<Vec<_>>(),
+                [5]
+            );
+
+            // The next disc, in review, with the part, a title not chosen
+            // and one set aside before.
+            let dir = bench.staging.join("2-next");
+            let file = |id: u32| {
+                let file = dir.join(format!("t{id:02}/title_t{id:02}.mkv"));
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(&file, format!("title {id}")).unwrap();
+                RippedTitle {
+                    replaces: None,
+                    title_id: id,
+                    duration_secs: Some(3600),
+                    size_bytes: Some(7),
+                    file: Some(file),
+                    target: None,
+                }
+            };
+            let mut next = Job::new("2-next".into(), "FISHER_KING_D2".into(), dir.clone(), 1);
+            next.state = JobState::NeedsReview;
+            next.review = Some(ReviewReason::NotConfident);
+            next.titles = vec![file(0), file(1)];
+            next.set_aside = vec![file(2)];
+            let staged: Vec<PathBuf> = next
+                .titles
+                .iter()
+                .chain(&next.set_aside)
+                .filter_map(|t| t.file.clone())
+                .collect();
+            bench.engine.lock().jobs.insert(0, next);
+
+            // What mkvmerge leaves: the held film longer, and no part.
+            let film = held.main_file().unwrap().clone();
+            fs::write(&film, "the film and its second disc").unwrap();
+            fs::remove_file(&staged[0]).unwrap();
+            bench
+                .engine
+                .joined_onto_held("2-next", 0, &first.id, 9000, false);
+
+            let held = job_named(&bench, &first.id);
+            assert_eq!(held.discs, 2);
+            assert_eq!(held.state, JobState::AwaitingPart);
+            assert!(held.set_aside.is_empty(), "no longer one to choose");
+            assert!(!held_cut.exists());
+            assert!(film.is_file(), "the joined film is kept");
+            let next = job_named(&bench, "2-next");
+            assert_eq!(next.state, JobState::Done);
+            assert!(next.set_aside.is_empty());
+            assert!(staged.iter().all(|f| !f.exists()));
+            assert!(!dir.exists(), "its staging folder is gone");
+            assert_eq!(bench.engine.set_aside_bytes(), 0);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_disc_refused_for_room_counts_what_rips_waiting_for_the_library_set_aside() {
+            // The library is offline, so the film waits for it, its other
+            // cut kept: not a rip in Needs review, so none is named.
+            let bench = two_cuts_waiting(None, false);
+            let job = bench.engine.snapshot().jobs[0].clone();
+            bench
+                .engine
+                .resolve_review(&job.id, 0, fisher_king())
+                .unwrap();
+            bench.job_in(JobState::WaitingForLibrary).await;
+            assert_eq!(
+                bench.engine.set_aside_bytes(),
+                b"the other cut".len() as u64
+            );
+            let said = bench.engine.with_set_aside_room("No room.".into());
+            assert!(said.starts_with("No room. Titles left out when rips were named take up"));
+            assert!(!said.contains("Needs review"));
             bench.engine.shutdown();
         }
 
