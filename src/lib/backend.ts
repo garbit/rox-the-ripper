@@ -62,7 +62,8 @@ export interface EpisodeAnswer {
 
 /** One ripped title as numbered in Needs review, with its length, to check against the season's listing. */
 export interface NumberedTitle extends EpisodeAnswer {
-  duration_secs: number;
+  /** Null when the rip's length isn't known: it is then named but not checked. */
+  duration_secs: number | null;
 }
 
 /** What a season's listing on TMDB says of one numbered title. */

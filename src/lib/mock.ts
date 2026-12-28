@@ -32,8 +32,10 @@
 //   Use a different title offers it, and filing it finds it is the library's
 //   own file),
 //   tvunclear (a TV disc in review whose name fits two series, Blackadder and
-//   Black Books, both listed to choose from; each title's episode name and
-//   whether its length fits follow the series, season and numbers given),
+//   Black Books, both listed to choose from, and not Black Mirror, which the
+//   search found but doesn't fit the name; each title's episode name and
+//   whether its length fits follow the series, season and numbers given, the
+//   third title's length unknown so it is named but not checked),
 //   tvstop (a TV disc copying, four of its six episodes done, to stop and keep them;
 //   `&onerun` copies them all in one run, so no count is known),
 //   partfiled (History with a film filed before its longer cut failed to go:
@@ -307,7 +309,12 @@ function history(): Job[] {
       disc_hash: "61485B316D32A8ECF5961523172045BF",
       scan_log: `${STAGING}/r-ranger/makemkv-info.txt`,
       tv: {
-        candidates: [{ series: { id: 31179, name: "The Lone Ranger", year: 1949 }, title_score: 1 }],
+        // The search found other series by the name, but the guess was clear: only its own is shown.
+        candidates: [
+          { series: { id: 31179, name: "The Lone Ranger", year: 1949 }, title_score: 1 },
+          { series: { id: 2446, name: "The Lone Ranger", year: 1966 }, title_score: 1 },
+          { series: { id: 61712, name: "The Legend of the Lone Ranger", year: 1981 }, title_score: 0.71 },
+        ],
         season: 2,
         assignments: [0, 1, 2, 3, 4, 5].map((i) => ({
           title_id: i,
@@ -556,7 +563,12 @@ export function mockBackend(): Backend {
         disc_name: "The Lone Ranger",
         target: `${folder}/The Lone Ranger (1949) S01E02.mkv`,
         tv: {
-          candidates: [{ series: { id: 31179, name: "The Lone Ranger", year: 1949 }, title_score: 1 }],
+          // The search found other series by the name, but the guess was clear: only its own is shown.
+        candidates: [
+          { series: { id: 31179, name: "The Lone Ranger", year: 1949 }, title_score: 1 },
+          { series: { id: 2446, name: "The Lone Ranger", year: 1966 }, title_score: 1 },
+          { series: { id: 61712, name: "The Legend of the Lone Ranger", year: 1981 }, title_score: 0.71 },
+        ],
           season: 1,
           assignments: [0, 1, 2, 3].map((i) => ({ title_id: i, episode: i + 1, last_episode: null, episode_name: null })),
           doubts: [],
@@ -609,12 +621,15 @@ export function mockBackend(): Backend {
           candidates: [
             { series: { id: 7246, name: "Blackadder", year: 1983 }, title_score: 0.62 },
             { series: { id: 1972, name: "Black Books", year: 2000 }, title_score: 0.6 },
+            // Found by the search but far from the name: not offered.
+            { series: { id: 42009, name: "Black Mirror", year: 2011 }, title_score: 0.38 },
           ],
           season: 1,
           assignments: [0, 1, 2].map((i) => ({ title_id: i, episode: i + 1, last_episode: null, episode_name: null })),
           doubts: ["series_unclear"],
         },
-        titles: ripped("u-black", [33.1, 32.8, 31.9]),
+        // The last title's length wasn't read: it is named, but its length isn't checked.
+        titles: ripped("u-black", [33.1, 32.8, 31.9]).map((t, i) => (i === 2 ? { ...t, duration_secs: null } : t)),
       }),
       ...jobs.filter((j) => j.id !== "r-ranger"),
     ];
@@ -1335,7 +1350,12 @@ export function mockBackend(): Backend {
               target: `${folder}/The Lone Ranger (1949) S01E0${i + 1}.mkv`,
             })),
             tv: {
-              candidates: [{ series: { id: 31179, name: "The Lone Ranger", year: 1949 }, title_score: 1 }],
+              // The search found other series by the name, but the guess was clear: only its own is shown.
+        candidates: [
+          { series: { id: 31179, name: "The Lone Ranger", year: 1949 }, title_score: 1 },
+          { series: { id: 2446, name: "The Lone Ranger", year: 1966 }, title_score: 1 },
+          { series: { id: 61712, name: "The Legend of the Lone Ranger", year: 1981 }, title_score: 0.71 },
+        ],
               season: 1,
               assignments: [0, 1, 2, 3, 4, 5].map((i) => ({ title_id: i, episode: i + 1, last_episode: null, episode_name: null })),
               doubts: [],
@@ -2447,7 +2467,10 @@ export function mockBackend(): Backend {
             title_id: t.title_id,
             names: inSeason.map((n) => names[seriesId]?.[n - 1] ?? `Episode ${n}`),
             listed_mins: listedMins,
-            fits: listedMins == null ? null : Math.abs(t.duration_secs / 60 - listedMins) <= Math.max(3, listedMins * 0.12),
+            fits:
+              listedMins == null || t.duration_secs == null
+                ? null
+                : Math.abs(t.duration_secs / 60 - listedMins) <= Math.max(3, listedMins * 0.12),
             past_end: inSeason.length < numbers.length,
           };
         }),

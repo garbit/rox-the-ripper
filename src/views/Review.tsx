@@ -26,6 +26,7 @@ import type {
   MovieChoice,
   SubtitleAllowance,
   SubtitleStep,
+  TvIdentification,
 } from "../lib/types";
 
 const DISCDB_CONTRIBUTE = "https://thediscdb.com/contribute";
@@ -782,7 +783,8 @@ function EpisodesForm({
   // Asked again a moment after each change of series, season or number; a season is fetched once.
   const numbered = episodes.map((e) => ({
     ...e,
-    duration_secs: ripped.find((t) => t.title_id === e.title_id)?.duration_secs ?? 0,
+    // Unknown, it is named but not checked.
+    duration_secs: ripped.find((t) => t.title_id === e.title_id)?.duration_secs ?? null,
   }));
   const checking = series && seasonNo != null && numbered.length > 0 ? JSON.stringify([series.id, seasonNo, numbered]) : null;
   const [listing, setListing] = useState<{ asked: string; fits: ListedFit[] } | null>(null);
@@ -974,7 +976,7 @@ function EpisodesForm({
             setSeriesChosen(true);
           }}
           initialQuery={job.disc_name ?? ""}
-          candidates={found ? [] : (guess?.candidates ?? []).map((c) => c.series)}
+          candidates={found ? [] : seriesContenders(guess)}
           disabled={busy}
         />
       </section>
@@ -1216,6 +1218,20 @@ function ListedLine({
       ) : null}
     </span>
   );
+}
+
+/**
+ * The series to offer side by side when the guess couldn't tell which one a TV disc is: the ones it
+ * weighed, as identify_tv does (up to 4 whose names match within 0.15 of the best). A disc whose
+ * series was clear offers none, and its series shows as picked with Change.
+ */
+function seriesContenders(guess: TvIdentification | null): SeriesPick[] {
+  if (!guess?.doubts.includes("series_unclear")) return [];
+  const best = Math.max(...guess.candidates.map((c) => c.title_score));
+  return guess.candidates
+    .filter((c) => best - c.title_score < 0.15)
+    .slice(0, 4)
+    .map((c) => c.series);
 }
 
 /** Numbers as runs: `1–6`, `1–3, 5`. */

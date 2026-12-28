@@ -623,7 +623,8 @@ fn within_slack(delta: f32, runtime: u32) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NumberedTitle {
     pub title_id: u32,
-    pub duration_secs: u32,
+    /// None when the rip's length isn't known: then it isn't checked.
+    pub duration_secs: Option<u32>,
     pub episode: u32,
     pub last_episode: Option<u32>,
 }
@@ -666,12 +667,11 @@ pub fn check_numbering(season: &Season, titles: &[NumberedTitle]) -> Vec<ListedF
                     .filter_map(|e| e.name.clone())
                     .collect(),
                 listed_mins,
-                fits: listed_mins.map(|runtime| {
-                    within_slack(
-                        runtime_delta_mins(title.duration_secs, None, runtime),
-                        runtime,
-                    )
-                }),
+                fits: listed_mins
+                    .zip(title.duration_secs)
+                    .map(|(runtime, duration)| {
+                        within_slack(runtime_delta_mins(duration, None, runtime), runtime)
+                    }),
                 past_end: listed.iter().any(Option::is_none),
             }
         })
@@ -1272,7 +1272,7 @@ mod tests {
     fn numbered(title_id: u32, minutes: f64, episode: u32, last: Option<u32>) -> NumberedTitle {
         NumberedTitle {
             title_id,
-            duration_secs: (minutes * 60.0) as u32,
+            duration_secs: Some((minutes * 60.0) as u32),
             episode,
             last_episode: last,
         }
@@ -1320,6 +1320,19 @@ mod tests {
         // Episode 4 isn't listed.
         assert!(found[1].past_end);
         assert_eq!(found[1].fits, None);
+    }
+
+    #[test]
+    fn a_title_of_unknown_length_is_named_but_not_checked() {
+        let season = listing(&[Some(30)]);
+        let untimed = NumberedTitle {
+            duration_secs: None,
+            ..numbered(0, 0.0, 1, None)
+        };
+        let found = check_numbering(&season, &[untimed]);
+        assert_eq!(found[0].names, ["Episode 1"]);
+        assert_eq!(found[0].listed_mins, Some(30));
+        assert_eq!(found[0].fits, None);
     }
 
     #[tokio::test]

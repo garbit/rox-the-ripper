@@ -93,11 +93,12 @@ DVD.
 A disc RoxTheRipper cannot name with confidence is still ripped and waits
 under **Needs review**, where you pick the right film and it is filed. For a
 TV disc you choose the series and season and give each title its episode
-number (or number them in order with one click). When more than one series
-fits the disc's name, each is listed to choose from. Under each title is the
-name TMDB gives the episode it is numbered as, with a warning when its length
-doesn't fit that episode or the season has no such episode; these follow each
-change of series, season or number. A rip whose files you delete yourself
+number (or number them in order with one click). When the app couldn't tell
+which of a few series with names like the disc's it is, each of them is
+listed to choose from. Under each title is the name TMDB gives the episode it
+is numbered as, with a warning when its length doesn't fit that episode or
+the season has no such episode (a title whose length isn't known is named but
+not checked); these follow each change of series, season or number. A rip whose files you delete yourself
 drops out of the list.
 
 To find a film, type its title, with the year after it to narrow it down

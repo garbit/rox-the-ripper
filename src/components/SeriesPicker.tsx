@@ -26,7 +26,7 @@ export function SeriesPicker({
   picked: SeriesPick | null;
   onPick: (series: SeriesPick | null) => void;
   initialQuery: string;
-  /** The series the app found that fit the disc, best first. */
+  /** The few series the app couldn't tell between, best first; empty when it could. */
   candidates?: SeriesPick[];
   disabled?: boolean;
 }) {
@@ -70,7 +70,7 @@ export function SeriesPicker({
   // The picked series, then the others the app found, then what a search found.
   const listed = [...(picked ? [picked] : []), ...candidates, ...(results ?? [])]
     .filter((s, i, all) => all.findIndex((t) => t.id === s.id) === i)
-    .slice(0, Math.max(6, candidates.length + 1));
+    .slice(0, 6);
 
   return (
     <div className="picker">
