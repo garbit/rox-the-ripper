@@ -263,6 +263,7 @@ export interface DiscDbFinding {
 export type Blocker =
   | "setup_incomplete"
   | "makemkv_missing"
+  | "makemkv_chosen_unusable"
   | "makemkv_expired"
   | "makemkv_key_expired"
   | "makemkv_too_old"

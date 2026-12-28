@@ -258,6 +258,16 @@ If the app closes after the film was copied, while something you ticked was
 being copied after it, the film is kept and filed. A ticked item that was
 finished is filed too; one that was not is deleted.
 
+## Which MakeMKV it uses
+
+RoxTheRipper finds MakeMKV in the usual places by itself. To use another
+copy, click **Locate…** under MakeMKV in Settings and choose MakeMKV.app (the
+program inside it is used), or the `makemkvcon` program itself; anything
+that isn't a MakeMKV your computer can run is refused. If the copy you chose
+is later moved, deleted or broken by an update, ripping waits and says "The
+MakeMKV you chose can't be used": **Find it for me** goes back to the copy in
+the usual places. Another copy is never used in its place without asking.
+
 ## If the app can't start, or a screen breaks
 
 While the app starts it shows "Starting RoxTheRipper". If starting fails, the

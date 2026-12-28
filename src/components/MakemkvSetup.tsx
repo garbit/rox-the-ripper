@@ -40,7 +40,7 @@ function stepFraction(step: InstallStep): number | null {
  * installs it; elsewhere, and for anyone who prefers it, the steps by hand.
  */
 export function MakemkvInstall({ update = false }: { update?: boolean }) {
-  const { backend, refreshPreflight, saveSettings } = useApp();
+  const { backend, refreshPreflight, useMakemkv } = useApp();
   const action = useAction();
   const [step, setStep] = useState<InstallStep | null>(null);
   const [byHand, setByHand] = useState(!onMac);
@@ -54,8 +54,8 @@ export function MakemkvInstall({ update = false }: { update?: boolean }) {
     });
   const locate = () =>
     void action.run(async () => {
-      const picked = await backend.pickFile("Find makemkvcon");
-      if (picked) await saveSettings({ makemkvcon_path: picked });
+      const picked = await backend.pickFile("Find MakeMKV");
+      if (picked) await useMakemkv(picked);
     });
 
   const done = step?.step === "done" && !action.busy && !action.error;

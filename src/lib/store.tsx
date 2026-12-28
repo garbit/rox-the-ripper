@@ -95,6 +95,8 @@ interface App {
   /** Make `path` the films folder, creating it first if asked. */
   useMoviesFolder(path: string, create: boolean): Promise<void>;
   useShowsFolder(path: string, create: boolean): Promise<void>;
+  /** Use the MakeMKV at `path`, or with `null` the one found in the usual places. */
+  useMakemkv(path: string | null): Promise<void>;
   refreshPreflight(): Promise<void>;
   /** Where updating the app has got to. */
   update: UpdateStatus;
@@ -211,6 +213,15 @@ function Ready({
     [backend, refreshPreflight],
   );
 
+  const useMakemkv = useCallback(
+    async (path: string | null) => {
+      const saved = await backend.useMakemkv(path);
+      dispatch({ type: "settings", settings: saved });
+      await refreshPreflight();
+    },
+    [backend, refreshPreflight],
+  );
+
   const useMoviesFolder = useCallback(
     async (path: string, create: boolean) => {
       const saved = await backend.useMoviesFolder(path, create);
@@ -267,11 +278,24 @@ function Ready({
       go,
       saveSettings,
       useMoviesFolder,
+      useMakemkv,
       useShowsFolder,
       refreshPreflight,
       update,
     }),
-    [state, backend, view, focusJob, go, saveSettings, useMoviesFolder, useShowsFolder, refreshPreflight, update],
+    [
+      state,
+      backend,
+      view,
+      focusJob,
+      go,
+      saveSettings,
+      useMoviesFolder,
+      useShowsFolder,
+      useMakemkv,
+      refreshPreflight,
+      update,
+    ],
   );
   return <AppContext.Provider value={app}>{children}</AppContext.Provider>;
 }

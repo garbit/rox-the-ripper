@@ -92,6 +92,11 @@ export interface Backend {
    * folder on a disk or share that isn't connected. Leaves the shows folder alone.
    */
   useMoviesFolder(path: string, create: boolean): Promise<Settings>;
+  /**
+   * Use the MakeMKV at `path` (MakeMKV.app, or makemkvcon itself), or with `null` whichever copy is
+   * found in the usual places. Refused, changing nothing, when that isn't a MakeMKV that runs.
+   */
+  useMakemkv(path: string | null): Promise<Settings>;
   /** A TV shows folder to offer beside the films folder `path`; nothing is made. */
   suggestShowsFolder(path: string): Promise<ShowsSuggestion | null>;
   /** Mark a folder as the shows library, creating it first if asked. */
@@ -300,6 +305,7 @@ async function tauriBackend(): Promise<Backend> {
     plexSignInResult: (pinId) => invoke("plex_sign_in_result", { pinId }),
     testWebhook: (url) => invoke("test_webhook", { url }),
     useMoviesFolder: (path, create) => invoke("use_movies_folder", { path, create }),
+    useMakemkv: (path) => invoke("use_makemkv", { path }),
     useShowsFolder: (path, create) => invoke("use_shows_folder", { path, create }),
     suggestShowsFolder: (path) => invoke("suggest_shows_folder", { path }),
     disableAutoplay: () => invoke("disable_autoplay"),

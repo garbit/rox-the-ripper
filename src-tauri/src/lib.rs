@@ -687,6 +687,17 @@ async fn use_movies_folder(
         .map_err(text)
 }
 
+/// Use the MakeMKV at `path` (MakeMKV.app, or makemkvcon itself), or, with
+/// none, whichever copy is found in the usual places.
+#[tauri::command]
+async fn use_makemkv(app: State<'_, App>, path: Option<PathBuf>) -> CommandResult<Settings> {
+    let engine = app.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.use_makemkv(path.as_deref()))
+        .await
+        .map_err(text)?
+        .map_err(text)
+}
+
 /// A TV shows folder to offer beside the films folder `path`. Makes nothing.
 #[tauri::command]
 async fn suggest_shows_folder(
@@ -1971,6 +1982,7 @@ pub fn run() {
             test_webhook,
             use_movies_folder,
             use_shows_folder,
+            use_makemkv,
             suggest_shows_folder,
             disable_autoplay,
             set_paused,

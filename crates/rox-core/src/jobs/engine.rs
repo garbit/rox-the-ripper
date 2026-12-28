@@ -781,6 +781,16 @@ fn refusal_blocker(error: &makemkv::Error) -> Option<Blocker> {
     }
 }
 
+/// The blocker for no MakeMKV to run: the one chosen in Settings, when one
+/// was, can't be used; otherwise none is installed.
+fn missing_makemkv(settings: &Settings) -> Blocker {
+    if settings.makemkvcon_path.is_some() {
+        Blocker::MakemkvChosenUnusable
+    } else {
+        Blocker::MakemkvMissing
+    }
+}
+
 /// What a disc's entry in the history says when MakeMKV refused it.
 fn refusal_text(blocker: Blocker) -> &'static str {
     match blocker {
@@ -1207,6 +1217,26 @@ impl Engine {
             self.wake_loops();
         }
         Ok(settings)
+    }
+
+    /// Use the MakeMKV at `path`: MakeMKV.app, or `makemkvcon` itself (see
+    /// [`platform::makemkvcon_in`]). With no `path`, whichever copy is found
+    /// in the usual places. Refused, and nothing changed, when that is not a
+    /// MakeMKV this system can run, or there is no copy to find.
+    pub fn use_makemkv(&self, path: Option<&Path>) -> Result<Settings, CommandError> {
+        let chosen = match path {
+            Some(path) => Some(
+                platform::makemkvcon_in(path)
+                    .map_err(|error| CommandError::Makemkv(error.to_string()))?,
+            ),
+            None if platform::find_makemkvcon(None).is_none() => {
+                return Err(CommandError::Makemkv(
+                    "No copy of MakeMKV was found in the usual places. Install it, or use Locate… to show where it is.".to_owned(),
+                ));
+            }
+            None => None,
+        };
+        self.change_settings(|settings| settings.makemkvcon_path = chosen)
     }
 
     /// Use `path` as the films library: mark it and remember it. With `create`
@@ -3945,7 +3975,7 @@ impl Engine {
             return Err(blocked(Blocker::SetupIncomplete));
         }
         let Some(exe) = platform::find_makemkvcon(settings.makemkvcon_path.as_deref()) else {
-            return Err(blocked(Blocker::MakemkvMissing));
+            return Err(blocked(missing_makemkv(settings)));
         };
         if let Some(blocker) = self.lock().refusal {
             return Err(blocked(blocker));
@@ -4127,9 +4157,15 @@ impl Engine {
                     self.idle(options.poll_interval).await;
                 }
                 Err(error) => {
+                    let chosen = settings.makemkvcon_path.is_some();
                     let activity = match error {
                         makemkv::Error::NotFound(_) => Activity::Blocked {
-                            blocker: Blocker::MakemkvMissing,
+                            blocker: missing_makemkv(&settings),
+                        },
+                        // The copy chosen in Settings is there but will not
+                        // start, broken by an update, say.
+                        makemkv::Error::Spawn(_) if chosen => Activity::Blocked {
+                            blocker: Blocker::MakemkvChosenUnusable,
                         },
                         other => match refusal_blocker(&other) {
                             Some(blocker) => Activity::Blocked {
@@ -11278,6 +11314,49 @@ fi
             assert!(failed.error.unwrap().contains("unplug the drive"));
             let calls = fs::read_to_string(bench.tools().join("calls")).unwrap();
             assert_eq!(calls.matches("info disc").count(), 2, "{calls}");
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_chosen_makemkv_that_stopped_working_holds_ripping_and_is_not_swapped() {
+            // The copy chosen in Settings can no longer be run, as after a
+            // broken update.
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    let script = tools.join("makemkvcon");
+                    fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).unwrap();
+                },
+            );
+            bench.blocked_by(Blocker::MakemkvChosenUnusable).await;
+            assert!(bench.engine.snapshot().jobs.is_empty());
+            assert!(!bench.tools().join("calls").exists(), "MakeMKV never ran");
+
+            // Something that isn't MakeMKV is refused, changing nothing.
+            let before = bench.engine.settings().makemkvcon_path;
+            let other = bench.tools().join("rip.txt");
+            assert!(bench.engine.use_makemkv(Some(&other)).is_err());
+            assert_eq!(bench.engine.settings().makemkvcon_path, before);
+
+            // MakeMKV.app is taken as the makemkvcon inside it, and ripping
+            // carries on with it.
+            let app = bench.tools().join("MakeMKV.app");
+            let inside = app.join("Contents/MacOS/makemkvcon");
+            fs::create_dir_all(inside.parent().unwrap()).unwrap();
+            // Hands over to the fake, which finds its files beside itself.
+            let fake = bench.tools().join("makemkvcon");
+            fs::write(
+                &inside,
+                format!("#!/bin/sh\nexec sh '{}' \"$@\"\n", fake.display()),
+            )
+            .unwrap();
+            fs::set_permissions(&inside, fs::Permissions::from_mode(0o755)).unwrap();
+            let saved = bench.engine.use_makemkv(Some(&app)).unwrap();
+            assert_eq!(saved.makemkvcon_path, Some(inside));
+            bench.job_in(JobState::Done).await;
             bench.engine.shutdown();
         }
 

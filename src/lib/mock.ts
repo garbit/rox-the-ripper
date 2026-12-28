@@ -1364,6 +1364,13 @@ export function mockBackend(): Backend {
       status.activity = { kind: "disc_finished", job_id: "r-sintel" };
       status.drive = inDrive;
       break;
+    case "chosenmakemkv":
+      // The copy chosen in Settings was on a disk that has gone.
+      makemkvFound = false;
+      settings = { ...settings, makemkvcon_path: "/Volumes/Tools/MakeMKV.app/Contents/MacOS/makemkvcon" };
+      status.activity = { kind: "blocked", blocker: "makemkv_chosen_unusable" };
+      status.drive = null;
+      break;
     case "nomakemkv":
       makemkvFound = false;
       settings = { ...settings, setup_done: false, tmdb_credential: null };
@@ -1553,7 +1560,7 @@ export function mockBackend(): Backend {
         id: "makemkv",
         status: makemkvFound ? "ok" : "action",
         code: makemkvFound ? "found" : "not_found",
-        path: makemkvFound ? "/Applications/MakeMKV.app/Contents/MacOS/makemkvcon" : null,
+        path: settings.makemkvcon_path ?? (makemkvFound ? "/Applications/MakeMKV.app/Contents/MacOS/makemkvcon" : null),
         required: true,
       },
       {
@@ -1733,6 +1740,23 @@ export function mockBackend(): Backend {
       if (notConnected(path)) return Promise.reject("the disk or network share this folder is on (/Volumes/media) isn't connected; connect it and try again");
       showsReady = true;
       settings = { ...settings, shows_dir: path };
+      return later(settings);
+    },
+    useMakemkv(path) {
+      if (path == null) {
+        settings = { ...settings, makemkvcon_path: null };
+        makemkvFound = true;
+      } else {
+        const inside = path.endsWith(".app") ? `${path}/Contents/MacOS/makemkvcon` : path;
+        if (!/\/makemkvcon(64\.exe|\.exe)?$/i.test(inside)) {
+          return Promise.reject("That isn't MakeMKV. Choose MakeMKV.app, or the makemkvcon program inside it.");
+        }
+        settings = { ...settings, makemkvcon_path: inside };
+        makemkvFound = true;
+      }
+      if (status.activity.kind === "blocked" && status.activity.blocker.startsWith("makemkv_")) {
+        setStatus({ kind: "waiting_for_disc", tray_open: true }, DRIVE);
+      }
       return later(settings);
     },
     useMoviesFolder(path) {

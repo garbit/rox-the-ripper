@@ -85,6 +85,11 @@ export function reviewExplanation(job: Job): string {
   }
 }
 
+/** The copy of MakeMKV chosen in Settings has gone or won't run: said the same everywhere. */
+export const MAKEMKV_CHOSEN_UNUSABLE = "The MakeMKV you chose can't be used";
+export const MAKEMKV_CHOSEN_UNUSABLE_WHY = "It may have been moved, deleted or broken by an update.";
+export const MAKEMKV_CHOSEN_UNUSABLE_DETAIL = `${MAKEMKV_CHOSEN_UNUSABLE_WHY} Find it for me looks for MakeMKV in the usual places, or choose a copy yourself with Locate… in Settings.`;
+
 export interface BlockerCopy {
   headline: string;
   detail: string;
@@ -101,6 +106,11 @@ export function blockerCopy(blocker: Blocker): BlockerCopy {
       return {
         headline: "MakeMKV isn't installed",
         detail: "RoxTheRipper reads discs with your own copy of MakeMKV, and can't find one.",
+      };
+    case "makemkv_chosen_unusable":
+      return {
+        headline: MAKEMKV_CHOSEN_UNUSABLE,
+        detail: MAKEMKV_CHOSEN_UNUSABLE_DETAIL,
       };
     case "makemkv_expired":
       return {

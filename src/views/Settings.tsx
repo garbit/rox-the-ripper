@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { CheckSavedKey, TmdbKeyForm } from "../components/TmdbKeyForm";
 import { Banner, Page, PathText, Switch, useAction } from "../components/ui";
-import { TMDB_REFUSED, TMDB_UNCHECKED } from "../lib/copy";
+import { MAKEMKV_CHOSEN_UNUSABLE, MAKEMKV_CHOSEN_UNUSABLE_WHY, TMDB_REFUSED, TMDB_UNCHECKED } from "../lib/copy";
 import { languageOptions } from "../lib/languages";
 import { useShowsSuggestion } from "../lib/showsSuggestion";
 import { useApp } from "../lib/store";
@@ -62,7 +62,7 @@ function serverName(server: MediaServer): string {
 }
 
 export function Settings() {
-  const { state, backend, saveSettings, useMoviesFolder, useShowsFolder } = useApp();
+  const { state, backend, saveSettings, useMoviesFolder, useShowsFolder, useMakemkv } = useApp();
   const action = useAction();
   const { settings, preflight } = state;
   const [changingKey, setChangingKey] = useState(false);
@@ -104,9 +104,10 @@ export function Settings() {
     });
   const locateMakemkv = () =>
     void action.run(async () => {
-      const picked = await backend.pickFile("Find makemkvcon");
-      if (picked) await saveSettings({ makemkvcon_path: picked });
+      const picked = await backend.pickFile("Find MakeMKV");
+      if (picked) await useMakemkv(picked);
     });
+  const findMakemkv = () => void action.run(() => useMakemkv(null));
 
   const found = preflight?.checks.find((c) => c.id === "makemkv");
   const key = settings.tmdb_credential;
@@ -381,20 +382,25 @@ export function Settings() {
           help={
             settings.makemkvcon_path
               ? found?.status === "ok"
-                ? "Using the copy you pointed to."
-                : "Nothing was found at the place you pointed to."
+                ? "Using the copy you chose."
+                : `${MAKEMKV_CHOSEN_UNUSABLE}. ${MAKEMKV_CHOSEN_UNUSABLE_WHY}`
               : found?.status === "ok"
                 ? "Found automatically."
-                : "Not found. Install MakeMKV, or point RoxTheRipper at it."
+                : "Not found. Install MakeMKV, or use Locate… to show RoxTheRipper where it is."
           }
           path={settings.makemkvcon_path ?? found?.path}
         >
-          <button type="button" className="btn btn--sm" onClick={locateMakemkv}>
+          <button type="button" className="btn btn--sm" disabled={action.busy} onClick={locateMakemkv}>
             Locate…
           </button>
           {settings.makemkvcon_path && (
-            <button type="button" className="btn btn--sm btn--quiet" onClick={() => save({ makemkvcon_path: null })}>
-              Find it automatically
+            <button
+              type="button"
+              className={`btn btn--sm${found?.status === "ok" ? " btn--quiet" : ""}`}
+              disabled={action.busy}
+              onClick={findMakemkv}
+            >
+              {found?.status === "ok" ? "Find it automatically" : "Find it for me"}
             </button>
           )}
         </Row>

@@ -309,7 +309,7 @@ mod tests {
     fn ready_when_every_required_check_passes() {
         let dir = TempDir::new().unwrap();
         let mut settings = settings_in(dir.path());
-        settings.makemkvcon_path = Some(std::env::current_exe().unwrap());
+        settings.makemkvcon_path = Some(crate::platform::testing::runnable_makemkvcon(dir.path()));
         settings.tmdb_credential = Some("key".into());
         fs::create_dir_all(&settings.movies_dir).unwrap();
         fs::create_dir_all(&settings.staging_dir).unwrap();

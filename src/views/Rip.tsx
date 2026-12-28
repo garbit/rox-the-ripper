@@ -80,7 +80,7 @@ function driveLabels(slots: DriveStatus[]): Map<number, string> {
 }
 
 export function Rip() {
-  const { state, backend, go } = useApp();
+  const { state, backend, go, useMakemkv } = useApp();
   const action = useAction();
   const { status, jobs, progress, settings } = state;
   const { activity } = status;
@@ -120,6 +120,7 @@ export function Rip() {
     run: runner,
     drive,
     several,
+    findMakemkv: () => useMakemkv(null),
   });
 
   const queue = reviewQueue(jobs);
@@ -453,6 +454,8 @@ interface SceneContext {
   drive: number | undefined;
   /** There is a row per drive: a disc's result belongs to the drive it was in. */
   several: boolean;
+  /** Stop using the MakeMKV chosen in Settings, for one found in the usual places. */
+  findMakemkv: () => Promise<void>;
 }
 
 /** The panel's content for `activity`. */
@@ -481,6 +484,15 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
           <button type="button" className="btn btn--primary" onClick={() => go("setup")}>
             Update MakeMKV…
           </button>
+        ) : activity.blocker === "makemkv_chosen_unusable" ? (
+          <>
+            <button type="button" className="btn btn--primary" disabled={busy} onClick={run(context.findMakemkv)}>
+              Find it for me
+            </button>
+            <button type="button" className="btn" onClick={() => go("settings")}>
+              Open Settings
+            </button>
+          </>
         ) : (
           <button type="button" className="btn btn--primary" onClick={() => go("setup")}>
             Open setup

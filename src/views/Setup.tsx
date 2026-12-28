@@ -5,6 +5,8 @@ import { CheckSavedKey, TmdbGuide, TmdbKeyForm } from "../components/TmdbKeyForm
 import { Banner, Page, PathText, useAction } from "../components/ui";
 import {
   blockerCopy,
+  MAKEMKV_CHOSEN_UNUSABLE,
+  MAKEMKV_CHOSEN_UNUSABLE_DETAIL,
   RECONNECT_FAILED,
   TMDB_REFUSED,
   TMDB_REFUSED_DETAIL,
@@ -153,7 +155,8 @@ function LibraryFolder({
 }
 
 export function Setup() {
-  const { state, backend, go, saveSettings, useMoviesFolder, useShowsFolder, refreshPreflight } = useApp();
+  const { state, backend, go, saveSettings, useMoviesFolder, useShowsFolder, useMakemkv, refreshPreflight } =
+    useApp();
   const action = useAction();
   const [changingKey, setChangingKey] = useState(false);
   const [addingMakemkvKey, setAddingMakemkvKey] = useState(false);
@@ -170,6 +173,8 @@ export function Setup() {
   });
 
   const makemkv = check("makemkv");
+  // The copy chosen in Settings has gone or won't run; no other is used in its place unasked.
+  const chosenUnusable = makemkv != null && makemkv.status !== "ok" && settings.makemkvcon_path != null;
   const tmdb = check("tmdb");
   const movies = check("movies");
   const shows = check("shows");
@@ -264,16 +269,24 @@ export function Setup() {
                   : keyLapsed
                     ? "MakeMKV's key has expired"
                     : "MakeMKV is installed"
-                : "Install MakeMKV"
+                : chosenUnusable
+                  ? MAKEMKV_CHOSEN_UNUSABLE
+                  : "Install MakeMKV"
             }
             actions={
-              makemkv.status === "ok" &&
-              !refusal &&
-              !keyLapsed &&
-              !addingMakemkvKey && (
-                <button type="button" className="btn" onClick={() => setAddingMakemkvKey(true)}>
-                  Enter a MakeMKV key…
+              chosenUnusable ? (
+                <button type="button" className="btn btn--primary" disabled={action.busy} onClick={run(() => useMakemkv(null))}>
+                  Find it for me
                 </button>
+              ) : (
+                makemkv.status === "ok" &&
+                !refusal &&
+                !keyLapsed &&
+                !addingMakemkvKey && (
+                  <button type="button" className="btn" onClick={() => setAddingMakemkvKey(true)}>
+                    Enter a MakeMKV key…
+                  </button>
+                )
               )
             }
           >
@@ -290,6 +303,16 @@ export function Setup() {
                   <>
                     <br />
                     <PathText path={makemkv.path} />
+                  </>
+                )}
+              </p>
+            ) : chosenUnusable ? (
+              <p>
+                {MAKEMKV_CHOSEN_UNUSABLE_DETAIL}
+                {settings.makemkvcon_path && (
+                  <>
+                    <br />
+                    <PathText path={settings.makemkvcon_path} />
                   </>
                 )}
               </p>

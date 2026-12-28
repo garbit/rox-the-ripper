@@ -57,16 +57,92 @@ pub fn makemkvcon_install_locations() -> Vec<PathBuf> {
     paths
 }
 
-/// Locate `makemkvcon`: the explicit path if given, else the standard install
-/// locations, else the `PATH`.
+/// Locate `makemkvcon`: the explicit path if given (see [`makemkvcon_in`]),
+/// else the standard install locations, else the `PATH`. A chosen path that
+/// cannot be used gives nothing: another copy is never put in its place
+/// without the owner saying so.
 pub fn find_makemkvcon(explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(path) = explicit {
-        return path.is_file().then(|| path.to_owned());
+        return makemkvcon_in(path).ok();
     }
     makemkvcon_install_locations()
         .into_iter()
         .chain(search_path(makemkvcon_names()))
-        .find(|p| p.is_file())
+        .find(|p| runnable(p))
+}
+
+/// Why something chosen as MakeMKV cannot be used.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ChosenMakemkv {
+    #[error("Nothing is at {} any more.", .0.display())]
+    Missing(PathBuf),
+    #[error("{}", not_makemkv_text())]
+    NotMakemkv,
+    #[error("The MakeMKV at {} can't be run. Install MakeMKV again, or choose another copy.", .0.display())]
+    NotRunnable(PathBuf),
+}
+
+fn not_makemkv_text() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "That isn't MakeMKV. Choose MakeMKV.app, or the makemkvcon program inside it."
+    } else if cfg!(windows) {
+        "That isn't MakeMKV. Choose makemkvcon64.exe in the folder MakeMKV is installed in."
+    } else {
+        "That isn't MakeMKV. Choose the makemkvcon program."
+    }
+}
+
+/// The `makemkvcon` to use for `picked`: the program itself; MakeMKV.app,
+/// or a folder MakeMKV is installed in, for the one inside; or MakeMKV's
+/// own window program, for the `makemkvcon` beside it. Refused unless it
+/// is a `makemkvcon` this system can run.
+pub fn makemkvcon_in(picked: &Path) -> Result<PathBuf, ChosenMakemkv> {
+    let named_so = |path: &Path, names: &[&str]| {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| names.iter().any(|name| n.eq_ignore_ascii_case(name)))
+    };
+    let inside = |dir: &Path| {
+        std::iter::once(dir.join("Contents/MacOS/makemkvcon"))
+            .chain(makemkvcon_names().iter().map(|name| dir.join(name)))
+            .find(|p| p.is_file())
+    };
+    let program = if picked.is_dir() {
+        inside(picked).ok_or(ChosenMakemkv::NotMakemkv)?
+    } else if !picked.exists() {
+        return Err(ChosenMakemkv::Missing(picked.to_owned()));
+    } else if named_so(picked, makemkvcon_names()) {
+        picked.to_owned()
+    } else if named_so(
+        picked,
+        &["MakeMKV", "makemkv", "makemkv.exe", "makemkv64.exe"],
+    ) {
+        // MakeMKV's window program: its command-line twin sits beside it.
+        picked
+            .parent()
+            .and_then(inside)
+            .ok_or(ChosenMakemkv::NotMakemkv)?
+    } else {
+        return Err(ChosenMakemkv::NotMakemkv);
+    };
+    if runnable(&program) {
+        Ok(program)
+    } else {
+        Err(ChosenMakemkv::NotRunnable(program))
+    }
+}
+
+/// Whether `path` is a file this system would run.
+fn runnable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 fn search_path(names: &[&str]) -> Vec<PathBuf> {
@@ -936,8 +1012,91 @@ async fn run(tool: &'static str, args: &[&str]) -> Result<(), EjectError> {
     Err(EjectError::Refused(format!("{tool}: {detail}")))
 }
 
+/// Help for tests elsewhere that need a MakeMKV to point at.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::path::{Path, PathBuf};
+
+    /// A file in `dir` that passes for `makemkvcon` on this system.
+    pub(crate) fn runnable_makemkvcon(dir: &Path) -> PathBuf {
+        let path = dir.join(super::makemkvcon_names()[0]);
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    mod choosing_makemkv {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::{Path, PathBuf};
+
+        use super::super::{ChosenMakemkv, find_makemkvcon, makemkvcon_in};
+
+        fn program(path: &Path, mode: u32) -> PathBuf {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "#!/bin/sh\n").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+            path.to_owned()
+        }
+
+        #[test]
+        fn makemkv_app_is_taken_as_the_makemkvcon_inside_it() {
+            let dir = tempfile::TempDir::new().unwrap();
+            let app = dir.path().join("Apps/MakeMKV.app");
+            let inside = program(&app.join("Contents/MacOS/makemkvcon"), 0o755);
+            let window = program(&app.join("Contents/MacOS/MakeMKV"), 0o755);
+
+            assert_eq!(makemkvcon_in(&app), Ok(inside.clone()));
+            assert_eq!(makemkvcon_in(&inside), Ok(inside.clone()));
+            assert_eq!(makemkvcon_in(&window), Ok(inside.clone()));
+            // A path saved by hand as the app works the same.
+            assert_eq!(find_makemkvcon(Some(&app)), Some(inside));
+        }
+
+        #[test]
+        fn a_file_that_is_not_a_makemkvcon_this_system_can_run_is_refused() {
+            let dir = tempfile::TempDir::new().unwrap();
+            let unrunnable = program(&dir.path().join("a/makemkvcon"), 0o644);
+            let other = program(&dir.path().join("b/vlc"), 0o755);
+            let empty_app = dir.path().join("Other.app");
+            fs::create_dir_all(&empty_app).unwrap();
+            let gone = dir.path().join("c/makemkvcon");
+
+            assert_eq!(
+                makemkvcon_in(&unrunnable),
+                Err(ChosenMakemkv::NotRunnable(unrunnable.clone()))
+            );
+            assert_eq!(makemkvcon_in(&other), Err(ChosenMakemkv::NotMakemkv));
+            assert_eq!(makemkvcon_in(&empty_app), Err(ChosenMakemkv::NotMakemkv));
+            assert_eq!(
+                makemkvcon_in(&gone),
+                Err(ChosenMakemkv::Missing(gone.clone()))
+            );
+            // A chosen copy that stopped working is not swapped for another.
+            assert_eq!(find_makemkvcon(Some(&unrunnable)), None);
+            assert_eq!(find_makemkvcon(Some(&gone)), None);
+            for error in [
+                ChosenMakemkv::NotRunnable(unrunnable),
+                ChosenMakemkv::NotMakemkv,
+                ChosenMakemkv::Missing(gone),
+            ] {
+                let text = error.to_string();
+                assert!(
+                    text.starts_with(char::is_uppercase) && text.ends_with('.'),
+                    "{text}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_drive_holding_a_disc_is_found_in_drutils_list() {
         let status = " Vendor   Product           Rev \n ASUS     SDRW-08U9M-U      A114\n\n           Type: No Media Inserted\n Vendor   Product           Rev \n HL-DT-ST BD-RE BU40N       1.05\n\n           Type: DVD-ROM              Name: /dev/disk5\n       Sessions: 1                  Tracks: 1 \n";
@@ -1333,7 +1492,8 @@ mod tests {
             find_makemkvcon(Some(Path::new("/nonexistent/makemkvcon"))),
             None
         );
-        let me = std::env::current_exe().unwrap();
-        assert_eq!(find_makemkvcon(Some(&me)), Some(me));
+        let dir = tempfile::TempDir::new().unwrap();
+        let program = super::testing::runnable_makemkvcon(dir.path());
+        assert_eq!(find_makemkvcon(Some(&program)), Some(program));
     }
 }

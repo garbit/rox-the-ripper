@@ -498,6 +498,9 @@ pub enum Blocker {
     /// First-run setup has not been finished.
     SetupIncomplete,
     MakemkvMissing,
+    /// The MakeMKV the owner chose in Settings has been moved or deleted,
+    /// or will not run. No other copy is used in its place unasked.
+    MakemkvChosenUnusable,
     /// MakeMKV's evaluation period has run out, and it will not read the
     /// disc without a key.
     MakemkvExpired,
