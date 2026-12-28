@@ -5,7 +5,7 @@ import { FilmPicker } from "../components/FilmPicker";
 import { SeriesPicker, type SeriesPick } from "../components/SeriesPicker";
 import type { IconName } from "../components/Icon";
 import { Icon } from "../components/Icon";
-import { JobRow, jobStatus } from "../components/JobRow";
+import { canFileAgain, JobRow, jobStatus } from "../components/JobRow";
 import { CopyWhileRipping, passedOver } from "../components/WhichCopy";
 import { Banner, Chip, ConfirmButton, Page, Poster, ProgressBar, RevealButton, useAction } from "../components/ui";
 import { demo, type Backend } from "../lib/backend";
@@ -174,6 +174,7 @@ export function Rip() {
           scene={sceneFor(activity, context(status.drive?.index, action.busy, run))}
           job={current}
           done={activity.kind === "disc_finished" ? stepsDone(jobs.find((j) => j.id === activity.job_id)) : 0}
+          filing={activity.kind === "disc_finished" && jobs.find((j) => j.id === activity.job_id)?.state === "moving"}
           discSize={wide ? 232 : 176}
           error={action.error}
         />
@@ -217,6 +218,7 @@ function StagePanel({
   scene,
   job,
   done,
+  filing = false,
   discSize,
   error,
 }: {
@@ -224,6 +226,8 @@ function StagePanel({
   job: Job | undefined;
   /** Steps a finished disc got through; 0 while a disc is in progress or there is none. */
   done: number;
+  /** The finished disc's rip is being filed now. */
+  filing?: boolean;
   discSize: number;
   error: string | null;
 }) {
@@ -258,7 +262,7 @@ function StagePanel({
       ) : (
         scene.working && <div className="poster poster--lg poster--wait" aria-hidden="true" />
       )}
-      <RipSteps job={job} done={done} />
+      <RipSteps job={job} done={done} filing={filing} />
     </section>
   );
 }
@@ -337,6 +341,7 @@ function DriveRow({
       <RipSteps
         job={job}
         done={!held && activity.kind === "disc_finished" ? stepsDone(state.jobs.find((j) => j.id === activity.job_id)) : 0}
+        filing={!held && activity.kind === "disc_finished" && state.jobs.find((j) => j.id === activity.job_id)?.state === "moving"}
       />
       {job && canNameNow(job) && <NameWhileRipping job={job} />}
       {job && canSayBoxNow(job) && <EpisodesOrFilm job={job} />}
@@ -347,10 +352,17 @@ function DriveRow({
   );
 }
 
-/** How many of the five steps a disc still in the drive got through: none if it has no rip to show, all but File if it waits to be named. */
+/**
+ * How many of the five steps a disc still in the drive got through: none if it
+ * has no rip to show, all five once it is filed, and all but File while it is
+ * copied but not yet filed (being filed, waiting to be named or for the
+ * library, filing stopped, or filing failed with the copy safe in staging).
+ */
 function stepsDone(job: Job | undefined): number {
-  if (job?.state === "failed" || job?.state === "interrupted" || job?.state === "cancelled") return 0;
-  return job?.state === "needs_review" || job?.state === "awaiting_part" ? 4 : 5;
+  if (!job || job.state === "done") return 5;
+  if (job.state === "failed") return canFileAgain(job) ? 4 : 0;
+  if (job.state === "interrupted" || job.state === "cancelled" || job.state === "discarded") return 0;
+  return 4;
 }
 
 /** A figure as it reads in a line of them: `39%`, `16 min left`. */
@@ -546,6 +558,112 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
         />
       );
       const went = finished?.state;
+      // Copied, and safe in staging: filing it again is what's wanted, not ripping the disc again.
+      const fileAgain = (label: string) =>
+        finished && (
+          <button type="button" className="btn" disabled={busy} onClick={run(() => backend.retryJob(finished.id))}>
+            {label}
+          </button>
+        );
+      if (went === "failed" && finished && canFileAgain(finished)) {
+        return {
+          disc: "absent",
+          glyph: "alert",
+          eyebrow: "Not filed",
+          headline: `${name} couldn't be filed`,
+          detail: (
+            <>
+              {finished.error ? `${finished.error} ` : ""}
+              It's copied and safe in staging, so the disc doesn't need ripping again. Put the trouble right, then try
+              filing it again. {takeOut}
+            </>
+          ),
+          brief: finished.error ?? "Copied, but not filed. The copy is safe in staging.",
+          wantsYou: true,
+          actions: (
+            <>
+              {tray}
+              {fileAgain("Try filing again")}
+            </>
+          ),
+        };
+      }
+      if (went === "moving") {
+        return {
+          disc: "done",
+          eyebrow: "Filing",
+          headline: `${name} is being filed`,
+          detail: `It's copied, and on its way into your library. ${takeOut}`,
+          brief: "Copied, and being filed. Take the disc out.",
+          wantsYou: true,
+          actions: tray,
+        };
+      }
+      if (went === "waiting_for_library") {
+        return {
+          disc: "done",
+          eyebrow: "Not filed yet",
+          headline: `${name} is waiting for the library`,
+          detail: `It's copied and safe in staging. It will be filed as soon as the library folder can be reached. ${takeOut}`,
+          brief: "Copied, and waiting for the library. Take the disc out.",
+          wantsYou: true,
+          actions: (
+            <>
+              {tray}
+              {fileAgain("Try filing now")}
+            </>
+          ),
+        };
+      }
+      if (went === "filing_stopped") {
+        return {
+          disc: "done",
+          eyebrow: "Not filed",
+          headline: `Filing ${name} was stopped`,
+          detail: `It's copied and safe in staging. Filing starts again from the beginning when you ask. ${takeOut}`,
+          brief: "Copied, but filing was stopped. Take the disc out.",
+          wantsYou: true,
+          actions: (
+            <>
+              {tray}
+              {fileAgain("File now")}
+            </>
+          ),
+        };
+      }
+      if (went === "awaiting_part") {
+        return {
+          disc: "done",
+          eyebrow: "Not filed yet",
+          headline: `${name} is waiting for its next disc`,
+          detail: `It's copied and kept in staging, so the next disc can be joined on. Put that disc in once this one is out, or file it as it is. ${takeOut}`,
+          brief: "Copied, and kept for the next disc. Take the disc out.",
+          wantsYou: true,
+          actions: (
+            <>
+              {tray}
+              {finished && canFileAgain(finished) && fileAgain("File as it is")}
+            </>
+          ),
+        };
+      }
+      if (went === "discarded") {
+        return {
+          disc: "absent",
+          glyph: "trash",
+          eyebrow: "Discarded",
+          headline: `${name} was discarded`,
+          detail: `Nothing was filed. ${takeOut}`,
+          brief: "Discarded, so nothing was filed. Take the disc out.",
+          wantsYou: true,
+          actions: (
+            <>
+              {tray}
+              {again}
+            </>
+          ),
+        };
+      }
       if (went === "failed" || went === "interrupted" || went === "cancelled") {
         const stopped = went === "cancelled";
         return {
@@ -1042,9 +1160,18 @@ function WaitingForNextDisc({ job }: { job: Job }) {
  * The steps of a disc, with where it is now. With no disc the row still
  * shows, every step yet to come: it says what will happen to the next disc,
  * and the panel keeps its shape when one goes in. A finished disc still in
- * the drive has every step ticked.
+ * the drive has the steps its rip got through ticked: all five once it is filed.
  */
-function RipSteps({ job, done }: { job: Job | undefined; done: number }) {
+function RipSteps({
+  job,
+  done,
+  filing = false,
+}: {
+  job: Job | undefined;
+  done: number;
+  /** The finished disc's rip is being filed now: the step after `done` is under way. */
+  filing?: boolean;
+}) {
   const steps = ["Read", "Identify", "Copy", "Check", "File"];
   const at = done
     ? done
@@ -1063,7 +1190,7 @@ function RipSteps({ job, done }: { job: Job | undefined; done: number }) {
       aria-label={job || done ? "Progress through this disc" : "What happens to each disc"}
     >
       {steps.map((label, index) => {
-        const state = index < at ? "done" : index === at && !done ? "now" : "next";
+        const state = index < at ? "done" : index === at && (!done || filing) ? "now" : "next";
         return (
           <li key={label} className={`ripstep ripstep--${state}`}>
             <span className="ripstep__mark" aria-hidden="true">

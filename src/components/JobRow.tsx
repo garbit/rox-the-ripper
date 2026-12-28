@@ -1,5 +1,5 @@
 import { reviewHeadline } from "../lib/copy";
-import { dayLabel, driveLabel, jobName, percent, relativeTo, ripTime, tidyPath, timeOfDay } from "../lib/format";
+import { dayLabel, driveLabel, jobName, percent, relativeTo, ripTime, size, tidyPath, timeOfDay } from "../lib/format";
 import { useApp } from "../lib/store";
 import type { Job, Progress } from "../lib/types";
 import type { IconName } from "./Icon";
@@ -93,6 +93,45 @@ function when(job: Job): string {
   return day === "Today" ? timeOfDay(job.created_at) : day;
 }
 
+/**
+ * A rip the app will file when asked, as `retry_job` decides: a film named and
+ * still on disk, or a rip whose every remaining file already knows where it
+ * goes (episodes), that is waiting, stopped, held for a next disc, or failed.
+ */
+export function canFileAgain(job: Job): boolean {
+  const ripped = job.titles.filter((t) => t.file != null);
+  return (
+    (job.state === "failed" ||
+      job.state === "waiting_for_library" ||
+      job.state === "filing_stopped" ||
+      job.state === "awaiting_part") &&
+    ((job.choice != null && job.titles.some((t) => t.title_id === job.main_title && t.file != null)) ||
+      (ripped.length > 0 && ripped.every((t) => t.target != null)))
+  );
+}
+
+/**
+ * A rip whose files are still in staging that History lets you throw away, as
+ * `discard_job` allows. Rips in review are discarded from Needs review, and an
+ * interrupted one is refused.
+ */
+export function discardable(job: Job): boolean {
+  return (
+    (job.state === "failed" ||
+      job.state === "waiting_for_library" ||
+      job.state === "filing_stopped" ||
+      job.state === "awaiting_part") &&
+    job.titles.some((t) => t.file != null)
+  );
+}
+
+/** What a rip's files in staging take up, `6.5 GB`, or "" when that wasn't recorded. */
+export function stagedSize(job: Job): string {
+  const staged = job.titles.filter((t) => t.file != null);
+  if (staged.length === 0 || staged.some((t) => t.size_bytes == null)) return "";
+  return size(staged.reduce((sum, t) => sum + (t.size_bytes ?? 0), 0));
+}
+
 export function JobRow({
   job,
   showDay = true,
@@ -119,16 +158,8 @@ export function JobRow({
   const nth =
     job.state === "failed" && job.drive_disc ? `${ordinal(job.drive_disc)} disc since the drive was plugged in` : null;
   const timing = [showTiming ? ripTime(job) : null, showTiming ? where : null, nth].filter(Boolean).join(" · ") || null;
-  // As the app decides: a film named and still on disk, or a rip whose every
-  // remaining file already knows where it goes (episodes).
-  const ripped = job.titles.filter((t) => t.file != null);
-  const canRetry =
-    (job.state === "failed" ||
-      job.state === "waiting_for_library" ||
-      job.state === "filing_stopped" ||
-      job.state === "awaiting_part") &&
-    ((job.choice != null && job.titles.some((t) => t.title_id === job.main_title && t.file != null)) ||
-      (ripped.length > 0 && ripped.every((t) => t.target != null)));
+  const canRetry = canFileAgain(job);
+  const staged = discardable(job) ? stagedSize(job) : null;
 
   return (
     <li className="jobrow">
@@ -170,9 +201,9 @@ export function JobRow({
             Stop
           </button>
         )}
-        {job.state === "awaiting_part" && (
+        {staged != null && (
           <ConfirmButton
-            label="Discard"
+            label={staged ? `Discard (${staged})` : "Discard"}
             icon="trash"
             confirmLabel="Delete the rip"
             disabled={action.busy}

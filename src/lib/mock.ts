@@ -20,7 +20,10 @@
 //   disc also holds a director's cut and five bonus features, offered to be
 //   ticked; what is ticked is copied after the film, then it is filed),
 //   drivescuts (the same with two drives, the other ripping too), demo (the
-//   website's demo: a disc goes in by itself and is filed in about half a minute)
+//   website's demo: a disc goes in by itself and is filed in about half a minute),
+//   filingdisc, waitingdisc, stoppeddisc, filefailed (a film copied but not
+//   filed, still in the drive: being filed, waiting for the library, filing
+//   stopped, or filing failed with the copy safe in staging)
 // With `cuts` and `drivescuts`, `&also=` sets the offer up, its parts separated
 // by commas: `open` shows the list open, numbers tick those items from the
 // start (1 is the director's cut, 2 to 6 the bonus features: `&also=1,3`),
@@ -1123,6 +1126,38 @@ export function mockBackend(): Backend {
       status.activity = { kind: "disc_finished", job_id: "h-general" };
       status.drive = inDrive;
       break;
+    case "filingdisc":
+    case "waitingdisc":
+    case "stoppeddisc":
+    case "filefailed": {
+      // A disc copied but not filed, still in the drive: being filed, waiting
+      // for the library, filing stopped, or filing failed with the copy safe.
+      const state = ({ filingdisc: "moving", waitingdisc: "waiting_for_library", stoppeddisc: "filing_stopped", filefailed: "failed" } as const)[scene];
+      jobs = jobs.map((j) =>
+        j.id === "w-goldrush"
+          ? {
+              ...j,
+              state,
+              created_at: NOW - 30 * 60,
+              note: state === "waiting_for_library" ? j.note : null,
+              error: state === "failed" ? `Couldn't copy into ${MOVIES}: there isn't enough free space on that disk.` : null,
+              finished_at: state === "failed" ? NOW - 60 : null,
+            }
+          : j,
+      );
+      status.activity = { kind: "disc_finished", job_id: "w-goldrush" };
+      status.drive = inDrive;
+      if (state === "moving")
+        setTimeout(
+          () =>
+            emit({
+              type: "progress",
+              data: { job_id: "w-goldrush", stage: "move", task: "", fraction: 0.42, title_index: 1, title_count: 1, eta_secs: null },
+            }),
+          300,
+        );
+      break;
+    }
     case "filing":
       // A film part-way into the library, to show it can be stopped.
       jobs = jobs.map((j) => (j.id === "w-goldrush" ? { ...j, state: "moving", note: null } : j));
