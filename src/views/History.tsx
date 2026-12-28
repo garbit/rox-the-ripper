@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Icon } from "../components/Icon";
-import { canFileAgain, discardable, JobRow } from "../components/JobRow";
+import { canFileAgain, discardable, filingHeld, JobRow } from "../components/JobRow";
 import { Empty, Page } from "../components/ui";
 import { passedOver } from "../components/WhichCopy";
 import { baseName, dayLabel, jobName, plural } from "../lib/format";
@@ -25,20 +25,22 @@ const UNFILED: ReadonlySet<Job["state"]> = new Set([
 
 /**
  * Whether a rip waits for you to do something: name one, file one whose filing
- * was stopped or that waits for a next disc, or file again or throw away one
+ * was stopped or that waits for a next disc, resume filing one that is paused
+ * (by itself, or with all filing, `allPaused`), or file again or throw away one
  * that failed with its files still in staging. A rip being filed, or waiting for
  * the library to come back, gets there by itself; one that failed with nothing
  * left in staging, or was cut short, has nothing left to do here.
  */
-function needsYou(job: Job): boolean {
+function needsYou(job: Job, allPaused: boolean): boolean {
   if (job.state === "needs_review" || job.state === "filing_stopped" || job.state === "awaiting_part") return true;
+  if (filingHeld(job, allPaused)) return true;
   return job.state === "failed" && (canFileAgain(job) || discardable(job));
 }
 
-function matches(job: Job, filter: Filter): boolean {
+function matches(job: Job, filter: Filter, allPaused: boolean): boolean {
   if (filter === "filed") return job.state === "done";
   if (filter === "unfiled") return UNFILED.has(job.state);
-  if (filter === "action") return needsYou(job);
+  if (filter === "action") return needsYou(job, allPaused);
   return true;
 }
 
@@ -52,19 +54,20 @@ export function History() {
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
 
+  const allPaused = !!state.status.filing_paused;
   const finished = useMemo(() => state.jobs.filter((job) => !ON_THE_DRIVE.has(job.state)), [state.jobs]);
   const needle = normalise(query);
   const found = useMemo(() => search(needle, finished, searchable), [needle, finished]);
   const days = useMemo(() => {
     const groups: { day: string; jobs: Job[] }[] = [];
-    for (const job of finished.filter((j) => matches(j, filter) && found.has(j))) {
+    for (const job of finished.filter((j) => matches(j, filter, allPaused) && found.has(j))) {
       const day = dayLabel(job.created_at);
       const last = groups[groups.length - 1];
       if (last?.day === day) last.jobs.push(job);
       else groups.push({ day, jobs: [job] });
     }
     return groups;
-  }, [finished, filter, found]);
+  }, [finished, filter, found, allPaused]);
 
   if (finished.length === 0) {
     return (
@@ -82,7 +85,7 @@ export function History() {
   const films = done.filter((job) => job.kind === "movie" && !passedOver(job) && !job.joined).length;
   const tv = done.filter((job) => job.kind === "tv").length;
   const unfiled = finished.filter((job) => UNFILED.has(job.state)).length;
-  const waiting = finished.filter(needsYou).length;
+  const waiting = finished.filter((job) => needsYou(job, allPaused)).length;
   const filters: { id: Filter; label: string }[] = [
     { id: "all", label: "Everything" },
     { id: "action", label: waiting > 0 ? `Needs action (${waiting})` : "Needs action" },

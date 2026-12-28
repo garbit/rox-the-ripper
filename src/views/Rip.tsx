@@ -5,7 +5,7 @@ import { FilmPicker } from "../components/FilmPicker";
 import { SeriesPicker, type SeriesPick } from "../components/SeriesPicker";
 import type { IconName } from "../components/Icon";
 import { Icon } from "../components/Icon";
-import { canFileAgain, JobRow, jobStatus } from "../components/JobRow";
+import { canFileAgain, filingHeld, JobRow, jobStatus } from "../components/JobRow";
 import { LibraryOffline } from "../components/LibraryOffline";
 import { CopyWhileRipping, passedOver } from "../components/WhichCopy";
 import { Banner, Chip, ConfirmButton, Page, Poster, ProgressBar, RevealButton, useAction } from "../components/ui";
@@ -153,6 +153,7 @@ export function Rip() {
     several,
     findMakemkv: () => useMakemkv(null),
     libraryAway: away.paths.length > 0,
+    filingPaused: !!status.filing_paused,
   });
 
   const queue = reviewQueue(jobs);
@@ -495,6 +496,8 @@ interface SceneContext {
   findMakemkv: () => Promise<void>;
   /** The notice above says the library can't be reached, so a panel needn't say so again. */
   libraryAway: boolean;
+  /** All filing is paused, so a rip that has just finished waits to be filed. */
+  filingPaused: boolean;
 }
 
 /** The panel's content for `activity`. */
@@ -678,6 +681,17 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
               {fileAgain("Try filing again")}
             </>
           ),
+        };
+      }
+      if (went === "moving" && finished && filingHeld(finished, context.filingPaused)) {
+        return {
+          disc: "done",
+          eyebrow: "Filing paused",
+          headline: `${name} is waiting to be filed`,
+          detail: `It's copied and safe in staging. ${finished.filing_paused ? "You paused filing it" : "All filing is paused"}, so it's filed once you resume${finished.filing_paused ? " it" : ""} below. ${takeOut}`,
+          brief: "Copied, and waiting while filing is paused. Take the disc out.",
+          wantsYou: true,
+          actions: tray,
         };
       }
       if (went === "moving") {
@@ -1264,7 +1278,7 @@ function LastDisc({ job }: { job: Job }) {
   const { state, go, backend } = useApp();
   const anyway = useAction();
   const [asked, setAsked] = useState(false);
-  const status = jobStatus(job, state.progress[job.id]);
+  const status = jobStatus(job, state.progress[job.id], state.status.filing_paused);
   return (
     <span className="lastdisc">
       <span className="lastdisc__label">Last disc</span>
@@ -1996,7 +2010,7 @@ function RecentDiscs({ jobs, queue, compact }: { jobs: Job[]; queue: number; com
       ) : compact ? (
         <ul className="recent__list">
           {jobs.map((job) => {
-            const status = jobStatus(job);
+            const status = jobStatus(job, undefined, state.status.filing_paused);
             return (
               <li key={job.id}>
                 <button

@@ -399,6 +399,11 @@ carried on from where it stopped is still read back whole and compared with
 the rip before the copy in staging is deleted. If they don't match, it is
 copied once more from the start.
 
+A paused rip waits for you, so History lists it under **Needs action**, and
+Recent discs and History say "Filing paused" beside it. While a rip is
+waiting to be filed, paused or not, you can't rename a film or show in the
+Library; resume or stop it first.
+
 ## If the app can't start, or a screen breaks
 
 While the app starts it shows "Starting RoxTheRipper". If starting fails, the

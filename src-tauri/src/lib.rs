@@ -1189,6 +1189,20 @@ async fn season_episodes(
     Ok(check_numbering(&listing, &titles))
 }
 
+/// Why the library can't be renamed in now: a rip is queued to be filed
+/// into it. One paused waits for you, not for time, so it says what to do.
+fn filing_in_the_way(engine: &Engine) -> Option<&'static str> {
+    if !engine.is_filing() {
+        None
+    } else if engine.is_filing_unheld() {
+        Some("A rip is being filed into the library. Try again once it is done.")
+    } else {
+        Some(
+            "A rip waiting to be filed into the library is paused. Resume it on the Rip screen, or stop it, then try again.",
+        )
+    }
+}
+
 /// File a film already in the library as a different film: its folder and
 /// everything in it take the new film's name. With `file`, a film loose at
 /// the top of the films folder (where `folder` is the films folder itself),
@@ -1200,8 +1214,8 @@ async fn refile_film(
     file: Option<PathBuf>,
     choice: MovieChoice,
 ) -> CommandResult<RefileReport> {
-    if app.engine.is_filing() {
-        return Err("A rip is being filed into the library. Try again once it is done.".into());
+    if let Some(busy) = filing_in_the_way(&app.engine) {
+        return Err(busy.into());
     }
     let settings = app.engine.settings();
     match &file {
@@ -1256,8 +1270,8 @@ async fn refile_show(
     folders: Vec<PathBuf>,
     series_id: u64,
 ) -> CommandResult<RefileReport> {
-    if app.engine.is_filing() {
-        return Err("A rip is being filed into the library. Try again once it is done.".into());
+    if let Some(busy) = filing_in_the_way(&app.engine) {
+        return Err(busy.into());
     }
     let settings = app.engine.settings();
     if folders.is_empty()

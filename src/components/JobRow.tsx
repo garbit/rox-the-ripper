@@ -12,7 +12,16 @@ interface StatusWords {
   icon?: IconName;
 }
 
-export function jobStatus(job: Job, progress?: Progress): StatusWords {
+/**
+ * A rip queued for filing that waits for you: paused by itself, or with all
+ * filing paused. It is not filed until you resume it on the Rip screen.
+ */
+export function filingHeld(job: Job, allPaused: boolean | undefined): boolean {
+  return job.state === "moving" && (!!job.filing_paused || !!allPaused);
+}
+
+/** `allPaused`: all filing is paused, so a rip queued for filing waits too. */
+export function jobStatus(job: Job, progress?: Progress, allPaused?: boolean): StatusWords {
   switch (job.state) {
     case "scanning":
       return { tone: "busy", label: "Reading" };
@@ -21,7 +30,7 @@ export function jobStatus(job: Job, progress?: Progress): StatusWords {
     case "ripping":
       return { tone: "busy", label: "Ripping" };
     case "moving":
-      if (job.filing_paused) return { tone: "muted", label: "Filing paused" };
+      if (filingHeld(job, allPaused)) return { tone: "muted", label: "Filing paused" };
       return {
         tone: "busy",
         label: progress?.fraction != null ? `Filing ${percent(progress.fraction)}` : "Filing",
@@ -47,7 +56,7 @@ export function jobStatus(job: Job, progress?: Progress): StatusWords {
   }
 }
 
-function detail(job: Job, moviesDir: string): string {
+function detail(job: Job, moviesDir: string, allPaused: boolean): string {
   switch (job.state) {
     case "done": {
       const where = job.target ? tidyPath(relativeTo(job.target, moviesDir)) : "";
@@ -63,8 +72,10 @@ function detail(job: Job, moviesDir: string): string {
     case "waiting_for_library":
       return `Ripped. It will be filed as soon as the ${job.kind === "tv" ? "TV" : "films"} folder is reachable.`;
     case "moving":
-      return job.filing_paused
-        ? "Filing is paused. It carries on where it stopped when you resume it on the Rip screen."
+      if (job.filing_paused)
+        return "Filing is paused. It carries on where it stopped when you resume it on the Rip screen.";
+      return allPaused
+        ? "All filing is paused. It carries on where it stopped when you resume filing on the Rip screen."
         : "Moving into the library.";
     case "awaiting_part":
       return (job.discs ?? 0) > 1
@@ -169,8 +180,9 @@ export function JobRow({
   // A disc joined onto an earlier one shows the film that disc was filed as.
   const onto = job.joined_onto ? state.jobs.find((other) => other.id === job.joined_onto) : undefined;
   const filedAs = job.target ?? (onto?.state === "done" ? onto.target : null);
-  const status = jobStatus(job, state.progress[job.id]);
-  const text = action.error ?? detail(job, state.settings.movies_dir);
+  const allPaused = !!state.status.filing_paused;
+  const status = jobStatus(job, state.progress[job.id], allPaused);
+  const text = action.error ?? detail(job, state.settings.movies_dir, allPaused);
   // Which drive it was in, where there is more than one to tell apart.
   const drives = state.status.drives ?? [];
   const inDrive = drives.find((d) => d.drive.index === job.drive)?.drive;

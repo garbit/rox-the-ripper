@@ -5,7 +5,7 @@ import { LibraryOffline } from "../components/LibraryOffline";
 import { Banner, Chip, Empty, Page, PathText, Poster, RevealButton, useAction } from "../components/ui";
 import { dayLabel, jobName, plural, runtime, size } from "../lib/format";
 import { normalise, search } from "../lib/fuzzy";
-import { libraryVersion } from "../lib/libraryVersion";
+import { copyingIn, libraryVersion } from "../lib/libraryVersion";
 import { useApp } from "../lib/store";
 import type {
   CatalogueView,
@@ -188,7 +188,7 @@ export function Library() {
     () =>
       !remembered ||
       readAt !== libraryVersion(state) ||
-      (remembered.behind && !state.jobs.some((job) => job.state === "moving")),
+      (remembered.behind && !copyingIn(state)),
   );
   const [readHere, setReadHere] = useState(false);
 
@@ -245,7 +245,7 @@ export function Library() {
   // the library folders: on opening the page, or while it is open.
   // A list shown while a rip was being copied in is the one from before,
   // so it is read again when the copy ends, however it ended.
-  const moving = state.jobs.some((job) => job.state === "moving");
+  const moving = copyingIn(state);
   useEffect(() => {
     if (!remembered || readAt !== version || (remembered.behind && !moving)) load();
   }, [version, moving]); // eslint-disable-line react-hooks/exhaustive-deps
