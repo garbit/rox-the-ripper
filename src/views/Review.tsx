@@ -4,7 +4,14 @@ import { SeriesPicker, type SeriesPick } from "../components/SeriesPicker";
 import { Icon } from "../components/Icon";
 import { WhichCopy, likelyAnotherPart, useInTheWay } from "../components/WhichCopy";
 import { Banner, ConfirmButton, Empty, Page, PathText, ProgressBar, RevealButton, useAction } from "../components/ui";
-import { reviewExplanation, reviewHeadline, TMDB_REFUSED, TMDB_UNCHECKED, tvDoubtCopy } from "../lib/copy";
+import {
+  filedAlreadyCopy,
+  reviewExplanation,
+  reviewHeadline,
+  TMDB_REFUSED,
+  TMDB_UNCHECKED,
+  tvDoubtCopy,
+} from "../lib/copy";
 import { dayLabel, filmName, jobName, plural, runtime, size, timeAhead, timeOfDay } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
 import type {
@@ -830,6 +837,12 @@ function EpisodesForm({
   const saidDisc = job.on_the_box?.disc != null ? job.on_the_box : null;
 
   const guessed = tvGuess(job);
+  // Episodes filed before a clash held the rest: not in the form below.
+  const filedAlready = filedAlreadyCopy(
+    (guess?.assignments ?? [])
+      .filter((a) => job.titles.some((t) => t.title_id === a.title_id && t.file == null && t.target != null))
+      .flatMap((a) => range(a.episode, a.last_episode ?? a.episode)),
+  );
   const doubts = guess?.doubts ?? [];
   // Other discs of the same series waiting here: they are placed together.
   const guessedSeries = guess?.candidates[0]?.series;
@@ -845,13 +858,14 @@ function EpisodesForm({
 
   return (
     <>
-      {(guessed || doubts.length > 0) && (
+      {(guessed || doubts.length > 0 || filedAlready) && (
         <section className="review__block">
           {guessed && (
             <p>
               <span className="muted">Best guess:</span> {guessed}
             </p>
           )}
+          {filedAlready && <p>{filedAlready}</p>}
           {doubts.length > 0 && (
             <ul className="review__doubts">
               {doubts.map((doubt) => (
@@ -1441,16 +1455,27 @@ function DiscDbNote({ job }: { job: Job }) {
   );
 }
 
-/** The best guess for a TV disc, in words: "Blackadder (1983), season 2, episodes 1–6". */
+/**
+ * The best guess for a TV disc, in words: "Blackadder (1983), season 2, episodes 1–6".
+ * Only the titles still waiting to be filed count, not any filed before a clash.
+ */
 function tvGuess(job: Job): string | null {
   const tv = job.tv;
   const series = tv?.candidates[0]?.series;
   if (!tv || !series) return null;
   const name = series.year ? `${series.name} (${series.year})` : series.name;
   if (tv.season == null) return name;
-  const numbers = tv.assignments.flatMap((a) => [a.episode, a.last_episode ?? a.episode]);
+  const waiting = new Set(job.titles.filter((t) => t.file != null).map((t) => t.title_id));
+  const numbers = tv.assignments
+    .filter((a) => waiting.has(a.title_id))
+    .flatMap((a) => [a.episode, a.last_episode ?? a.episode]);
   if (numbers.length === 0) return `${name}, season ${tv.season}`;
   const first = Math.min(...numbers);
   const last = Math.max(...numbers);
   return `${name}, season ${tv.season}, episode${first === last ? ` ${first}` : `s ${first}–${last}`}`;
+}
+
+/** The whole numbers from `first` to `last`, both included. */
+function range(first: number, last: number): number[] {
+  return Array.from({ length: Math.max(0, last - first + 1) }, (_, i) => first + i);
 }

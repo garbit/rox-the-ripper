@@ -78,7 +78,7 @@ export function reviewExplanation(job: Job): string {
       return job.kind === "movie"
         ? "The library already has a file under this film's name, and it isn't the same as this rip. Nothing was replaced. If this is a better copy of the same film, put it in the other's place or keep both below. If it's the next disc of a film that came on several, join it on. Otherwise change the film, or discard this rip."
         : job.kind === "tv"
-          ? "Your library already has a different file for at least one of these episodes, so filing stopped there. Nothing was replaced. Check the episode numbers below, then keep the library's copies and file only the new episodes, or put this rip's copies in their place. Or discard this rip."
+          ? "Your library already has a different file for at least one of these episodes, so the episodes below weren't filed. Nothing was replaced. Check the episode numbers below, then keep the library's copies and file only the new episodes, or put this rip's copies in their place. Or discard this rip."
           : "The library already has a file under this name, and it isn't the same as this rip. Nothing was replaced. Change what it is, or discard this rip.";
     default:
       return "This rip needs you to say what it is.";
@@ -169,6 +169,23 @@ function aCut(name: string): string {
   const first = words[0] ?? "";
   const an = /^[aeiou]/i.test(first) && !/^(uni|use|usu|eu|one)/i.test(first);
   return `${an ? "an" : "a"} ${words.join(" ")}`;
+}
+
+/**
+ * The episodes of a rip already in the library, for a TV rip whose other
+ * episodes wait below: "Episode 1 is already filed, so it isn't below."
+ */
+export function filedAlreadyCopy(episodes: number[]): string | null {
+  const sorted = [...new Set(episodes)].sort((a, b) => a - b);
+  if (sorted.length === 0) return null;
+  if (sorted.length === 1) return `Episode ${sorted[0]} is already filed, so it isn't below.`;
+  const first = sorted[0]!;
+  const last = sorted[sorted.length - 1]!;
+  const named =
+    last - first + 1 === sorted.length
+      ? `${first}–${last}`
+      : `${sorted.slice(0, -1).join(", ")} and ${last}`;
+  return `Episodes ${named} are already filed, so they aren't below.`;
 }
 
 /** What else a film's disc holds, for a sentence: "a director's cut and 3 bonus features". */
