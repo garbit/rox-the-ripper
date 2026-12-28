@@ -624,6 +624,7 @@ mod tests {
 
     /// A made-up Linux system, read from its `/etc/fstab` and
     /// `/proc/self/mountinfo` as the real one is.
+    #[cfg(unix)]
     fn missing_on_linux(
         path: &str,
         there: &[&str],
@@ -644,6 +645,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     const FSTAB: &str = "\
 # <file system> <mount point> <type> <options> <dump> <pass>
 UUID=1111 / ext4 errors=remount-ro 0 1
@@ -653,6 +655,7 @@ UUID=3333 /mnt/scratch ext4 defaults,nofail 0 2
 //nas/tv /mnt/My\\040TV cifs _netdev,nofail 0 0
 ";
 
+    #[cfg(unix)]
     const MOUNTINFO_ROOT_ONLY: &str = "\
 22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro
 23 22 0:5 / /proc rw,nosuid,nodev,noexec,relatime shared:12 - proc proc rw
@@ -666,7 +669,9 @@ UUID=3333 /mnt/scratch ext4 defaults,nofail 0 2
 43 22 0:41 / /mnt/My\\040TV rw,relatime shared:32 - cifs //nas/tv rw,vers=3.1.1
 ";
 
+    // Linux paths: on Windows "/mnt/nas" is not an absolute path.
     #[test]
+    #[cfg(unix)]
     fn linux_reads_which_listed_disks_are_mounted_from_its_tables() {
         let there = ["/mnt/nas", "/mnt/scratch/rox", "/mnt/My TV", "/mnt/storage"];
         let missing =
@@ -717,7 +722,9 @@ UUID=3333 /mnt/scratch ext4 defaults,nofail 0 2
         );
     }
 
+    // Linux paths: on Windows "/mnt/nas" is not an absolute path.
     #[test]
+    #[cfg(unix)]
     fn fstab_lists_only_paths() {
         assert_eq!(
             listed_in_fstab(FSTAB),
