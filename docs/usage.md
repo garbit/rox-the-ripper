@@ -316,7 +316,10 @@ is holding the drive, the app says so rather than failing to open the disc.
 While a disc copies, the Rip screen says when the drive has trouble reading
 it, with how many times so far. The copy carries on, but the file may skip
 or freeze where that happened: once it is filed you are told to check that
-it plays through. If the copy stops moving on for 2 minutes while it is
+it plays through. The count is for the whole disc, and is not shown while
+MakeMKV opens or unlocks the disc again for its next title. On a TV disc it
+is said beside how many episodes are copied, which you can stop and keep. If
+the copy stops moving on for 2 minutes while it is
 being saved, the Rip screen says "No progress for 2 minutes": the drive may
 be stuck on a scratch, and you can stop the rip if it stays stuck (on a TV
 disc, keeping the episodes already copied). This is never said while
@@ -332,7 +335,9 @@ MakeMKV is copying a disc, MakeMKV may carry on by itself. When the app opens
 again it waits for that copy to finish, showing its progress, then checks the
 file's running time against the disc, as it does after every rip. A complete
 file is filed as normal and the disc ejected; a partial one is deleted and the
-disc ripped again.
+disc ripped again. A rip you said was the wrong film, or the wrong episodes,
+while it copied (**Not this film?** or **Not these episodes?**) waits in Needs
+review instead of being filed.
 
 If the app closes after the film was copied, while something you ticked was
 being copied after it, the film is kept and filed. A ticked item that was

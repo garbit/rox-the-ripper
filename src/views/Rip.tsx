@@ -786,7 +786,7 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
           eyebrow: "Ripped",
           headline: `${name} needs a look`,
           detail: finished?.doubted
-            ? `It's ripped, and waiting in Needs review because you said it wasn't ${finished.kind === "tv" ? "those episodes" : "that film"}. ${takeOut}`
+            ? `It's ripped, and waiting in Needs review because you said ${finished.kind === "tv" ? "they weren't the right episodes" : "it wasn't the right film"}. ${takeOut}`
             : `It's ripped, but RoxTheRipper couldn't name it with confidence, so it's waiting in Needs review. ${takeOut}`,
           brief: "Ripped, and waiting in Needs review. Take the disc out.",
           wantsYou: true,
@@ -1204,7 +1204,9 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
   const finish = fraction != null ? finishTime(now, progress?.eta_secs) : null;
   // Before the first figure arrives MakeMKV is opening (and maybe unlocking) the disc again.
   const before = fraction == null ? `${preparing(progress)}.` : null;
-  const trouble = readTrouble(progress);
+  // The count is for the whole rip. While the next title is opened or unlocked it is not news,
+  // and what MakeMKV is doing is.
+  const trouble = before == null ? readTrouble(progress) : null;
   // Stuck: the last speed and the time left from it no longer hold.
   const stuck = progress?.no_progress_secs != null;
   const saysCopying = `${name}. ${after.length === 1 ? `Copying ${after[0]!.name}` : after.length > 0 ? copyingNow(after, undefined) : "Copying"}.`;
@@ -1221,9 +1223,13 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
     headline: name,
     // Which title of how many is left out, and how many read errors: they change as the disc copies.
     says: trouble ? `${saysCopying} ${trouble.says}` : saysCopying,
-    // Trouble reading the disc matters more than the rest, which it would push out of its two lines.
+    // Trouble reading the disc matters more than the time it should finish. Beside a note, such as
+    // that the episodes copied so far can be kept, it is said briefly to leave room in two lines.
     detail: trouble ? (
-      <span className="stage__trouble">{trouble.long}</span>
+      <>
+        <span className="stage__trouble">{note ? `${trouble.short}.` : trouble.long}</span>
+        {note && ` ${note}`}
+      </>
     ) : (
       [note, before ?? (job.doubted && job.kind === "movie" ? null : finish)].filter(Boolean).join(" ") || undefined
     ),

@@ -1490,6 +1490,7 @@ echo 'MSG:5036,0,1,"Copy complete. 1 titles saved.","Copy complete. %1 titles sa
         events
     }
 
+    #[cfg(unix)]
     fn said_no_progress(events: &[ProgressEvent]) -> Vec<Option<Duration>> {
         events
             .iter()

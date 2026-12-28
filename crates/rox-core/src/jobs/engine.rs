@@ -6218,6 +6218,13 @@ impl Engine {
             state = next;
             job.state = next;
             job.review = review;
+            // Where a doubted TV disc's episodes were to go is what was said
+            // to be wrong. Kept, an episode not copied would look filed.
+            if job.doubted && review == Some(ReviewReason::Tv) {
+                for title in &mut job.titles {
+                    title.target = None;
+                }
+            }
             if interrupted {
                 job.note = Some(
                     "The app closed while more was being copied from the disc after the film. The film was kept."
@@ -7609,6 +7616,8 @@ struct Meter<'a> {
     fraction: Option<f32>,
     /// Times the drive had trouble reading the disc in this stage.
     read_errors: u32,
+    /// The count of those last sent: a burst can outrun the gap between sends.
+    errors_sent: u32,
     /// The run under way has not moved on for this long.
     no_progress: Option<Duration>,
 }
@@ -7639,6 +7648,7 @@ impl<'a> Meter<'a> {
             copying_all: false,
             fraction: None,
             read_errors: 0,
+            errors_sent: 0,
             no_progress: None,
         }
     }
@@ -7726,6 +7736,7 @@ impl<'a> Meter<'a> {
                 if !self.saving {
                     self.task = name;
                 }
+                self.send_errors();
             }
             ProgressEvent::Progress { total, .. } => {
                 let total = total.clamp(0.0, 1.0);
@@ -7747,10 +7758,9 @@ impl<'a> Meter<'a> {
             }
             ProgressEvent::ReadError => {
                 self.read_errors += 1;
-                // Many can come at once; the figure is sent with the next.
-                if !self.last_sent.is_some_and(|t| t.elapsed() < PROGRESS_GAP) {
-                    self.send(self.fraction);
-                }
+                // Many can come at once; a count held back is sent with the
+                // next figures, or with whatever MakeMKV says next.
+                self.send_errors();
             }
             ProgressEvent::NoProgress(after) => {
                 if self.no_progress != after {
@@ -7759,6 +7769,16 @@ impl<'a> Meter<'a> {
                 }
             }
             ProgressEvent::Message(_) => {}
+        }
+    }
+
+    /// Send a count of read errors not yet sent, unless something was sent
+    /// only moments ago.
+    fn send_errors(&mut self) {
+        if self.read_errors != self.errors_sent
+            && !self.last_sent.is_some_and(|t| t.elapsed() < PROGRESS_GAP)
+        {
+            self.send(self.fraction);
         }
     }
 
@@ -7819,6 +7839,7 @@ impl<'a> Meter<'a> {
     fn send(&mut self, fraction: Option<f32>) {
         self.last_sent = Some(Instant::now());
         self.fraction = fraction;
+        self.errors_sent = self.read_errors;
         let eta_secs = self
             .time_left()
             .or_else(|| match (fraction, self.saving_since) {
@@ -7959,6 +7980,16 @@ fn after_pick_up(job: &Job) -> (JobState, Option<ReviewReason>) {
     let named = job.chosen_during_rip && job.choice.is_some() && can_choose_during_rip(job);
     if named {
         return (after_naming_during_rip(job), None);
+    }
+    // A person said while it copied that the match was wrong: as when the
+    // rip finishes with the app open, it waits to be named.
+    if job.doubted {
+        let reason = if job.kind == Some(JobKind::Tv) {
+            ReviewReason::Tv
+        } else {
+            ReviewReason::NotConfident
+        };
+        return (JobState::NeedsReview, Some(reason));
     }
     if identified {
         return (JobState::Moving, None);
@@ -15032,6 +15063,68 @@ fi
             tokio::time::sleep(Duration::from_millis(150)).await;
             assert_eq!(bench.engine.snapshot().jobs.len(), 1, "not ripped again");
             assert!(bench.notices().contains(&NoticeKind::Done));
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_film_said_to_be_wrong_before_the_app_closed_waits_in_review() {
+            let bench = Bench::start_with(&[FISHER_KING], true, false, |movies, staging| {
+                let mut jobs = left_ripping(movies, staging, Some(&mkv_claiming(7909)));
+                jobs[0].doubted = true;
+                jobs
+            });
+
+            let job = bench.job_in(JobState::NeedsReview).await;
+
+            assert_eq!(job.id, "1700000000-dvd-video");
+            assert_eq!(job.review, Some(ReviewReason::NotConfident));
+            assert!(job.main_file().is_some_and(|f| f.is_file()));
+            assert!(!bench.movies.join(FILED_AS).exists(), "not filed unseen");
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn episodes_said_to_be_wrong_before_the_app_closed_wait_to_be_numbered() {
+            let bench = Bench::start_with(&[FISHER_KING], true, false, |movies, staging| {
+                let id = "1700000000-dvd-video".to_owned();
+                let job_dir = staging.join(&id);
+                let mut job = Job::new(id, "SHOW_D1".into(), job_dir.clone(), 1_700_000_000);
+                job.state = JobState::Ripping;
+                job.kind = Some(JobKind::Tv);
+                job.doubted = true;
+                job.titles = (0..2)
+                    .map(|n| {
+                        let folder = job_dir.join(format!("t{n:02}"));
+                        fs::create_dir_all(&folder).unwrap();
+                        fs::write(folder.join(format!("B1_t{n:02}.mkv")), mkv_claiming(1800))
+                            .unwrap();
+                        RippedTitle {
+                            replaces: None,
+                            title_id: n,
+                            duration_secs: Some(1800),
+                            size_bytes: None,
+                            file: None,
+                            target: Some(movies.join(format!("Show S01E0{}.mkv", n + 1))),
+                        }
+                    })
+                    .collect();
+                vec![job]
+            });
+
+            let job = bench.job_in(JobState::NeedsReview).await;
+
+            assert_eq!(job.review, Some(ReviewReason::Tv));
+            assert!(
+                job.titles
+                    .iter()
+                    .all(|t| t.target.is_none() && t.file.as_ref().is_some_and(|f| f.is_file())),
+                "{:?}",
+                job.titles
+            );
+            assert!(
+                !bench.movies.join("Show S01E01.mkv").exists(),
+                "not filed unseen"
+            );
             bench.engine.shutdown();
         }
 

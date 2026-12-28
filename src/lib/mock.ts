@@ -40,10 +40,13 @@
 //   to stop and keep them, or say with Not these episodes? that they aren't
 //   those episodes, so what is kept waits in Needs review; `&onerun` copies
 //   them all in one run, so no count is known; `&doubted` starts with them
-//   said not to be those episodes),
+//   said not to be those episodes; `&scratched` has the drive in trouble
+//   reading it, said beside the episodes that can be kept),
 //   scratched (a film copying from a scratched disc: the drive keeps having
 //   trouble reading it, the count going up as it retries; `&stuck` has the
-//   copy also stopped moving on, said after two minutes while saving),
+//   copy also stopped moving on, said after two minutes while saving; `&next`
+//   has it on the second of three titles, being unlocked again after the
+//   first one's trouble, which then isn't said),
 //   partfiled (History with a film filed before its longer cut failed to go:
 //   Discard deletes only the cut in staging and leaves the rip done),
 //   offline (set up, with the films and TV folders on a network share that
@@ -1386,6 +1389,7 @@ export function mockBackend(): Backend {
             phase_number: 3,
             titles_copied: oneRun ? 0 : 4,
             copying_all: oneRun,
+            read_errors: new URLSearchParams(window.location.search).has("scratched") ? 7 : 0,
           },
         });
       }, 0);
@@ -1394,6 +1398,8 @@ export function mockBackend(): Backend {
     case "scratched": {
       // A film copying from a scratched disc: the count of read errors goes up while it retries.
       const stuck = new URLSearchParams(window.location.search).has("stuck");
+      // `&next`: the first of three titles is copied, and MakeMKV is unlocking the disc for the second.
+      const next = new URLSearchParams(window.location.search).has("next");
       const f = FILMS.sherlock;
       setTimeout(() => {
         putJob({
@@ -1415,11 +1421,11 @@ export function mockBackend(): Backend {
             data: {
               job_id: "scratched",
               stage: "rip",
-              task: "Saving to MKV file",
-              fraction: 0.23,
-              title_index: 1,
-              title_count: 1,
-              eta_secs: stuck ? null : 1900,
+              task: next ? "Decrypting data" : "Saving to MKV file",
+              fraction: next ? null : 0.23,
+              title_index: next ? 2 : 1,
+              title_count: next ? 3 : 1,
+              eta_secs: stuck || next ? null : 1900,
               elapsed_secs: 610,
               active_secs: 420,
               phase_fraction: 0.23,
@@ -1428,10 +1434,11 @@ export function mockBackend(): Backend {
               bytes_done: 529_000_000,
               bytes_total: 2_300_000_000,
               read_errors: errors,
-              no_progress_secs: stuck ? 120 : null,
+              no_progress_secs: stuck && !next ? 120 : null,
             },
           });
         tell();
+        if (next) return;
         setInterval(() => {
           errors += 1;
           tell();
