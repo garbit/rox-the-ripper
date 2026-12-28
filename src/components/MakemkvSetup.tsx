@@ -24,6 +24,11 @@ function stepText(step: InstallStep): string {
   }
 }
 
+/** What a screen reader is told of `step`: its stage alone, as the figures change at every step of the download. */
+function stepSays(step: InstallStep): string {
+  return step.step === "downloading" ? "Downloading MakeMKV…" : stepText(step);
+}
+
 function stepFraction(step: InstallStep): number | null {
   if (step.step === "downloading" && step.total) return step.done / step.total;
   if (step.step === "checking" || step.step === "installing") return 1;
@@ -71,8 +76,11 @@ export function MakemkvInstall({ update = false }: { update?: boolean }) {
               </button>
             )}
           </div>
+          <p className="sr-only" aria-live="polite">
+            {step && action.busy ? stepSays(step) : ""}
+          </p>
           {step && action.busy && (
-            <div className="mkinstall__progress" aria-live="polite">
+            <div className="mkinstall__progress">
               <span>{stepText(step)}</span>
               <ProgressBar fraction={stepFraction(step)} />
             </div>

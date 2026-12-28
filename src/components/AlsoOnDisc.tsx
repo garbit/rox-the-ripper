@@ -160,7 +160,7 @@ export function AlsoOnDisc({ job, progress }: { job: Job; progress: Progress | u
               {action.error}
             </p>
           )}
-          <p className="namenow__note" aria-live="polite">
+          <p className="namenow__note">
             <Tally
               waiting={waiting}
               later={later}
@@ -168,6 +168,11 @@ export function AlsoOnDisc({ job, progress }: { job: Job; progress: Progress | u
               rate={progress?.bytes_per_sec ?? null}
               setup={progress?.setup_secs ?? null}
             />
+          </p>
+          {/* Said aloud without the time it adds: that follows the speed the disc is read at, so it
+              changes at every tick of the copy. */}
+          <p className="sr-only" aria-live="polite">
+            <Tally waiting={waiting} later={later} film={film} rate={null} setup={null} />
           </p>
         </div>
       )}
