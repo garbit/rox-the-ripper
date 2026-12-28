@@ -1,7 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
-import { demo, inTauri } from "./lib/backend";
+import { demo, inTauri, reportWindowError } from "./lib/backend";
 import "./styles/base.css";
 import "./styles/app.css";
 
@@ -34,11 +34,7 @@ if (inTauri && !import.meta.env.DEV) {
 
 // Errors in this window have nowhere to show themselves; send them to the app's log.
 if (inTauri) {
-  const report = (message: string) => {
-    void import("@tauri-apps/api/core").then(({ invoke }) =>
-      invoke("report_window_error", { message }).catch(() => undefined),
-    );
-  };
+  const report = reportWindowError;
   window.addEventListener("error", (event) => {
     report(`${event.message} (${event.filename}:${event.lineno})`);
   });

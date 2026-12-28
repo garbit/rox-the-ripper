@@ -1708,6 +1708,96 @@
   gap: 8px;
 }
 
+/* ---- starting up, and a screen that broke ---- */
+
+.boot {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 24px;
+  background: var(--bg);
+}
+
+.boot__card {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  width: min(460px, 100%);
+  text-align: center;
+}
+
+.boot__card h1 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.boot__card p {
+  margin: 0;
+}
+
+/* A quick start never shows it: it fades in only once starting has taken a moment. */
+.boot__card--starting {
+  animation: boot-in 0.3s ease-out 0.4s both;
+}
+
+.boot__mark {
+  margin-bottom: 4px;
+  animation: spin 2.4s linear infinite;
+}
+
+.boot__error {
+  color: var(--err);
+  overflow-wrap: anywhere;
+}
+
+.boot__actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+@keyframes boot-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.crashed {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding: 20px 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.crashed > .icon {
+  color: var(--err);
+}
+
+.crashed h2,
+.crashed p {
+  margin: 0;
+}
+
+.crashed__detail {
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.crashed__actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 /* ---- narrow windows ---- */
 
 @media (max-width: 900px) {

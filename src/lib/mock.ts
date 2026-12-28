@@ -62,6 +62,12 @@
 // out but this copy cannot install it), `failed` (downloading it fails),
 // `busy` (it waits for a rip to finish), or `organising` (it waits for a
 // folder being organised). Without it, checking finds one.
+// Add `&boot=` for starting up: `slow` (the app takes 20 seconds to start, so
+// the start-up screen shows, and after 15 seconds says it is taking long) or
+// `fail` (starting fails while the page is under three seconds old, so Try
+// again on the screen that says so starts it).
+// In development, `&view=history` opens on that screen, and `&throw=history`
+// breaks it, to see what is shown in its place.
 
 import { demo, type Backend } from "./backend";
 import bunny from "./mock-posters/bunny.jpg";
@@ -1592,8 +1598,12 @@ export function mockBackend(): Backend {
 
   return {
     subscribe(onEvent) {
+      const boot = new URLSearchParams(window.location.search).get("boot");
+      if (boot === "fail" && performance.now() < 3000) {
+        return Promise.reject(new Error("The app's list of rips couldn't be read (a test failure from ?boot=fail)."));
+      }
       listeners.add(onEvent);
-      return later({ status, jobs });
+      return later({ status, jobs }, boot === "slow" ? 20_000 : 120);
     },
     getSettings: () => later(settings),
     saveSettings(patch) {

@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { errorText, loadBackend, type Backend, type LegalStatus } from "../lib/backend";
+import { StartFailed, Starting } from "./Starting";
 
 type Gate =
   | { phase: "checking" }
@@ -12,9 +13,12 @@ type Gate =
 
 export function LegalGate({ children }: { children: ReactNode }) {
   const [gate, setGate] = useState<Gate>({ phase: "checking" });
+  // Bumped by Try again, to check once more.
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let live = true;
+    setGate({ phase: "checking" });
     (async () => {
       const backend = await loadBackend();
       const status = await backend.legalStatus();
@@ -27,20 +31,13 @@ export function LegalGate({ children }: { children: ReactNode }) {
     return () => {
       live = false;
     };
-  }, []);
+  }, [attempt]);
 
   switch (gate.phase) {
     case "checking":
-      return <div className="legal" data-tauri-drag-region />;
+      return <Starting />;
     case "failed":
-      return (
-        <div className="legal" data-tauri-drag-region>
-          <div className="legal__card">
-            <h1>RoxTheRipper could not start</h1>
-            <p className="legal__error">{gate.message}</p>
-          </div>
-        </div>
-      );
+      return <StartFailed message={gate.message} onRetry={() => setAttempt((n) => n + 1)} />;
     case "asking":
       return (
         <Ask

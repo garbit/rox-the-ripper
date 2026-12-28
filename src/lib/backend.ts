@@ -407,6 +407,28 @@ async function tauriBackend(): Promise<Backend> {
   };
 }
 
+/**
+ * Close the window, which quits the app. It asks first, as the Quit menu
+ * does, if a disc is being ripped or files are being moved. Works even when
+ * the app couldn't start, so the start-up screen can always offer it.
+ */
+export async function closeWindow(): Promise<void> {
+  if (!inTauri) {
+    console.info("closed the window; the app would quit");
+    return;
+  }
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().close();
+}
+
+/** Send an error in this window to the app's log: the window has nowhere to show it. */
+export function reportWindowError(message: string): void {
+  if (!inTauri) return;
+  void import("@tauri-apps/api/core").then(({ invoke }) =>
+    invoke("report_window_error", { message }).catch(() => undefined),
+  );
+}
+
 export async function loadBackend(): Promise<Backend> {
   if (inTauri) return tauriBackend();
   if (import.meta.env.DEV || demo) {

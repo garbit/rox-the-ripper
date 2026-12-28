@@ -242,6 +242,14 @@ If the app closes after the film was copied, while something you ticked was
 being copied after it, the film is kept and filed. A ticked item that was
 finished is filed too; one that was not is deleted.
 
+## If the app can't start, or a screen breaks
+
+While the app starts it shows "Starting RoxTheRipper". If starting fails, the
+window says what went wrong, with **Try again** and **Quit**. If one screen
+runs into a problem, only that screen is replaced, by a note saying so and
+**Go back to Rip**: the sidebar and the other screens keep working, and
+ripping and filing carry on. The problem is written to the app's log.
+
 ## What has been tested
 
 RoxTheRipper is in early development, on macOS first. The desktop app and

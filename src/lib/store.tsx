@@ -9,6 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { StartFailed, Starting } from "../components/Starting";
 import { errorText, loadBackend, type Backend } from "./backend";
 import type { AppEvent, Job, Preflight, Progress, Settings, Status, SubtitleStep, UpdateStatus } from "./types";
 
@@ -120,10 +121,15 @@ interface Inbox {
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [boot, setBoot] = useState<Boot>({ phase: "loading" });
+  // Bumped by Try again, to start once more.
+  const [attempt, setAttempt] = useState(0);
   const inbox = useRef<Inbox>({ waiting: [], deliver: null }).current;
 
   useEffect(() => {
     let live = true;
+    setBoot({ phase: "loading" });
+    // Events from an attempt that failed part-way describe nothing now.
+    inbox.waiting.length = 0;
     (async () => {
       const backend = await loadBackend();
       const snapshot = await backend.subscribe((event) => {
@@ -150,18 +156,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => {
       live = false;
     };
-  }, [inbox]);
+  }, [inbox, attempt]);
 
-  if (boot.phase === "loading") return <div className="boot" />;
+  if (boot.phase === "loading") return <Starting />;
   if (boot.phase === "failed") {
-    return (
-      <div className="boot">
-        <div className="boot__error">
-          <h1>RoxTheRipper could not start</h1>
-          <p>{boot.message}</p>
-        </div>
-      </div>
-    );
+    return <StartFailed message={boot.message} onRetry={() => setAttempt((n) => n + 1)} />;
   }
   return (
     <Ready backend={boot.backend} initial={boot.initial} inbox={inbox}>
@@ -182,7 +181,7 @@ function Ready({
   children: ReactNode;
 }) {
   const [state, dispatch] = useReducer(reduce, initial);
-  const [view, setView] = useState<View>(initial.settings.setup_done ? "rip" : "setup");
+  const [view, setView] = useState<View>(() => firstView(initial.settings.setup_done));
   const [focusJob, setFocusJob] = useState<string | null>(null);
   const go = useCallback((next: View, jobId?: string) => {
     setView(next);
@@ -275,6 +274,21 @@ function Ready({
     [state, backend, view, focusJob, go, saveSettings, useMoviesFolder, useShowsFolder, refreshPreflight, update],
   );
   return <AppContext.Provider value={app}>{children}</AppContext.Provider>;
+}
+
+const VIEWS: readonly View[] = ["rip", "review", "history", "organise", "library", "setup", "settings", "about"];
+
+/**
+ * The screen the window opens on. In development `?view=history` opens on
+ * that screen instead, for previews; a built app ignores it.
+ */
+function firstView(setupDone: boolean): View {
+  if (import.meta.env.DEV) {
+    const asked = new URLSearchParams(window.location.search).get("view");
+    const known = VIEWS.find((view) => view === asked);
+    if (known) return known;
+  }
+  return setupDone ? "rip" : "setup";
 }
 
 /** Jobs waiting for a person, oldest first: the order they were ripped in. */
