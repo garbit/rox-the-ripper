@@ -24,6 +24,15 @@ export function updateLine(update: UpdateStatus): string | null {
   }
 }
 
+/** What an update is waiting for, as the subject of "… finished". */
+function waitingFor(update: UpdateStatus & { state: "waiting" }): string {
+  if (update.disc && update.organising) {
+    return "the disc being ripped or filed, and the folder being organised, are";
+  }
+  if (update.organising) return "the folder being organised is";
+  return "the disc being ripped or filed is";
+}
+
 function fraction(update: UpdateStatus & { state: "downloading" }): number | null {
   return update.total ? Math.min(1, update.downloaded / update.total) : null;
 }
@@ -121,8 +130,8 @@ export function UpdatePanel() {
       return (
         <div className="update update--new">
           <p className="update__text">
-            <strong>Version {update.version} is ready.</strong> It will be installed as soon as the disc being
-            ripped or filed is finished. No new disc is started until then.
+            <strong>Version {update.version} is ready.</strong> It will be installed as soon as{" "}
+            {waitingFor(update)} finished. No new disc is started until then.
           </p>
           <div className="update__actions">
             <button type="button" className="btn btn--sm" onClick={() => void backend.cancelUpdate()}>

@@ -7,7 +7,7 @@
 mod updates;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -111,6 +111,9 @@ struct App {
     plan: Mutex<Option<OrganisePlan>>,
     /// Set to stop a folder being read for a preview.
     organise_stop: Arc<AtomicBool>,
+    /// Organise moves (and undos) under way, which quitting and updating
+    /// wait for like a rip.
+    organising: Organising,
     /// The engine's loops, joined at exit.
     running: Mutex<Option<JoinHandle<()>>>,
     /// The "a disc is being ripped" question is on screen.
@@ -131,6 +134,39 @@ struct App {
     reads_begun: AtomicU64,
     /// Newer versions of the app, and installing one.
     updates: updates::Updates,
+}
+
+/// Counts the Organise moves under way. Each holds an [`OrganisingNow`]
+/// for as long as it moves files, so the count falls even if it panics.
+#[derive(Clone, Default)]
+struct Organising(Arc<AtomicUsize>);
+
+impl Organising {
+    fn start(&self) -> OrganisingNow {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        OrganisingNow(self.0.clone())
+    }
+
+    /// Whether files are being moved by Organise, or put back by undoing it.
+    fn is_running(&self) -> bool {
+        self.0.load(Ordering::SeqCst) > 0
+    }
+}
+
+/// One Organise move under way; dropping it says it has finished.
+struct OrganisingNow(Arc<AtomicUsize>);
+
+impl Drop for OrganisingNow {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl App {
+    /// Whether an Organise move, or undoing one, is moving files now.
+    fn is_organising(&self) -> bool {
+        self.organising.is_running()
+    }
 }
 
 impl App {
@@ -169,8 +205,13 @@ impl App {
 #[derive(Serialize)]
 struct LegalStatus {
     accepted: bool,
-    /// When this version's notice was accepted, in seconds since 1970.
+    /// When this notice was accepted, in seconds since 1970.
     accepted_at: Option<u64>,
+    /// The version that was installed when it was accepted, which may be
+    /// older than this one: an update that keeps the wording does not ask again.
+    accepted_version: Option<String>,
+    /// A notice was accepted before, but its wording has changed since.
+    notice_changed: bool,
     version: &'static str,
     notice: &'static str,
 }
@@ -199,7 +240,9 @@ fn legal_status(app: State<'_, App>) -> LegalStatus {
     }
     LegalStatus {
         accepted,
-        accepted_at: record.map(|record| record.accepted_at),
+        accepted_at: record.as_ref().map(|record| record.accepted_at),
+        accepted_version: record.map(|record| record.version),
+        notice_changed: !accepted && legal::notice_changed(&app.legal_path),
         version: legal::VERSION,
         notice: legal::NOTICE,
     }
@@ -230,11 +273,14 @@ const QUIT: &str = "quit";
 /// from the disc; it stops a move too, which starts again from the rip.
 fn quit_when_sure(app: &AppHandle) {
     let state = app.state::<App>();
-    let ripping = state.engine.is_busy();
-    if !ripping && !state.engine.is_filing() {
+    let Some((title, message, stay)) = quit_question(
+        state.engine.is_busy(),
+        state.engine.is_filing(),
+        state.is_organising(),
+    ) else {
         app.exit(0);
         return;
-    }
+    };
     if state.asking_to_quit.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -243,21 +289,6 @@ fn quit_when_sure(app: &AppHandle) {
         let _ = window.set_focus();
     }
     let handle = app.clone();
-    let (title, message, stay) = if ripping {
-        (
-            "A disc is being ripped",
-            "Quitting stops the rip and deletes what has been copied so far. \
-             The disc is ripped again from the start next time.",
-            "Keep ripping",
-        )
-    } else {
-        (
-            "A rip is being filed",
-            "It is part-way into the library. Quitting stops that; the rip is kept, \
-             and is filed from the start when RoxTheRipper is next opened.",
-            "Keep filing",
-        )
-    };
     app.dialog()
         .message(message)
         .title(title)
@@ -275,6 +306,41 @@ fn quit_when_sure(app: &AppHandle) {
                 handle.exit(0);
             }
         });
+}
+
+/// What to ask before quitting, as title, message and the button that stays;
+/// `None` when nothing is under way and the app can just quit. A rip is the
+/// costliest to stop, so it is asked about first.
+fn quit_question(
+    ripping: bool,
+    filing: bool,
+    organising: bool,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    if ripping {
+        Some((
+            "A disc is being ripped",
+            "Quitting stops the rip and deletes what has been copied so far. \
+             The disc is ripped again from the start next time.",
+            "Keep ripping",
+        ))
+    } else if filing {
+        Some((
+            "A rip is being filed",
+            "It is part-way into the library. Quitting stops that; the rip is kept, \
+             and is filed from the start when RoxTheRipper is next opened.",
+            "Keep filing",
+        ))
+    } else if organising {
+        Some((
+            "A folder is being organised",
+            "Files are being moved into the library. Quitting stops that part-way \
+             through a file: the files moved so far stay in the library, and that \
+             file and the rest stay where they were, to organise again.",
+            "Keep organising",
+        ))
+    } else {
+        None
+    }
 }
 
 /// The standard menus, with Quit replaced by one that asks during a rip
@@ -1481,6 +1547,10 @@ struct ApplyView {
     remaining: Vec<ProposalView>,
 }
 
+/// Why Organise will not move files just now.
+const UPDATING_NOW: &str =
+    "RoxTheRipper is installing an update. Organise the folder once it has opened again.";
+
 /// Move every ready file of the preview last shown into the library. The
 /// rows that were not moved stay as the preview, so they can be answered
 /// and filed in their turn.
@@ -1489,6 +1559,12 @@ async fn organise_apply(
     app: State<'_, App>,
     channel: Channel<OrganiseStep>,
 ) -> CommandResult<ApplyView> {
+    // Counted from before the update is checked, so an update that has
+    // not started installing yet waits for this move.
+    let organising = app.organising.start();
+    if app.updates.installing() {
+        return Err(UPDATING_NOW.into());
+    }
     // Taken while it is carried out, so it cannot be applied twice at once.
     let plan = app
         .plan
@@ -1498,7 +1574,10 @@ async fn organise_apply(
         .ok_or("Read the folder again first: the preview is out of date.")?;
     let settings = app.engine.settings();
     let journals = journal_dir(app.engine.paths());
+    // Held by the move itself, so it counts until the last file is placed
+    // even if the window that asked has gone.
     let (plan, report) = tauri::async_runtime::spawn_blocking(move || {
+        let _organising = organising;
         let total = plan
             .proposals
             .iter()
@@ -1627,10 +1706,18 @@ async fn organise_undo(app: State<'_, App>) -> CommandResult<Option<UndoReport>>
     use rox_core::library::UndoOutcome;
 
     let journals = journal_dir(app.engine.paths());
-    let results = tauri::async_runtime::spawn_blocking(move || undo_last(&journals))
-        .await
-        .map_err(text)?
-        .map_err(text)?;
+    // Undoing moves files back, so it counts as organising too.
+    let organising = app.organising.start();
+    if app.updates.installing() {
+        return Err(UPDATING_NOW.into());
+    }
+    let results = tauri::async_runtime::spawn_blocking(move || {
+        let _organising = organising;
+        undo_last(&journals)
+    })
+    .await
+    .map_err(text)?
+    .map_err(text)?;
     Ok(results.map(|results| {
         let mut report = UndoReport {
             restored: 0,
@@ -1714,6 +1801,7 @@ pub fn run() {
             host,
             plan: Mutex::new(None),
             organise_stop: Arc::default(),
+            organising: Organising::default(),
             running: Mutex::new(None),
             asking_to_quit: AtomicBool::new(false),
             legal_path,
@@ -1860,5 +1948,60 @@ fn shut_down(app: &AppHandle) {
         tauri::async_runtime::block_on(async {
             let _ = tokio::time::timeout(SHUTDOWN_GRACE, running).await;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_under_way_quits_without_asking() {
+        assert_eq!(quit_question(false, false, false), None);
+    }
+
+    #[test]
+    fn an_organise_move_is_asked_about_before_quitting() {
+        let (title, message, stay) = quit_question(false, false, true).unwrap();
+        assert_eq!(title, "A folder is being organised");
+        assert!(message.contains("files moved so far stay in the library"));
+        assert_eq!(stay, "Keep organising");
+    }
+
+    #[test]
+    fn a_rip_or_a_filing_is_asked_about_before_an_organise_move() {
+        assert_eq!(
+            quit_question(true, false, true).unwrap().0,
+            "A disc is being ripped"
+        );
+        assert_eq!(
+            quit_question(false, true, true).unwrap().0,
+            "A rip is being filed"
+        );
+    }
+
+    #[test]
+    fn organising_counts_each_move_until_it_ends() {
+        let organising = Organising::default();
+        assert!(!organising.is_running());
+        let first = organising.start();
+        let second = organising.clone().start();
+        assert!(organising.is_running());
+        drop(first);
+        assert!(organising.is_running());
+        drop(second);
+        assert!(!organising.is_running());
+    }
+
+    #[test]
+    fn a_move_that_panics_still_stops_counting() {
+        let organising = Organising::default();
+        let inside = organising.clone();
+        let _ = std::thread::spawn(move || {
+            let _now = inside.start();
+            panic!("the move failed");
+        })
+        .join();
+        assert!(!organising.is_running());
     }
 }

@@ -36,11 +36,15 @@ import type {
   UpdateStatus,
 } from "./types";
 
-/** The legal notice, and whether this version's has been accepted. */
+/** The legal notice, and whether it has been accepted as worded now. */
 export interface LegalStatus {
   accepted: boolean;
-  /** When this version's notice was accepted, in seconds since 1970. */
+  /** When this notice was accepted, in seconds since 1970. */
   accepted_at: number | null;
+  /** The version installed when it was accepted; an update that keeps the wording does not ask again. */
+  accepted_version: string | null;
+  /** A notice was accepted before, but its wording has changed since. */
+  notice_changed: boolean;
   version: string;
   notice: string;
 }
@@ -56,7 +60,7 @@ export interface Backend {
   legalStatus(): Promise<LegalStatus>;
   /** The file of open-source licences this build came with; none in a development build. */
   licencesFile(): Promise<string | null>;
-  /** Record acceptance of this version's notice; the engine starts then. */
+  /** Record acceptance of the notice; the engine starts then. */
   acceptLegal(): Promise<void>;
   /** The user declined the notice: close the app. */
   declineLegal(): Promise<void>;

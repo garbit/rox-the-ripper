@@ -12,9 +12,9 @@ notarised; allow it once with `xattr -d com.apple.quarantine rox-cli`. To
 build it from source instead, install Rust and run
 `cargo install --path crates/rox-cli` from the repository's folder.
 
-The first time it runs, and after each update, it shows the
-[legal notice](../LEGAL.md) and asks you to type `I accept`. In scripts, accept it
-beforehand with `rox-cli legal --accept`.
+The first time it runs, and again only if an update changes its wording, it
+shows the [legal notice](../LEGAL.md) and asks you to type `I accept`. In
+scripts, accept it beforehand with `rox-cli legal --accept`.
 
 Without the app, set it up once:
 

@@ -104,8 +104,9 @@ RoxTheRipper looks for a newer version now and then, and says so in the
 sidebar when one is out. **About** shows the version you have, and **Check
 for updates** looks straight away. Nothing is downloaded until you choose
 **Update**: then the new version is downloaded, and installed once no disc is
-being ripped or filed (no new disc is started meanwhile). The app opens again
-by itself as the new version. On Windows the installer's progress window
+being ripped or filed and no folder is being organised (no new disc is started
+meanwhile). The app opens again by itself as the new version. You are asked
+to accept the legal notice again only if the update changes its wording. On Windows the installer's progress window
 shows while it does that; on Linux a `.deb` or `.rpm` install asks for your
 password.
 
@@ -115,8 +116,10 @@ Turn the checks off, or have release candidates offered as well, under
 The first release candidate, 0.1.0-rc.1, can't update itself. To move from
 it, or to update by hand:
 
-1. Wait until no disc is being ripped. Quitting mid-rip stops the rip (the app
-   asks first), and that disc has to be ripped again from the start.
+1. Wait until no disc is being ripped and no folder is being organised.
+   Quitting mid-rip stops the rip (the app asks first), and that disc has to
+   be ripped again from the start. Quitting while Organise is moving files
+   stops it part-way, and it asks first too.
 2. Quit the app.
 3. Download the new version from the
    [Releases page](https://github.com/garbit/rox-the-ripper/releases/latest)

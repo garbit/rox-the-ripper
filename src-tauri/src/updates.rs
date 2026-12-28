@@ -72,9 +72,14 @@ pub enum UpdateStatus {
         downloaded: u64,
         total: Option<u64>,
     },
-    /// Downloaded, and waiting for the disc being ripped or filed.
+    /// Downloaded, and waiting for what is under way: a disc being ripped
+    /// or filed, a folder being organised, or both.
     Waiting {
         version: String,
+        /// A disc is being ripped or filed.
+        disc: bool,
+        /// Organise is moving files into the library.
+        organising: bool,
     },
     /// Being installed; the app opens again once it is.
     Installing {
@@ -144,6 +149,11 @@ impl Updates {
             // A window that was reloaded has gone; its channel fails.
             listeners.retain(|channel| channel.send(status.clone()).is_ok());
         }
+    }
+
+    /// An update is being installed, and the app is about to restart.
+    pub fn installing(&self) -> bool {
+        matches!(self.status(), UpdateStatus::Installing { .. })
     }
 
     fn busy_installing(&self) -> bool {
@@ -286,12 +296,30 @@ pub async fn install(app: &AppHandle) {
     // would cut short a disc put in meanwhile. Then wait for what is under way.
     let was_paused = state.engine.snapshot().status.paused;
     state.engine.set_paused(true);
-    let busy = || state.engine.is_busy() || state.engine.is_filing();
-    if busy() {
+    let busy = || {
+        waiting_for(
+            state.engine.is_busy() || state.engine.is_filing(),
+            state.is_organising(),
+        )
+    };
+    let mut shown = busy();
+    if let Some((disc, organising)) = shown {
         updates.set(UpdateStatus::Waiting {
             version: version.clone(),
+            disc,
+            organising,
         });
-        while busy() {
+        while let Some(now) = busy() {
+            // Say what it is waiting for as that changes: a rip that ends
+            // while a folder is still being organised.
+            if shown != Some(now) {
+                shown = Some(now);
+                updates.set(UpdateStatus::Waiting {
+                    version: version.clone(),
+                    disc: now.0,
+                    organising: now.1,
+                });
+            }
             if updates.cancel.load(std::sync::atomic::Ordering::SeqCst) {
                 if !was_paused {
                     state.engine.set_paused(false);
@@ -333,6 +361,13 @@ pub async fn install(app: &AppHandle) {
             )));
         }
     }
+}
+
+/// What installing has to wait for, as (a disc, a folder being organised);
+/// `None` when nothing is under way. Installing quits the app, which would
+/// cut a rip, a filing or an Organise move short part-way through a file.
+fn waiting_for(disc: bool, organising: bool) -> Option<(bool, bool)> {
+    (disc || organising).then_some((disc, organising))
 }
 
 /// Stop waiting for a rip to finish before updating.
@@ -484,6 +519,32 @@ mod tests {
                 .into_iter()
                 .collect(),
         }
+    }
+
+    #[test]
+    fn installing_waits_for_an_organise_move_as_for_a_disc() {
+        assert_eq!(waiting_for(false, false), None);
+        assert_eq!(waiting_for(true, false), Some((true, false)));
+        assert_eq!(waiting_for(false, true), Some((false, true)));
+        assert_eq!(waiting_for(true, true), Some((true, true)));
+    }
+
+    #[test]
+    fn the_window_is_told_what_the_update_is_waiting_for() {
+        let status = UpdateStatus::Waiting {
+            version: "0.3.0".to_owned(),
+            disc: false,
+            organising: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            serde_json::json!({
+                "state": "waiting",
+                "version": "0.3.0",
+                "disc": false,
+                "organising": true,
+            })
+        );
     }
 
     fn picked(releases: &[Release], current: &str, prereleases: bool) -> Option<String> {

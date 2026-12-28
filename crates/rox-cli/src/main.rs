@@ -1222,10 +1222,10 @@ fn legal_command(path: &Path, accept: bool) -> Result<()> {
     if accept {
         legal::accept(path).context("Could not record that you accepted the notice")?;
         println!("Accepted for version {}.", legal::VERSION);
-    } else if legal::is_accepted(path) {
+    } else if let Some(record) = legal::current_acceptance(path) {
         println!(
-            "You have accepted this notice for version {}.",
-            legal::VERSION
+            "You have accepted this notice, with version {}.",
+            record.version
         );
     } else {
         println!("Not yet accepted. To accept it: rox-cli legal --accept");
@@ -1233,7 +1233,7 @@ fn legal_command(path: &Path, accept: bool) -> Result<()> {
     Ok(())
 }
 
-/// Nothing runs until this version's legal notice has been accepted. In a
+/// Nothing runs until the legal notice, as worded now, has been accepted. In a
 /// terminal the notice is shown and must be accepted by typing; anywhere
 /// else (a script) the command stops and says how to accept.
 fn require_legal_acceptance(path: &Path) -> Result<()> {
@@ -1243,9 +1243,9 @@ fn require_legal_acceptance(path: &Path) -> Result<()> {
     let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     if !interactive {
         bail!(
-            "The legal notice for version {} has not been accepted. Read it with \
-             `rox-cli legal`, then accept it with `rox-cli legal --accept`.",
-            legal::VERSION
+            "The legal notice has not been accepted, or it has changed since you \
+             accepted it. Read it with `rox-cli legal`, then accept it with \
+             `rox-cli legal --accept`."
         );
     }
     let mut stderr = std::io::stderr();
@@ -1268,7 +1268,7 @@ fn require_legal_acceptance(path: &Path) -> Result<()> {
     legal::accept(path).context("Could not record that you accepted the notice")?;
     writeln!(
         stderr,
-        "Accepted. You will be asked again after an update.\n"
+        "Accepted. You will be asked again only if the notice changes.\n"
     )?;
     Ok(())
 }

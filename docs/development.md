@@ -25,7 +25,7 @@ pnpm build           # type-checks and builds the window
 `pnpm dev` needs no drive: open `http://localhost:1420/?scene=ripping` (or
 `scanning`, `unlocking`, `identifying`, `unsure`, `drives`, `drives2`, `drives4`, `drivessame`, `drivespaused`, `drivesnaming`, `failed`, `reviewin`, `filingmany`, `waiting`, `setup`,
 `nomakemkv`, `finished`, `paused`, `filing`, `offline`, `wholedisc`, `nodrive`, `closed`, `loading`, `expired`,
-`keyexpired`, `keylapsed`, `trouble`, `legal`, `empty`, `episodes`, `extras`, `bluray`) to see a screen in that state, and add
+`keyexpired`, `keylapsed`, `trouble`, `legal`, `legalchanged`, `empty`, `episodes`, `extras`, `bluray`) to see a screen in that state, and add
 `&theme=light` to see it in light mode.
 
 ## The website

@@ -9,7 +9,8 @@
 //   nodrive, expired, keyexpired (MakeMKV's key ran out and it refused a disc),
 //   keylapsed (the key ran out but MakeMKV carries on), trouble, setup, empty,
 //   joined (a film's two discs joined into one file), legal (the notice not
-//   yet accepted), naming (a disc it couldn't name,
+//   yet accepted), legalchanged (the notice's wording changed since it was
+//   accepted with an older version), naming (a disc it couldn't name,
 //   asking which film it is while it copies), episodes (TV episodes it
 //   couldn't place, asking for the season and disc number while they copy),
 //   extras (a film read as TV by two featurettes, with the film left out),
@@ -37,8 +38,9 @@
 // connected; signing in with Plex in the mock always finds two servers.
 // Add `&update=` for the app's own updates: `available` (a newer version is
 // out from the start), `none` (checking finds nothing), `noinstall` (one is
-// out but this copy cannot install it), `failed` (downloading it fails), or
-// `busy` (it waits for a rip to finish). Without it, checking finds one.
+// out but this copy cannot install it), `failed` (downloading it fails),
+// `busy` (it waits for a rip to finish), or `organising` (it waits for a
+// folder being organised). Without it, checking finds one.
 
 import { demo, type Backend } from "./backend";
 import bunny from "./mock-posters/bunny.jpg";
@@ -307,7 +309,7 @@ const FOR_ONE_DRIVE: ReadonlySet<Activity["kind"]> = new Set(["waiting_for_disc"
 
 export function mockBackend(): Backend {
   const scene = new URLSearchParams(window.location.search).get("scene") ?? (demo ? "demo" : "waiting");
-  let legalAccepted = scene !== "legal";
+  let legalAccepted = scene !== "legal" && scene !== "legalchanged";
   // `&filed=2,3`: episodes the library has already, whatever the series.
   // The `tvclash` scene starts with its two clashing episodes there.
   const filedAlready = (new URLSearchParams(window.location.search).get("filed") ?? (scene === "tvclash" ? "2,3" : ""))
@@ -331,7 +333,11 @@ export function mockBackend(): Backend {
     can_install: updateMode !== "noinstall",
   });
   let updateNow: UpdateStatus =
-    updateMode === "available" || updateMode === "noinstall" || updateMode === "failed" || updateMode === "busy"
+    updateMode === "available" ||
+    updateMode === "noinstall" ||
+    updateMode === "failed" ||
+    updateMode === "busy" ||
+    updateMode === "organising"
       ? updateOffer()
       : { state: "idle", checked_at: null };
   const updateListeners: ((status: UpdateStatus) => void)[] = [];
@@ -2249,8 +2255,8 @@ export function mockBackend(): Backend {
           return;
         }
       }
-      if (updateMode === "busy") {
-        setUpdate({ state: "waiting", version });
+      if (updateMode === "busy" || updateMode === "organising") {
+        setUpdate({ state: "waiting", version, disc: updateMode === "busy", organising: updateMode === "organising" });
         return;
       }
       setUpdate({ state: "installing", version });
@@ -2264,6 +2270,9 @@ export function mockBackend(): Backend {
     legalStatus: async () => ({
       accepted: legalAccepted,
       accepted_at: legalAccepted ? NOW - 3 * DAY : null,
+      // Accepted with an older version: an update that keeps the wording does not ask again.
+      accepted_version: legalAccepted ? "0.0.9" : null,
+      notice_changed: !legalAccepted && scene === "legalchanged",
       version: "0.1.0",
       notice: (await import("../../LEGAL.md?raw")).default,
     }),

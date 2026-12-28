@@ -439,8 +439,8 @@ export type UpdateStatus =
   | { state: "checking" }
   | { state: "available"; version: string; notes_url: string; can_install: boolean }
   | { state: "downloading"; version: string; downloaded: number; total: number | null }
-  /** Downloaded, waiting for the disc being ripped or filed. */
-  | { state: "waiting"; version: string }
+  /** Downloaded, waiting for a disc being ripped or filed (`disc`), a folder being organised (`organising`), or both. */
+  | { state: "waiting"; version: string; disc: boolean; organising: boolean }
   | { state: "installing"; version: string }
   | { state: "failed"; message: string; version: string | null; notes_url: string | null };
 

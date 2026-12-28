@@ -101,8 +101,10 @@ function Ask({
           <div>
             <h1 id="legal-title">Before you use RoxTheRipper</h1>
             <p className="muted">
-              Version {status.version}. Please read this notice to the end. You will be asked again after each
-              update.
+              {status.notice_changed
+                ? "This notice has changed since you accepted it. Please read it to the end."
+                : `Version ${status.version}. Please read this notice to the end.`}{" "}
+              You will be asked again only if its wording changes.
             </p>
           </div>
         </header>

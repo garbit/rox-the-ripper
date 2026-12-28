@@ -70,11 +70,11 @@ export function About() {
           <h3>Legal notice</h3>
           <p>
             {legal?.accepted_at
-              ? `You accepted this notice for version ${legal.version} on ${new Date(
+              ? `You accepted this notice with version ${legal.accepted_version ?? legal.version} on ${new Date(
                   legal.accepted_at * 1000,
                 ).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })}.`
               : "The full notice you accepted before using RoxTheRipper."}{" "}
-            You will be asked to accept it again after each update.
+            You will be asked to accept it again only if its wording changes.
           </p>
           {legal && (
             <div className="legal__text about__legal" tabIndex={0} aria-label="Legal notice">
