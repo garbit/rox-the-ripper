@@ -45,7 +45,7 @@ use crate::library::join;
 use crate::library::refile::RefileReport;
 use crate::library::{
     LIBRARY_MARKER, MoveError, MoveOutcome, MovieName, SeriesName, already_filed,
-    check_library_root, filed_episodes, last_filed_episode, mark_library_root,
+    check_library_root, filed_episodes, find_episode_code, last_filed_episode, mark_library_root,
     move_into_library_unless,
 };
 use crate::makemkv::{self, Drive, DriveState, MakeMkv, ProgressEvent, codes, config_file};
@@ -2167,7 +2167,11 @@ impl Engine {
         }
         // Knowing where this disc sits may place the series' other discs
         // that are waiting. They stay as they are if it does not.
-        if let Some(by_hand) = PlacedByHand::from_answers(&job, season, episodes) {
+        // Not a disc with episodes missing: the others would be laid
+        // straight after what it kept, with no room for what it did not.
+        if !has_gaps(&job)
+            && let Some(by_hand) = PlacedByHand::from_answers(&job, season, episodes)
+        {
             let _ = self.settle_set(host, series_id, Some(&by_hand)).await;
         }
         Ok(())
@@ -2613,13 +2617,22 @@ impl Engine {
         by_hand: Option<&PlacedByHand>,
     ) -> Result<Vec<String>, CommandError> {
         let settings = self.settings();
-        let mut members: Vec<Job> = self
-            .lock()
-            .jobs
-            .iter()
-            .filter(|job| in_a_set(job) && series_of(job) == Some(series_id))
-            .cloned()
-            .collect();
+        let (mut members, done_discs): (Vec<Job>, Vec<DoneDisc>) = {
+            let shared = self.lock();
+            let members = shared
+                .jobs
+                .iter()
+                .filter(|job| in_a_set(job) && series_of(job) == Some(series_id))
+                .cloned()
+                .collect();
+            let done = shared
+                .jobs
+                .iter()
+                .filter(|job| series_of(job) == Some(series_id))
+                .filter_map(DoneDisc::of)
+                .collect();
+            (members, done)
+        };
         members.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         // The same disc ripped twice is placed once; the second copy stays.
         // That goes for another rip of the disc a person has just placed,
@@ -2635,17 +2648,7 @@ impl Engine {
                 .is_none_or(|hash| seen.insert(hash.clone()))
         });
         // What each disc says of itself: a person's word over the label's.
-        let stated: Vec<(Option<u32>, Option<u32>)> = members
-            .iter()
-            .map(|job| match job.on_the_box {
-                Some(said) => (Some(said.season), said.disc),
-                None => {
-                    let label =
-                        best_label([job.disc_name.as_deref().unwrap_or(""), job.label.as_str()]);
-                    (label.season, label.disc)
-                }
-            })
-            .collect();
+        let stated: Vec<(Option<u32>, Option<u32>)> = members.iter().map(stated_of).collect();
         // One disc alone is only worth trying when it says where it belongs:
         // otherwise it has already been tried by itself.
         let alone = members.len() + usize::from(by_hand.is_some()) < 2;
@@ -2680,12 +2683,23 @@ impl Engine {
             .zip(&stated)
             .map(|(titles, (season, number))| {
                 // A later disc whose earlier one is not waiting here carries
-                // on from the season's last episode in the library.
+                // on from the season's last episode in the library, but only
+                // when that episode is known to be the end of the disc
+                // before it: filed whole from a disc so numbered. Otherwise
+                // a disc between them may never have been ripped.
                 let follows_library =
                     number.is_some_and(|n| n > 1 && !stated.contains(&(*season, Some(n - 1))));
                 let first_episode = season.filter(|_| follows_library).and_then(|season| {
-                    let last = filed.range((season, 0)..=(season, u32::MAX)).next_back()?;
-                    Some(last.1 + 1)
+                    let (_, last) = *filed.range((season, 0)..=(season, u32::MAX)).next_back()?;
+                    let before = number.map(|n| n - 1);
+                    done_discs
+                        .iter()
+                        .any(|done| {
+                            done.season == season
+                                && Some(done.number) == before
+                                && done.last == last
+                        })
+                        .then_some(last + 1)
                 });
                 SetDisc {
                     titles,
@@ -2729,6 +2743,41 @@ impl Engine {
                 },
             );
         };
+        // A stray left out keeps no guess of an earlier try that falls on
+        // episodes in the library, or on those the rest are about to fill.
+        if let Some(stray) = placement.left_out.map(|index| &members[index]) {
+            let mut taken = filed.clone();
+            for placed in placement
+                .settled(numbered)
+                .iter()
+                .flat_map(|only| &only.discs)
+            {
+                taken.extend(placed.assignments.iter().flat_map(|a| {
+                    (a.episode..=a.last_episode.unwrap_or(a.episode)).map(|n| (placed.season, n))
+                }));
+            }
+            let stale = stray.tv.as_ref().is_some_and(|tv| {
+                tv.season.is_some_and(|season| {
+                    tv.assignments.iter().any(|a| {
+                        (a.episode..=a.last_episode.unwrap_or(a.episode))
+                            .any(|n| taken.contains(&(season, n)))
+                    })
+                })
+            });
+            if stale {
+                self.update_job(&stray.id, |job| {
+                    if job.state != JobState::NeedsReview {
+                        return;
+                    }
+                    if let Some(tv) = job.tv.as_mut() {
+                        tv.assignments.clear();
+                        if tv.doubts.is_empty() {
+                            tv.doubts.push(TvDoubt::StartUnknown);
+                        }
+                    }
+                });
+            }
+        }
         let Some(only) = placement.settled(numbered) else {
             // Not settled: show the closest fit as each disc's best guess.
             if let Some(best) = placement.found.found.first() {
@@ -6740,7 +6789,8 @@ fn is_tv_clash(job: &Job) -> bool {
 }
 
 /// True for a TV rip waiting in review whose series is known, so it can be
-/// placed together with the series' other discs.
+/// placed together with the series' other discs. Not one with episodes
+/// missing: laid end to end with the others, it would leave no room for them.
 fn in_a_set(job: &Job) -> bool {
     job.state == JobState::NeedsReview
         && job.review == Some(ReviewReason::Tv)
@@ -6748,6 +6798,58 @@ fn in_a_set(job: &Job) -> bool {
         && !said_to_be_a_film(job)
         && job.titles.iter().any(|t| t.file.is_some())
         && series_of(job).is_some()
+        && !has_gaps(job)
+}
+
+/// True for a rip some of whose titles were not copied: stopped part-way
+/// with what was copied kept, or with titles that could not be read. What
+/// it holds does not run from one end of its disc to the other.
+fn has_gaps(job: &Job) -> bool {
+    job.missing.is_some()
+}
+
+/// The season and disc number a disc says of itself: a person's word over
+/// the label's.
+fn stated_of(job: &Job) -> (Option<u32>, Option<u32>) {
+    match job.on_the_box {
+        Some(said) => (Some(said.season), said.disc),
+        None => {
+            let label = best_label([job.disc_name.as_deref().unwrap_or(""), job.label.as_str()]);
+            (label.season, label.disc)
+        }
+    }
+}
+
+/// A numbered TV disc filed whole: which disc of which season it was, and
+/// the last episode it holds.
+struct DoneDisc {
+    season: u32,
+    number: u32,
+    last: u32,
+}
+
+impl DoneDisc {
+    fn of(job: &Job) -> Option<Self> {
+        if job.state != JobState::Done || job.kind != Some(JobKind::Tv) || has_gaps(job) {
+            return None;
+        }
+        let number = stated_of(job).1?;
+        let codes: Vec<_> = job
+            .titles
+            .iter()
+            .filter_map(|t| find_episode_code(t.target.as_ref()?.file_name()?.to_str()?))
+            .collect();
+        let season = codes.first()?.season;
+        if codes.iter().any(|code| code.season != season) {
+            return None;
+        }
+        let last = codes.iter().map(|code| code.last_episode).max()?;
+        Some(Self {
+            season,
+            number,
+            last,
+        })
+    }
 }
 
 /// A disc as a person placed it: its titles in order, and where they start.
@@ -9129,11 +9231,25 @@ fi
                 true,
                 false,
                 |_, staging| {
+                    // Taken for Mr. Robot, but two 90-minute titles fit
+                    // nowhere in it. An earlier try guessed episodes 4 and
+                    // 5, which the rest of the set is about to fill.
+                    let mut stray = mr_robot_disc(staging, "2-stray", 2, &[5400, 5400]);
+                    let tv = stray.tv.as_mut().unwrap();
+                    tv.season = Some(1);
+                    tv.doubts = vec![TvDoubt::StartUnknown];
+                    tv.assignments = [(0, 4), (1, 5)]
+                        .map(|(title_id, episode)| crate::identify::EpisodeAssignment {
+                            title_id,
+                            episode,
+                            last_episode: None,
+                            episode_name: None,
+                            runtime_delta_mins: None,
+                        })
+                        .into();
                     vec![
                         mr_robot_disc(staging, "1-first", 1, &ROBOT_ONE),
-                        // Taken for Mr. Robot, but two 90-minute titles fit
-                        // nowhere in it.
-                        mr_robot_disc(staging, "2-stray", 2, &[5400, 5400]),
+                        stray,
                         mr_robot_disc(staging, "3-second", 3, &ROBOT_TWO),
                         mr_robot_disc(staging, "4-third", 4, &ROBOT_THREE),
                     ]
@@ -9154,10 +9270,13 @@ fi
                 (1..=10).collect::<Vec<_>>()
             );
             assert_eq!(episodes[3], (4, "3-second title 0".to_owned()));
-            // The stray is left as it was, its files still in staging.
+            // The stray is left in review, its files still in staging, and
+            // no longer guessed to be episodes now in the library.
             let stray = bench.engine.job("2-stray").unwrap();
             assert_eq!(stray.state, JobState::NeedsReview);
-            assert!(stray.tv.unwrap().assignments.is_empty());
+            let tv = stray.tv.unwrap();
+            assert!(tv.assignments.is_empty(), "{:?}", tv.assignments);
+            assert!(!tv.doubts.is_empty());
             assert!(
                 stray
                     .titles
@@ -9707,6 +9826,146 @@ fi
                 (1..=24).collect::<Vec<_>>()
             );
             assert!(sitcom_season(&bench, 1, &[]).await.is_empty());
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_later_disc_follows_the_library_only_when_its_disc_before_is_there() {
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, staging| {
+                    vec![
+                        sitcom_disc(staging, "1-dvd-video", 1),
+                        sitcom_disc(staging, "3-dvd-video", 2),
+                    ]
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let host = FakeHost {
+                shows: sitcom,
+                ..mr_robot_host()
+            };
+            let said = |disc| OnTheBox {
+                series_id: Some(500),
+                season: 2,
+                disc: Some(disc),
+            };
+            assert!(
+                bench
+                    .engine
+                    .say_what_the_box_says(&host, "1-dvd-video", said(1))
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(
+                sitcom_season(&bench, 2, &["3-dvd-video"]).await,
+                (1..=8).collect::<Vec<_>>()
+            );
+
+            // Disc 2 was never ripped, so disc 3 cannot be put straight
+            // after disc 1's episodes: it waits, with a guess.
+            assert!(
+                !bench
+                    .engine
+                    .say_what_the_box_says(&host, "3-dvd-video", said(3))
+                    .await
+                    .unwrap()
+            );
+            let waiting = bench.engine.job("3-dvd-video").unwrap();
+            assert_eq!(waiting.state, JobState::NeedsReview);
+            let tv = waiting.tv.unwrap();
+            assert_eq!(tv.season, Some(2));
+            assert!(!tv.assignments.is_empty());
+            assert!(!tv.doubts.is_empty());
+            assert_eq!(
+                sitcom_season(&bench, 2, &["3-dvd-video"]).await,
+                (1..=8).collect::<Vec<_>>()
+            );
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_disc_stopped_with_episodes_missing_does_not_place_the_rest_of_its_set() {
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, staging| {
+                    // Disc 1 was stopped after 4 of its 6 episodes, and
+                    // those 4 kept.
+                    let mut partial = mr_robot_disc(staging, "1-partial", 1, &[1270; 4]);
+                    partial.label = "DVD_VIDEO".into();
+                    partial.tv = None;
+                    partial.on_the_box = Some(OnTheBox {
+                        series_id: Some(500),
+                        season: 2,
+                        disc: Some(1),
+                    });
+                    partial.missing = Some(
+                        "You stopped the copy after 4 of 6 episodes. Not copied: title 4, title 5."
+                            .into(),
+                    );
+                    vec![partial, sitcom_disc(staging, "2-dvd-video", 2)]
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let host = FakeHost {
+                shows: sitcom,
+                ..mr_robot_host()
+            };
+
+            // Both numbered, but disc 2 does not start at episode 5.
+            let said = OnTheBox {
+                series_id: Some(500),
+                season: 2,
+                disc: Some(2),
+            };
+            assert!(
+                !bench
+                    .engine
+                    .say_what_the_box_says(&host, "2-dvd-video", said)
+                    .await
+                    .unwrap()
+            );
+            for id in ["1-partial", "2-dvd-video"] {
+                let job = bench.engine.job(id).unwrap();
+                assert_eq!(job.state, JobState::NeedsReview, "{id}");
+                assert!(job.titles.iter().all(|t| t.file.as_ref().unwrap().exists()));
+            }
+            let guess = bench.engine.job("2-dvd-video").unwrap().tv.unwrap();
+            assert_eq!(guess.season, Some(2));
+            assert!(!guess.assignments.is_empty());
+            assert!(!guess.doubts.is_empty());
+
+            // Placing the partial disc by hand files it, and still leaves
+            // disc 2 for a person.
+            let episodes = (0..4).map(|title_id| EpisodeAnswer {
+                title_id,
+                episode: title_id + 1,
+                last_episode: None,
+            });
+            bench
+                .engine
+                .resolve_review_tv(
+                    &host,
+                    "1-partial",
+                    500,
+                    2,
+                    &episodes.collect::<Vec<_>>(),
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                sitcom_season(&bench, 2, &["2-dvd-video"]).await,
+                [1, 2, 3, 4]
+            );
+            assert_eq!(
+                bench.engine.job("2-dvd-video").unwrap().state,
+                JobState::NeedsReview
+            );
             bench.engine.shutdown();
         }
 

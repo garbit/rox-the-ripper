@@ -116,18 +116,25 @@ The discs of a box set often share one label, and episodes of one length
 could sit anywhere in a series, so such discs cannot be placed one at a time.
 RoxTheRipper lays the discs of one series that are waiting in review end to
 end against TMDB's episode list, and files them all when they fit in exactly
-one way and nothing can be missing at either end: the discs start at the
-season's first episode or straight after the last one in your library, and
-finish at the season's last episode or straight before the next one in your
-library. Otherwise they wait in Needs review with their closest fit filled
-in, because a disc that is not there yet leaves a gap their running times
-cannot show. A disc that fits with none of the others is left in Needs review
-by itself, so the rest still file. When the discs cannot be placed, give the
-season and disc number printed on each disc, on the Rip screen while it
-copies or in Needs review: disc 1 starts its season, a later disc follows the
-one before it or carries on from the library. Once you have numbered every
-disc waiting, they file as soon as their numbers place them, even with later
-discs still to come. A pilot or finale longer than the other episodes is kept as an
+one way and nothing can be missing at either end: the run of discs starts at
+the season's first episode, straight after an episode in your library, or
+with a disc you have placed yourself, and it ends at the season's last
+episode, straight before an episode in your library, or with a disc you have
+placed yourself. Otherwise they wait in Needs review with their closest fit
+filled in, because a disc that is not there yet leaves a gap their running
+times cannot show. A disc that fits with none of the others is left in Needs
+review by itself, so the rest still file, and it loses any guess that falls
+on episodes now in your library. A disc stopped partway with its episodes
+kept, or with episodes that could not be read, is never placed with the
+others, as it leaves no room for what it is missing: number its episodes
+yourself in Needs review. When the discs cannot be placed, give the season
+and disc number printed on each disc, on the Rip screen while it copies or
+in Needs review: disc 1 starts its season, and a later disc follows the one
+before it. A later disc carries on from your library only when the disc
+before it was filed whole under that number, so a disc in between that was
+never ripped is not passed over. Once you have numbered every disc waiting,
+they file as soon as their numbers place them, even with later discs still
+to come. A pilot or finale longer than the other episodes is kept as an
 episode. When a rip finds episodes that are already filed, Needs review asks
 whether to keep the library's files or replace them. That is so also for a
 disc filed by itself that met a different file for one of its episodes on
