@@ -1826,4 +1826,69 @@ mod tests {
         let refused = correct(&mut plan, &elsewhere, thing(), &shows(), libraries()).await;
         assert!(matches!(refused, Err(CorrectionError::NotInPlan)));
     }
+
+    #[tokio::test]
+    async fn a_film_clash_renamed_is_ready_and_an_episode_clash_renamed_is_not() {
+        let a = Applying::new();
+        let film = a.rip("DISC/title_t00.mkv");
+        let episode = a.rip("Friends 2x03.mkv");
+        let in_library = |root: &Path, relative: &str| {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"the copy already filed").unwrap();
+        };
+        in_library(
+            &a.movies,
+            "The Thing (1982) [tmdbid-9100]/The Thing (1982) [tmdbid-9100].mkv",
+        );
+        in_library(
+            &a.shows,
+            "Friends (1994) [tmdbid-100]/Season 02/Friends (1994) S02E03.mkv",
+        );
+        let mut plan = OrganisePlan {
+            root: a.rips.clone(),
+            proposals: vec![
+                a.proposal(&film, ProposalStatus::NeedsChoice, None),
+                a.proposal(&episode, ProposalStatus::NeedsChoice, None),
+            ],
+        };
+        let rename = |name: &str| Correction::Rename { name: name.into() };
+
+        let row = correct(&mut plan, &film, thing(), &shows(), a.libraries())
+            .await
+            .unwrap();
+        assert_eq!(row.status, ProposalStatus::Conflict);
+        let row = correct(
+            &mut plan,
+            &film,
+            rename("The Thing (1982) - Director's Cut"),
+            &shows(),
+            a.libraries(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(row.status, ProposalStatus::Ready);
+
+        let chosen = Correction::Episode {
+            series_id: 100,
+            season: 2,
+            episode: 3,
+            last_episode: None,
+        };
+        let row = correct(&mut plan, &episode, chosen, &shows(), a.libraries())
+            .await
+            .unwrap();
+        assert_eq!(row.status, ProposalStatus::Conflict);
+        // Still S02E03 under another name: the library already has it.
+        let row = correct(
+            &mut plan,
+            &episode,
+            rename("Friends (1994) S02E03 - Another Copy"),
+            &shows(),
+            a.libraries(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(row.status, ProposalStatus::Conflict);
+    }
 }

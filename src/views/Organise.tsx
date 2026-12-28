@@ -707,12 +707,26 @@ function PlanRow({
             </div>
           )}
           {row.note && <div className="planrow__note">{sentence(row.note)}</div>}
-          {row.status === "conflict" && (
-            <div className="planrow__note">
-              Compare the two. If this is a different film or episode, change it. To keep this copy instead,
-              remove the one in the library yourself, then read the folder again.
-            </div>
-          )}
+          {row.status === "conflict" &&
+            (row.tv ? (
+              // Renaming keeps the episode code, so a renamed episode is still in the way.
+              <div className="planrow__note">
+                Compare the two. If this is a different episode, change it. Otherwise leave it here: the library
+                already has this episode.
+              </div>
+            ) : (
+              <div className="planrow__note">
+                Compare the two. If this is a different film, change it. To keep both,{" "}
+                {row.target ? (
+                  <button type="button" className="link" disabled={action.busy} onClick={() => onEdit("name")}>
+                    rename this one
+                  </button>
+                ) : (
+                  "rename this one"
+                )}
+                .
+              </div>
+            ))}
         </div>
       </div>
       {!editing && (

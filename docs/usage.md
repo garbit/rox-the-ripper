@@ -228,6 +228,12 @@ Any row of the preview can be put right by hand: choose the film or episode,
 rename the file, or leave it where it is. Files that are ready can be moved
 while the rest wait for an answer.
 
+A file that would land on one already in the library waits for you to compare
+the two. For a film, **rename this one** keeps both: the film goes into the
+same folder under the name you give it. An episode keeps its season and
+episode number whatever it is called, so renaming it doesn't help: change it
+if it is a different episode, or leave it where it is.
+
 ## TheDiscDB
 
 [TheDiscDB](https://thediscdb.com) is a community record of what each title on

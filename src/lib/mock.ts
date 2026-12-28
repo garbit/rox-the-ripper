@@ -1713,6 +1713,8 @@ export function mockBackend(): Backend {
         ...(tidyLibrary
           ? []
           : [
+              // An episode the library already has: renaming it keeps S02E03, so it stays in the way.
+              { ...ranger(3), status: "conflict" as const, note: "a file is already at the destination" },
               // A TV disc with nothing to go on: name one episode and the rest can be numbered on from it.
               ...[0, 1, 2].map((n) =>
                 row(`DISC_3/title_t0${n}.mkv`, "unmatched", null, "the name says nothing about the content"),
@@ -2494,11 +2496,17 @@ export function mockBackend(): Backend {
       }
       if (correction.kind !== "leave") {
         const taken = plan.proposals.some((p, i) => i !== at && p.status === "ready" && p.target === row.target);
+        // What the mock library already holds: Cosmos Laundromat, and The Lone Ranger's S02E03 under any name.
+        const filed =
+          row.target === filedAt(FILMS.cosmos) ||
+          (row.tv?.series?.id === 31179 && row.tv.season === 2 && row.tv.episode === 3);
         Object.assign(
           row,
-          taken
-            ? { status: "conflict", note: "another file in this folder is already going there" }
-            : { status: "ready", note: null },
+          filed
+            ? { status: "conflict", note: "a file is already at the destination" }
+            : taken
+              ? { status: "conflict", note: "another file in this folder is already going there" }
+              : { status: "ready", note: null },
         );
       }
       plan.proposals[at] = row;
