@@ -555,18 +555,15 @@ async fn run_preflight(app: State<'_, App>) -> CommandResult<Preflight> {
 #[tauri::command]
 async fn test_tmdb(app: State<'_, App>, credential: String) -> CommandResult<()> {
     let settings = Settings {
-        tmdb_credential: Some(credential),
+        tmdb_credential: Some(credential.clone()),
         ..app.engine.settings()
     };
     let tmdb = SystemHost.metadata(&settings).map_err(text)?;
     // Any authorised request proves the key; what comes back does not matter.
     tmdb.search_movies("Casablanca", None).await.map_err(text)?;
-    // The key saved already, refused before, is taken now: saving it again
-    // changes nothing, so the rips it was refused for are looked up from here.
-    let tested = settings.tmdb_credential.as_deref().map(str::trim);
-    if tested.is_some() && app.engine.settings().tmdb_credential.as_deref() == tested {
-        app.engine.tmdb_key_accepted();
-    }
+    // Saving it now counts as a key TMDB accepted; if it is the key saved
+    // already, the rips it was refused for are looked up again from here.
+    app.engine.tmdb_key_tested(&credential);
     Ok(())
 }
 
@@ -1081,7 +1078,10 @@ fn retry_job(app: State<'_, App>, job_id: String) -> CommandResult<()> {
 
 #[tauri::command]
 async fn search_movies(app: State<'_, App>, query: String) -> CommandResult<Vec<MovieSummary>> {
-    let tmdb = SystemHost.metadata(&app.engine.settings()).map_err(text)?;
+    let tmdb = app
+        .engine
+        .tmdb(&app.host, &app.engine.settings())
+        .map_err(text)?;
     // Typed by a person, so typos are allowed for.
     forgiving_search(
         &query,
@@ -1103,7 +1103,10 @@ async fn search_movies(app: State<'_, App>, query: String) -> CommandResult<Vec<
 
 #[tauri::command]
 async fn search_series(app: State<'_, App>, query: String) -> CommandResult<Vec<SeriesSummary>> {
-    let tmdb = SystemHost.metadata(&app.engine.settings()).map_err(text)?;
+    let tmdb = app
+        .engine
+        .tmdb(&app.host, &app.engine.settings())
+        .map_err(text)?;
     forgiving_search(
         &query,
         |q| {
@@ -1200,7 +1203,7 @@ async fn refile_show(
     {
         return Err("Those folders are not in the shows library.".into());
     }
-    let tmdb = SystemHost.metadata(&settings).map_err(text)?;
+    let tmdb = app.engine.tmdb(&app.host, &settings).map_err(text)?;
     let series = tmdb.series(series_id).await.map_err(text)?;
     let mut names: Vec<(u32, u32, String)> = Vec::new();
     for season in refile::seasons_in(&folders) {
@@ -1353,7 +1356,7 @@ async fn organise_preview(
     channel: Channel<OrganiseStep>,
 ) -> CommandResult<Option<PlanView>> {
     let settings = app.engine.settings();
-    let tmdb = SystemHost.metadata(&settings).map_err(text)?;
+    let tmdb = app.engine.tmdb(&app.host, &settings).map_err(text)?;
     let stop = app.organise_stop.clone();
     stop.store(false, Ordering::SeqCst);
 
@@ -1429,7 +1432,7 @@ async fn organise_correct(
     correction: Correction,
 ) -> CommandResult<ProposalView> {
     let settings = app.engine.settings();
-    let tmdb = SystemHost.metadata(&settings).map_err(text)?;
+    let tmdb = app.engine.tmdb(&app.host, &settings).map_err(text)?;
     let stale = "Read the folder again first: the preview is out of date.";
     // Worked on a copy: the lock cannot be held while TMDB is asked.
     let mut plan = app.plan.lock().map_err(text)?.clone().ok_or(stale)?;
@@ -1626,7 +1629,7 @@ async fn library_fill_details(app: State<'_, App>) -> CommandResult<(DetailsCach
     };
     let missing = app.missing(&catalogue, &cache);
     let batch: Vec<String> = missing.iter().take(FILL_BATCH).cloned().collect();
-    let tmdb = SystemHost.metadata(&settings).map_err(text)?;
+    let tmdb = app.engine.tmdb(&app.host, &settings).map_err(text)?;
     let result = fetch_details(&tmdb, &batch, &mut cache).await;
     catalogue::save_cache(&cache_path, &cache).map_err(text)?;
     let (_, not_found) = result.map_err(text)?;

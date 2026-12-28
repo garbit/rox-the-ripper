@@ -459,6 +459,9 @@ struct Inner {
     /// Held while those rips are being looked up again, so it is done once
     /// at a time.
     relooking: tokio::sync::Mutex<()>,
+    /// The last key TMDB accepted when it was checked before saving, so a
+    /// key saved without that check is told from one that passed it.
+    tmdb_tested: Mutex<Option<String>>,
     /// Held while a library's network share is being connected again.
     reconnecting: tokio::sync::Mutex<()>,
     shutdown: CancellationToken,
@@ -870,6 +873,58 @@ impl<M: TvMetadata> TvMetadata for Lookup<M> {
     }
 }
 
+/// TMDB as the engine asks it, from wherever the question comes (a disc,
+/// a rip looked up again, a search, Organise): each answer says whether the
+/// key it was asked with is taken or refused. Made by [`Engine::tmdb`].
+pub struct Watched<M> {
+    meta: M,
+    engine: Engine,
+    /// The key it asks with: an answer only speaks for the key saved when
+    /// it is that one.
+    credential: Option<String>,
+}
+
+impl<M> Watched<M> {
+    fn note<T>(&self, result: Result<T, MetadataError>) -> Result<T, MetadataError> {
+        let credential = self.credential.as_deref();
+        match &result {
+            Ok(_) => self.engine.tmdb_answered_with(credential),
+            Err(MetadataError::Unauthorized) => self.engine.tmdb_refused_with(credential),
+            // Out of reach, or busy: nothing is learnt about the key.
+            Err(_) => {}
+        }
+        result
+    }
+}
+
+impl<M: Metadata> Metadata for Watched<M> {
+    async fn search_movies(
+        &self,
+        query: &str,
+        year: Option<u32>,
+    ) -> Result<Vec<MovieSummary>, MetadataError> {
+        self.note(self.meta.search_movies(query, year).await)
+    }
+
+    async fn movie(&self, id: u64) -> Result<MovieDetails, MetadataError> {
+        self.note(self.meta.movie(id).await)
+    }
+}
+
+impl<M: TvMetadata> TvMetadata for Watched<M> {
+    async fn search_tv(&self, query: &str) -> Result<Vec<SeriesSummary>, MetadataError> {
+        self.note(self.meta.search_tv(query).await)
+    }
+
+    async fn series(&self, id: u64) -> Result<SeriesDetails, MetadataError> {
+        self.note(self.meta.series(id).await)
+    }
+
+    async fn season(&self, series_id: u64, season: u32) -> Result<Season, MetadataError> {
+        self.note(self.meta.season(series_id, season).await)
+    }
+}
+
 /// The host's tray in the shape the pipeline expects. The engine ejects for
 /// itself, with retries and after its shutdown check, so the pipeline's own
 /// eject step is never used here.
@@ -982,6 +1037,7 @@ impl Engine {
                 filing: Notify::new(),
                 relookup: Notify::new(),
                 relooking: tokio::sync::Mutex::new(()),
+                tmdb_tested: Mutex::new(None),
                 reconnecting: tokio::sync::Mutex::new(()),
                 shutdown: CancellationToken::new(),
                 warnings,
@@ -1093,17 +1149,15 @@ impl Engine {
             .filter(|c| !c.is_empty());
         settings.language = settings.language.trim().to_owned();
         settings.save(&self.inner.paths.settings)?;
-        let (moved, new_key) = {
+        let (moved, key_changed) = {
             let mut shared = self.lock();
             let moved = shared.settings.makemkvcon_path != settings.makemkvcon_path;
-            let new_key = settings.tmdb_credential.is_some()
-                && shared.settings.tmdb_credential != settings.tmdb_credential;
+            let key_changed = shared.settings.tmdb_credential != settings.tmdb_credential;
             shared.settings = settings.clone();
-            (moved, new_key)
+            (moved, key_changed)
         };
-        if new_key {
-            // The window only saves a key TMDB has just accepted.
-            self.tmdb_key_accepted();
+        if key_changed {
+            self.tmdb_key_changed(settings.tmdb_credential.as_deref());
         }
         if moved {
             // A different MakeMKV may be willing where the last one was not.
@@ -1735,9 +1789,22 @@ impl Engine {
         host: &H,
         job_id: &str,
     ) -> Result<bool, CommandError> {
+        self.look_up_once_more(host, job_id)
+            .await
+            .map(|again| again == Again::Filed)
+    }
+
+    /// [`Engine::identify_again`], saying whether the rip was looked up at
+    /// all. A refusal of the key marks a rip that was waiting only for a
+    /// lookup as refused; the status says so as TMDB answers (see
+    /// [`Watched`]).
+    async fn look_up_once_more<H: Host>(
+        &self,
+        host: &H,
+        job_id: &str,
+    ) -> Result<Again, CommandError> {
         let result = self.look_up_again(host, job_id).await;
         if let Err(CommandError::TmdbRefused) = result {
-            self.tmdb_refused();
             self.update_job(job_id, |job| {
                 if lookup_was_missed(job) {
                     job.review = Some(ReviewReason::TmdbRefused);
@@ -1771,12 +1838,15 @@ impl Engine {
             if !self.job(&id).is_some_and(|job| lookup_was_missed(&job)) {
                 continue;
             }
-            match self.identify_again(host, &id).await {
-                Ok(true) => done.filed += 1,
-                Ok(false) => done.waiting += 1,
+            match self.look_up_once_more(host, &id).await {
+                Ok(Again::Filed) => done.filed += 1,
+                Ok(Again::Waiting) => done.waiting += 1,
+                Ok(Again::NotLookedUp) => done.left += 1,
                 Err(CommandError::TmdbRefused) => return Err(CommandError::TmdbRefused),
-                // TMDB out of reach for this one (or it moved on): carry on.
-                Err(_) => done.missed += 1,
+                Err(CommandError::Lookup(_)) => done.missed += 1,
+                // Moved on meanwhile (filed, or being filed): not this
+                // batch's to count.
+                Err(_) => {}
             }
         }
         Ok(done)
@@ -1785,9 +1855,6 @@ impl Engine {
     /// TMDB answered about the rip `job_id`: one that was waiting only for
     /// that now waits for `reason`, the question the answer leaves.
     fn looked_up(&self, job_id: &str, reason: ReviewReason) {
-        if self.tmdb_answered() {
-            self.inner.relookup.notify_one();
-        }
         self.update_job(job_id, |job| {
             if lookup_was_missed(job) {
                 job.review = Some(reason);
@@ -1795,18 +1862,18 @@ impl Engine {
         });
     }
 
-    async fn look_up_again<H: Host>(&self, host: &H, job_id: &str) -> Result<bool, CommandError> {
+    async fn look_up_again<H: Host>(&self, host: &H, job_id: &str) -> Result<Again, CommandError> {
         let job = self.job(job_id).ok_or(CommandError::UnknownJob)?;
         if job.state != JobState::NeedsReview || job.review == Some(ReviewReason::Conflict) {
             return Err(CommandError::WrongState);
         }
         let settings = self.settings();
-        let meta = host.metadata(&settings).map_err(lookup_error)?;
+        let meta = self.tmdb(host, &settings).map_err(lookup_error)?;
         if let Some(filed) = self
             .identify_again_on_discdb(host, &meta, &settings, &job)
             .await
         {
-            return Ok(filed);
+            return Ok(if filed { Again::Filed } else { Again::Waiting });
         }
         let label = best_label([job.disc_name.as_deref().unwrap_or(""), job.label.as_str()]);
         // Only titles still on disk can be filed, in the disc's own order.
@@ -1817,8 +1884,17 @@ impl Engine {
 
         match job.kind {
             // What a person read off the disc is used by the set, below.
-            Some(JobKind::Tv) if job.on_the_box.is_some() => {
-                Ok(self.settle_set_of(host, job_id).await)
+            // One that missed its lookup is looked up by the series it was
+            // said to be; without one, by its name, as any other.
+            Some(JobKind::Tv)
+                if job.on_the_box.is_some()
+                    && (!lookup_was_missed(&job) || series_of(&job).is_some()) =>
+            {
+                if let Some(series) = series_of(&job).filter(|_| lookup_was_missed(&job)) {
+                    meta.series(series).await.map_err(lookup)?;
+                    self.looked_up(job_id, ReviewReason::Tv);
+                }
+                Ok(Again::of(self.settle_set_checked(host, job_id).await?))
             }
             Some(JobKind::Tv) => {
                 let titles = episode_titles(&ripped);
@@ -1868,14 +1944,14 @@ impl Engine {
                     Some((targets, note)) => {
                         let shows = settings.shows_dir.as_path();
                         if self.file_as(job_id, shows, &targets, |job| job.note = Some(note)) {
-                            Ok(true)
+                            Ok(Again::Filed)
                         } else {
                             Err(CommandError::WrongState)
                         }
                     }
                     // Not placed on its own: try it with the other discs
                     // of the series that are waiting.
-                    None => Ok(self.settle_set_of(host, job_id).await),
+                    None => Ok(Again::of(self.settle_set_checked(host, job_id).await?)),
                 }
             }
             Some(JobKind::Movie) => {
@@ -1884,8 +1960,9 @@ impl Engine {
                     .and_then(|id| ripped.iter().find(|t| t.title_id == id))
                     .or_else(|| ripped.iter().max_by_key(|t| t.duration_secs))
                     .copied();
+                // Nothing ripped to look up by its length.
                 let Some(main) = main else {
-                    return Ok(false);
+                    return Ok(Again::NotLookedUp);
                 };
                 let evidence = MovieEvidence {
                     label: &label,
@@ -1915,11 +1992,12 @@ impl Engine {
                 match best.filter(|_| one_feature) {
                     Some(choice) => self
                         .resolve_review(job_id, main.title_id, choice)
-                        .map(|()| true),
-                    None => Ok(false),
+                        .map(|()| Again::Filed),
+                    None => Ok(Again::Waiting),
                 }
             }
-            Some(JobKind::Unknown) | None => Ok(false),
+            // A person has to say what it is before it can be looked up.
+            Some(JobKind::Unknown) | None => Ok(Again::NotLookedUp),
         }
     }
 
@@ -1930,7 +2008,7 @@ impl Engine {
     async fn identify_again_on_discdb<H: Host>(
         &self,
         host: &H,
-        meta: &H::Meta,
+        meta: &(impl Metadata + TvMetadata),
         settings: &Settings,
         job: &Job,
     ) -> Option<bool> {
@@ -2018,7 +2096,7 @@ impl Engine {
     ) -> Result<EpisodePlan, CommandError> {
         let settings = self.settings();
         let lookup = lookup_error;
-        let meta = host.metadata(&settings).map_err(lookup)?;
+        let meta = self.tmdb(host, &settings).map_err(lookup)?;
         let series = meta.series(series_id).await.map_err(lookup)?.summary();
         let listed = meta.season(series_id, season).await.map_err(lookup)?;
         let name = SeriesName {
@@ -2279,7 +2357,7 @@ impl Engine {
             .dialogue(&settings)
             .ok_or(CommandError::NoSubtitleKey)?;
         let lookup = lookup_error;
-        let meta = host.metadata(&settings).map_err(lookup)?;
+        let meta = self.tmdb(host, &settings).map_err(lookup)?;
         let series = meta.series(series_id).await.map_err(lookup)?;
 
         // Every episode the first title could be, likeliest first: the
@@ -2593,17 +2671,27 @@ impl Engine {
     /// [`Engine::settle_set`] for the series a job in review is thought to
     /// be. True when that job was filed by it.
     async fn settle_set_of<H: Host>(&self, host: &H, job_id: &str) -> bool {
+        self.settle_set_checked(host, job_id).await.unwrap_or(false)
+    }
+
+    /// [`Engine::settle_set_of`], with what went wrong asking TMDB.
+    async fn settle_set_checked<H: Host>(
+        &self,
+        host: &H,
+        job_id: &str,
+    ) -> Result<bool, CommandError> {
         let series = self
             .job(job_id)
             .filter(in_a_set)
             .as_ref()
             .and_then(series_of);
         match series {
-            Some(series) => self
+            Some(series) => Ok(self
                 .settle_set(host, series, None)
-                .await
-                .is_ok_and(|filed| filed.iter().any(|id| id == job_id)),
-            None => false,
+                .await?
+                .iter()
+                .any(|id| id == job_id)),
+            None => Ok(false),
         }
     }
 
@@ -2665,7 +2753,7 @@ impl Engine {
         }
 
         let lookup = lookup_error;
-        let meta = host.metadata(&settings).map_err(lookup)?;
+        let meta = self.tmdb(host, &settings).map_err(lookup)?;
         let details = meta.series(series_id).await.map_err(lookup)?;
         let mut seasons = Vec::new();
         for season in details.seasons.iter().filter(|s| s.number > 0) {
@@ -3601,26 +3689,121 @@ impl Engine {
         });
     }
 
-    /// TMDB refused the key: say so until another key is given, or TMDB
-    /// takes this one after all.
-    fn tmdb_refused(&self) {
-        self.set_status(|status| status.tmdb_key_refused = true);
+    /// TMDB, as the engine asks it with the key in `settings`: every answer
+    /// it gives notes whether that key is taken or refused (see [`Watched`]).
+    pub fn tmdb<H: Host>(
+        &self,
+        host: &H,
+        settings: &Settings,
+    ) -> Result<Watched<H::Meta>, MetadataError> {
+        let credential = settings.tmdb_credential.clone();
+        match host.metadata(settings) {
+            Ok(meta) => Ok(Watched {
+                meta,
+                engine: self.clone(),
+                credential,
+            }),
+            Err(error) => {
+                if error == MetadataError::Unauthorized {
+                    self.tmdb_refused_with(credential.as_deref());
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// True when `credential` is the key saved now.
+    fn is_saved_key(&self, credential: Option<&str>) -> bool {
+        credential.is_some() && self.lock().settings.tmdb_credential.as_deref() == credential
+    }
+
+    /// TMDB refused `credential`. Said until another key is saved or TMDB
+    /// takes this one after all; a key no longer saved is not spoken for.
+    fn tmdb_refused_with(&self, credential: Option<&str>) {
+        if self.is_saved_key(credential) {
+            self.set_status(|status| {
+                status.tmdb_key_refused = true;
+                status.tmdb_key_unchecked = false;
+            });
+        }
+    }
+
+    /// TMDB answered a question asked with `credential`. If that is the key
+    /// saved and it had been refused, or was not checked since replacing
+    /// one that was, the rips held up by the refusal are looked up again.
+    fn tmdb_answered_with(&self, credential: Option<&str>) {
+        if !self.is_saved_key(credential) {
+            return;
+        }
+        let was = {
+            let status = &self.lock().status;
+            status.tmdb_key_refused || status.tmdb_key_unchecked
+        };
+        if was {
+            self.set_status(|status| {
+                status.tmdb_key_refused = false;
+                status.tmdb_key_unchecked = false;
+            });
+            self.inner.relookup.notify_one();
+        }
+    }
+
+    /// TMDB accepted `credential` when it was checked before saving (see
+    /// `test_tmdb` in the window). Saving it is then taken as accepted;
+    /// if it is the key saved already, it is accepted now.
+    pub fn tmdb_key_tested(&self, credential: &str) {
+        let credential = credential.trim().to_owned();
+        let saved = self.is_saved_key(Some(&credential));
+        *self
+            .inner
+            .tmdb_tested
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(credential);
+        if saved {
+            self.tmdb_key_accepted();
+        }
     }
 
     /// TMDB has accepted the key now saved: whatever it refused before is
     /// over, and every rip it could not be asked about is looked up again.
-    pub fn tmdb_key_accepted(&self) {
-        self.tmdb_answered();
+    fn tmdb_key_accepted(&self) {
+        self.set_status(|status| {
+            status.tmdb_key_refused = false;
+            status.tmdb_key_unchecked = false;
+        });
         self.inner.relookup.notify_one();
     }
 
-    /// TMDB took the key, or a new one was given. True if it had been refused.
-    fn tmdb_answered(&self) -> bool {
-        let was = self.lock().status.tmdb_key_refused;
-        if was {
-            self.set_status(|status| status.tmdb_key_refused = false);
+    /// The key saved is now `credential`. One TMDB accepted when checked is
+    /// accepted. One saved without that check is not known to work: what
+    /// the old key was refused for stays as it is, said as a key not yet
+    /// checked, until TMDB is asked with it. With no key at all, there is
+    /// no refusal to speak of.
+    fn tmdb_key_changed(&self, credential: Option<&str>) {
+        let Some(credential) = credential else {
+            self.set_status(|status| {
+                status.tmdb_key_refused = false;
+                status.tmdb_key_unchecked = false;
+            });
+            return;
+        };
+        let tested = self
+            .inner
+            .tmdb_tested
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_deref()
+            == Some(credential);
+        if tested {
+            self.tmdb_key_accepted();
+        } else {
+            self.set_status(|status| {
+                if status.tmdb_key_refused {
+                    status.tmdb_key_refused = false;
+                    status.tmdb_key_unchecked = true;
+                }
+            });
         }
-        was
     }
 
     fn set_status(&self, change: impl FnOnce(&mut Status)) {
@@ -4909,7 +5092,7 @@ impl Engine {
         id: &str,
         cancel: &CancellationToken,
     ) -> Result<Decision, Stop> {
-        let meta = match host.metadata(settings) {
+        let meta = match self.tmdb(host, settings) {
             Ok(meta) => Lookup::Ready(meta),
             Err(error) => Lookup::Unavailable(error),
         };
@@ -4943,20 +5126,6 @@ impl Engine {
             Some(alone) if self.film_wanted_again(&alone, drive, false).await.is_some() => alone,
             _ => prepared,
         };
-        match &prepared.plan {
-            FilingPlan::Review {
-                reason: pipeline::ReviewReason::KeyRefused,
-            } => self.tmdb_refused(),
-            // TMDB answered with the key it refused before: whatever was
-            // wrong with it is over, so what it was refused for is asked again.
-            _ if (prepared.identification.is_some() || prepared.tv.is_some())
-                && self.tmdb_answered() =>
-            {
-                self.inner.relookup.notify_one();
-            }
-            _ => {}
-        }
-
         let scan = &prepared.scan;
         let label_is_generic = best_label(scan.labels()).generic;
         let (kind, main) = match &prepared.classification.kind {
@@ -6540,6 +6709,26 @@ pub struct LookedUpAgain {
     pub waiting: u32,
     /// TMDB could not be asked about them this time either.
     pub missed: u32,
+    /// Not looked up: a person has to say what they are first (a film or
+    /// episodes, say, or the film with nothing of it ripped).
+    pub left: u32,
+}
+
+/// What looking one rip up again came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Again {
+    /// Now certain, and filed.
+    Filed,
+    /// Looked up, and still a question for a person.
+    Waiting,
+    /// Nothing about it could be looked up.
+    NotLookedUp,
+}
+
+impl Again {
+    fn of(filed: bool) -> Self {
+        if filed { Self::Filed } else { Self::Waiting }
+    }
 }
 
 /// What to offer for TV shows beside the films folder.
@@ -10174,21 +10363,36 @@ fi
                 .expect("the status never changed");
         }
 
-        #[tokio::test]
-        async fn a_refused_key_is_noted_and_its_rips_are_looked_up_again_with_a_new_one() {
-            let bench = Bench::start_in(
+        /// TMDB as a test asks it directly, knowing `films` and Blackadder.
+        fn tmdb_knowing(films: &[(u64, &'static str, u32, Option<u32>)]) -> FakeHost {
+            FakeHost {
+                tools: PathBuf::new(),
+                films: films.to_vec(),
+                shows: blackadder,
+                record: None,
+                ejects: Arc::default(),
+                leftover: Arc::default(),
+                stuck_tray: Arc::default(),
+                subtitles: None,
+            }
+        }
+
+        /// A bench with no disc in the drive and one rip of The Fisher King
+        /// waiting for `reason`.
+        fn fisher_king_waiting(reason: ReviewReason) -> Bench {
+            Bench::start_in(
                 &[FISHER_KING],
                 true,
                 false,
-                |_, staging| {
-                    vec![film_waiting(
-                        staging,
-                        "THE_FISHER_KING",
-                        ReviewReason::LookupFailed,
-                    )]
-                },
+                |_, staging| vec![film_waiting(staging, "THE_FISHER_KING", reason)],
                 |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
-            );
+            )
+        }
+
+        #[tokio::test]
+        async fn a_refused_key_is_noted_and_its_rips_are_looked_up_again_with_a_new_one() {
+            let bench = fisher_king_waiting(ReviewReason::LookupFailed);
+            let host = tmdb_knowing(&[FISHER_KING]);
             assert!(!bench.engine.snapshot().status.tmdb_key_refused);
 
             // A key TMDB turns away: the rips are tried with it, and refused.
@@ -10196,12 +10400,18 @@ fi
                 .engine
                 .change_settings(|s| s.tmdb_credential = Some("refused-key".into()))
                 .unwrap();
+            assert!(matches!(
+                bench.engine.identify_all_again(&host).await,
+                Err(CommandError::TmdbRefused)
+            ));
             key_refused_is(&bench, true).await;
             let job = bench.engine.snapshot().jobs[0].clone();
             assert_eq!(job.state, JobState::NeedsReview);
             assert_eq!(job.review, Some(ReviewReason::TmdbRefused));
 
-            // Another key, accepted: the refusal is over and the rip is filed.
+            // Another key, which TMDB accepted when checked before it was
+            // saved: the refusal is over and the rip is filed.
+            bench.engine.tmdb_key_tested("good-key");
             bench
                 .engine
                 .change_settings(|s| s.tmdb_credential = Some("good-key".into()))
@@ -10209,6 +10419,293 @@ fi
             assert!(!bench.engine.snapshot().status.tmdb_key_refused);
             bench.job_in(JobState::Done).await;
             assert_eq!(fs::read(bench.movies.join(FILED_AS)).unwrap(), b"the film");
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_key_saved_without_being_checked_leaves_the_refused_rips_as_they_are() {
+            let bench = fisher_king_waiting(ReviewReason::TmdbRefused);
+            assert!(bench.engine.snapshot().status.tmdb_key_refused);
+
+            // Saved as "check later", with TMDB out of reach.
+            bench
+                .engine
+                .change_settings(|s| s.tmdb_credential = Some("new-key".into()))
+                .unwrap();
+            let status = bench.engine.snapshot().status;
+            assert!(!status.tmdb_key_refused, "the new key was never refused");
+            assert!(status.tmdb_key_unchecked);
+            // Nothing is looked up by itself: the rip still waits as refused.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let job = bench.engine.snapshot().jobs[0].clone();
+            assert_eq!(job.state, JobState::NeedsReview);
+            assert_eq!(job.review, Some(ReviewReason::TmdbRefused));
+
+            // Once TMDB answers with it, the new key is known to work.
+            let host = tmdb_knowing(&[FISHER_KING]);
+            let done = bench.engine.identify_all_again(&host).await.unwrap();
+            assert_eq!(done.filed, 1);
+            assert!(!bench.engine.snapshot().status.tmdb_key_unchecked);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn checking_the_saved_key_again_looks_up_what_it_was_refused_for() {
+            let bench = fisher_king_waiting(ReviewReason::TmdbRefused);
+            assert!(bench.engine.snapshot().status.tmdb_key_refused);
+            // The key saved is checked again, as it is, and TMDB takes it:
+            // saving it would change nothing.
+            bench.engine.tmdb_key_tested(" test-key ");
+            assert!(!bench.engine.snapshot().status.tmdb_key_refused);
+            bench.job_in(JobState::Done).await;
+            assert_eq!(fs::read(bench.movies.join(FILED_AS)).unwrap(), b"the film");
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn checking_another_key_says_nothing_of_the_one_saved() {
+            let bench = fisher_king_waiting(ReviewReason::TmdbRefused);
+            bench.engine.tmdb_key_tested("another-key");
+            assert!(bench.engine.snapshot().status.tmdb_key_refused);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn removing_the_key_takes_the_refusal_with_it() {
+            let bench = fisher_king_waiting(ReviewReason::TmdbRefused);
+            assert!(bench.engine.snapshot().status.tmdb_key_refused);
+            bench
+                .engine
+                .change_settings(|s| s.tmdb_credential = None)
+                .unwrap();
+            let status = bench.engine.snapshot().status;
+            assert!(!status.tmdb_key_refused);
+            assert!(!status.tmdb_key_unchecked);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn an_answer_only_speaks_for_the_key_it_was_asked_with() {
+            let bench = fisher_king_waiting(ReviewReason::TmdbRefused);
+            let host = tmdb_knowing(&[FISHER_KING]);
+            let settings = bench.engine.settings();
+            let old = bench.engine.tmdb(&host, &settings).unwrap();
+            let old_refused = bench
+                .engine
+                .tmdb(
+                    &host,
+                    &Settings {
+                        tmdb_credential: Some("other-key".into()),
+                        ..settings.clone()
+                    },
+                )
+                .unwrap();
+
+            // A new key, not checked. A rip still asking with the old key
+            // that TMDB now answers says nothing of the new one.
+            bench
+                .engine
+                .change_settings(|s| s.tmdb_credential = Some("new-key".into()))
+                .unwrap();
+            old.search_movies("The Fisher King", None).await.unwrap();
+            let status = bench.engine.snapshot().status;
+            assert!(status.tmdb_key_unchecked);
+            assert!(!status.tmdb_key_refused);
+            // Nor does a refusal of a key no longer saved.
+            let _ = old_refused.note::<()>(Err(MetadataError::Unauthorized));
+            assert!(!bench.engine.snapshot().status.tmdb_key_refused);
+
+            // An answer to the key saved does: it works.
+            let new = bench.engine.tmdb(&host, &bench.engine.settings()).unwrap();
+            new.search_movies("The Fisher King", None).await.unwrap();
+            assert!(!bench.engine.snapshot().status.tmdb_key_unchecked);
+            bench.job_in(JobState::Done).await;
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_search_refused_says_so_and_a_later_answer_with_the_same_key_clears_it() {
+            let bench = fisher_king_waiting(ReviewReason::NotConfident);
+            let host = tmdb_knowing(&[FISHER_KING]);
+            let tmdb = bench.engine.tmdb(&host, &bench.engine.settings()).unwrap();
+            // As a search in Needs review or Organise would be refused.
+            let _ = tmdb.note::<()>(Err(MetadataError::Unauthorized));
+            assert!(bench.engine.snapshot().status.tmdb_key_refused);
+            // Out of reach says nothing either way.
+            let _ = tmdb.note::<()>(Err(MetadataError::Network("down".into())));
+            assert!(bench.engine.snapshot().status.tmdb_key_refused);
+            // The same key answered after all: TMDB takes it.
+            tmdb.search_movies("The Fisher King", None).await.unwrap();
+            assert!(!bench.engine.snapshot().status.tmdb_key_refused);
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_later_disc_answered_with_the_saved_key_lifts_the_refusal() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, staging| {
+                    vec![film_waiting(
+                        staging,
+                        "NOTHING_LIKE_IT",
+                        ReviewReason::TmdbRefused,
+                    )]
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            assert!(bench.engine.snapshot().status.tmdb_key_refused);
+            fs::write(bench.tools().join("drives.txt"), DRIVES_INSERTED).unwrap();
+            key_refused_is(&bench, false).await;
+            // The rip refused before is looked up again, and TMDB answers.
+            let wait = async {
+                while bench.engine.job("1-nothing-like-it").unwrap().review
+                    != Some(ReviewReason::NoMatch)
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), wait)
+                .await
+                .expect("never looked up again");
+            bench.engine.shutdown();
+        }
+
+        /// Blackadder II as ripped, waiting in review for `reason`.
+        fn blackadder_waiting(staging: &Path, reason: ReviewReason) -> Job {
+            let secs = [1808, 1603, 1801, 1792, 1750, 1754];
+            let dir = staging.join("1-black-adder-ii");
+            let mut job = Job::new(
+                "1-black-adder-ii".into(),
+                "BLACK_ADDER_II".into(),
+                dir.clone(),
+                1,
+            );
+            job.state = JobState::NeedsReview;
+            job.review = Some(reason);
+            job.kind = Some(JobKind::Tv);
+            job.titles = secs
+                .iter()
+                .enumerate()
+                .map(|(i, secs)| {
+                    let folder = dir.join(format!("t{i:02}"));
+                    fs::create_dir_all(&folder).unwrap();
+                    let file = folder.join(format!("title_t{i:02}.mkv"));
+                    fs::write(&file, format!("episode {i}")).unwrap();
+                    RippedTitle {
+                        replaces: None,
+                        title_id: i as u32,
+                        duration_secs: Some(*secs),
+                        size_bytes: None,
+                        file: Some(file),
+                        target: None,
+                    }
+                })
+                .collect();
+            job
+        }
+
+        #[tokio::test]
+        async fn a_tv_rip_refused_its_lookup_is_filed_when_looked_up_again() {
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, staging| vec![blackadder_waiting(staging, ReviewReason::TmdbRefused)],
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let done = bench
+                .engine
+                .identify_all_again(&tmdb_knowing(&[]))
+                .await
+                .unwrap();
+            assert_eq!(done.filed, 1, "{done:?}");
+            bench.job_in(JobState::Done).await;
+            let episode = bench
+                .shows
+                .join("Blackadder (1983) [tmdbid-7246]/Season 02/Blackadder (1983) S02E01.mkv");
+            assert_eq!(fs::read_to_string(episode).unwrap(), "episode 0");
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_tv_rip_numbered_off_the_box_is_looked_up_by_its_series_again() {
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, staging| {
+                    let mut job = blackadder_waiting(staging, ReviewReason::LookupFailed);
+                    job.on_the_box = Some(OnTheBox {
+                        series_id: Some(7246),
+                        season: 3,
+                        disc: Some(2),
+                    });
+                    vec![job]
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let done = bench
+                .engine
+                .identify_all_again(&tmdb_knowing(&[]))
+                .await
+                .unwrap();
+            assert_eq!(done.filed + done.waiting, 1, "{done:?}");
+            assert_eq!(done.left + done.missed, 0, "{done:?}");
+            // TMDB was asked: it no longer waits for a lookup.
+            let job = bench.engine.job("1-black-adder-ii").unwrap();
+            assert_ne!(job.review, Some(ReviewReason::LookupFailed));
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_rip_that_cannot_be_looked_up_by_itself_is_counted_as_left() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, staging| {
+                    let mut unknown =
+                        film_waiting(staging, "THE_FISHER_KING", ReviewReason::LookupFailed);
+                    unknown.kind = Some(JobKind::Unknown);
+                    let mut gone =
+                        film_waiting(staging, "NOTHING_LIKE_IT", ReviewReason::LookupFailed);
+                    // Its file was deleted.
+                    gone.titles[0].file = None;
+                    vec![unknown, gone]
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let done = bench
+                .engine
+                .identify_all_again(&tmdb_knowing(&[FISHER_KING]))
+                .await
+                .unwrap();
+            assert_eq!(
+                done,
+                LookedUpAgain {
+                    filed: 0,
+                    waiting: 0,
+                    missed: 0,
+                    left: 2,
+                }
+            );
+            for job in bench.engine.snapshot().jobs {
+                assert_eq!(job.review, Some(ReviewReason::LookupFailed), "{}", job.id);
+            }
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn nothing_waiting_for_a_lookup_comes_to_nothing() {
+            let bench = fisher_king_waiting(ReviewReason::NotConfident);
+            let done = bench
+                .engine
+                .identify_all_again(&tmdb_knowing(&[FISHER_KING]))
+                .await
+                .unwrap();
+            assert_eq!(done, LookedUpAgain::default());
             bench.engine.shutdown();
         }
 
@@ -10282,7 +10779,8 @@ fi
                 LookedUpAgain {
                     filed: 0,
                     waiting: 1,
-                    missed: 0
+                    missed: 0,
+                    left: 0,
                 }
             );
             let job = bench.engine.snapshot().jobs[0].clone();

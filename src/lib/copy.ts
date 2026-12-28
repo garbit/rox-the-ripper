@@ -15,6 +15,11 @@ export const TMDB_REFUSED = "TMDB refused your key";
 export const TMDB_REFUSED_DETAIL =
   "Discs are still ripped, but nothing can be looked up, so each one waits in review. Copy the API Read Access Token from TMDB's API page again and enter it here: once TMDB accepts it, every rip that waited is looked up again by itself.";
 
+/** Said once a refused key is replaced by one saved without TMDB checking it. */
+export const TMDB_UNCHECKED = "Your new key hasn't been checked yet";
+export const TMDB_UNCHECKED_DETAIL =
+  "TMDB couldn't be reached to check it, so the rips your old key was refused for still wait in review. Once this computer is online, check the key again, or look the rips up again in Needs review.";
+
 /** Said when Reconnect found a library folder still out of reach. */
 export const RECONNECT_FAILED =
   "Couldn't reconnect. Check the drive is plugged in or the NAS is switched on; a share RoxTheRipper hasn't used before has to be connected in Finder first (Go, then Connect to Server).";

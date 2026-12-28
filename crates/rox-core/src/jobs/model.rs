@@ -618,10 +618,15 @@ pub struct Status {
     /// since. It may still be ripping: see `activity` for whether it is.
     #[serde(default)]
     pub makemkv_key_expired: bool,
-    /// TMDB refused the key when it was last asked, and no other key has
-    /// been given since. Rips are still made; they wait in review.
+    /// TMDB refused the key saved when it was last asked with it. Rips are
+    /// still made; they wait in review.
     #[serde(default)]
     pub tmdb_key_refused: bool,
+    /// A key TMDB refused was replaced by one saved without TMDB checking
+    /// it, and TMDB has not been asked with the new one since. The rips
+    /// the old key was refused for are still waiting.
+    #[serde(default)]
+    pub tmdb_key_unchecked: bool,
 }
 
 /// One drive and what it is doing.
@@ -640,6 +645,7 @@ impl Default for Status {
             drives: Vec::new(),
             makemkv_key_expired: false,
             tmdb_key_refused: false,
+            tmdb_key_unchecked: false,
         }
     }
 }

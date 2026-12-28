@@ -295,15 +295,25 @@ export interface Status {
   drives?: DriveStatus[];
   /** MakeMKV said its key expired and has had no new one since. It may still be ripping. */
   makemkv_key_expired?: boolean;
-  /** TMDB refused the key when last asked, and no other key has been given since. */
+  /** TMDB refused the key saved when it was last asked with it. */
   tmdb_key_refused?: boolean;
+  /**
+   * A refused key was replaced by one saved without TMDB checking it, and TMDB hasn't been asked with the
+   * new one since. The rips the old key was refused for still wait.
+   */
+  tmdb_key_unchecked?: boolean;
 }
 
 /** What looking up again every rip TMDB couldn't be asked about came to. */
 export interface LookedUpAgain {
+  /** Now certain, and filed. */
   filed: number;
+  /** Looked up, and still a question for you. */
   waiting: number;
+  /** TMDB couldn't be reached for them this time either. */
   missed: number;
+  /** Not looked up: you have to say what they are first. */
+  left: number;
 }
 
 export interface DriveStatus {

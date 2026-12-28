@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { TmdbKeyForm } from "../components/TmdbKeyForm";
+import { CheckSavedKey, TmdbKeyForm } from "../components/TmdbKeyForm";
 import { Banner, Page, PathText, Switch, useAction } from "../components/ui";
-import { TMDB_REFUSED } from "../lib/copy";
+import { TMDB_REFUSED, TMDB_UNCHECKED } from "../lib/copy";
 import { languageOptions } from "../lib/languages";
 import { useShowsSuggestion } from "../lib/showsSuggestion";
 import { useApp } from "../lib/store";
@@ -112,6 +112,8 @@ export function Settings() {
   const key = settings.tmdb_credential;
   // Refused by TMDB: the form is open, as nothing can be looked up until a key it takes is in.
   const refused = !!key && !!state.status.tmdb_key_refused;
+  // Saved without TMDB checking it, in place of one it refused.
+  const unchecked = !!key && !refused && !!state.status.tmdb_key_unchecked;
 
   return (
     <Page title="Settings" width="form">
@@ -194,18 +196,28 @@ export function Settings() {
                 <strong>{TMDB_REFUSED}</strong>, the one ending in {key.slice(-4)}. Discs wait in review until TMDB
                 accepts a new one; then they're looked up again by themselves.
               </>
-            ) : key
-                ? `Saved, ending in ${key.slice(-4)}.`
-                : "Not set. RoxTheRipper can't identify discs without one."
+            ) : unchecked ? (
+              <>
+                <strong>{TMDB_UNCHECKED}</strong>, the one ending in {key.slice(-4)}. Rips your old key was refused
+                for wait in review until TMDB has been asked with it.
+              </>
+            ) : key ? (
+              `Saved, ending in ${key.slice(-4)}.`
+            ) : (
+              "Not set. RoxTheRipper can't identify discs without one."
+            )
           }
           stacked={changingKey || !key || refused}
         >
           {changingKey || !key || refused ? (
             <TmdbKeyForm onDone={() => setChangingKey(false)} />
           ) : (
-            <button type="button" className="btn btn--sm" onClick={() => setChangingKey(true)}>
-              Change…
-            </button>
+            <>
+              {unchecked && <CheckSavedKey />}
+              <button type="button" className="btn btn--sm" onClick={() => setChangingKey(true)}>
+                Change…
+              </button>
+            </>
           )}
         </Row>
         <Row

@@ -1136,9 +1136,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                         }
                         identification = Some(found);
                     }
-                    Err(e) => {
-                        review.get_or_insert(lookup_failure(&e));
-                    }
+                    Err(e) => note_lookup_failure(&mut review, &e),
                 }
             }
             DiscKind::Tv { doubles, long, .. } => {
@@ -1206,9 +1204,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                         }
                         tv = Some(found);
                     }
-                    Err(e) => {
-                        review.get_or_insert(lookup_failure(&e));
-                    }
+                    Err(e) => note_lookup_failure(&mut review, &e),
                 }
             }
             DiscKind::Unknown => {}
@@ -1620,6 +1616,18 @@ pub struct HeldFilm {
     pub tmdb_id: u64,
     /// How much of the film is ripped so far.
     pub secs: u32,
+}
+
+/// Note why a lookup failed. A refused key comes before any other reason the
+/// disc's shape gave (several cuts, say): nothing can be named until a key
+/// TMDB takes is given, and the rip is then looked up again for it.
+fn note_lookup_failure(review: &mut Option<ReviewReason>, error: &MetadataError) {
+    match lookup_failure(error) {
+        ReviewReason::KeyRefused => *review = Some(ReviewReason::KeyRefused),
+        other => {
+            review.get_or_insert(other);
+        }
+    }
 }
 
 /// Why a lookup that failed leaves the disc for review: a key TMDB refused
@@ -3205,6 +3213,25 @@ mod tests {
         };
         assert_eq!(reason, &ReviewReason::KeyRefused);
         assert!(files[0].exists());
+    }
+
+    #[tokio::test]
+    async fn a_refused_key_comes_before_the_disc_having_two_features() {
+        let w = world();
+        let run = run_with(
+            &w,
+            disc("BRIDGET_JONES", "BRIDGET_JONES", &[140.0, 139.0]),
+            &Broken,
+            |_, _, _| {},
+        )
+        .await;
+        let Outcome::NeedsReview { reason, files } = &run.result.unwrap().outcome else {
+            panic!("not left for review");
+        };
+        // Looked up again once a key is taken, it is asked about its two
+        // features then.
+        assert_eq!(reason, &ReviewReason::KeyRefused);
+        assert_eq!(files.len(), 2);
     }
 
     #[tokio::test]

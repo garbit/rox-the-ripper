@@ -44,7 +44,9 @@
 //   folder", not swapped for one beside the films),
 //   tmdbrefused (TMDB refused the saved key: two rips wait in review for it and
 //   one for a lookup that couldn't reach TMDB; entering a key without "bad" in
-//   it in Setup or Settings has them looked up again and filed),
+//   it in Setup or Settings has them looked up again and filed. A key with
+//   "offline" in it can't be checked: "Save it anyway and check later" saves it
+//   unchecked, and the rips wait until you look them up again or check it),
 //   lookupfailed (two rips that couldn't reach TMDB, to look them all up again)
 // With `cuts` and `drivescuts`, `&also=` sets the offer up, its parts separated
 // by commas: `open` shows the list open, numbers tick those items from the
@@ -1007,10 +1009,19 @@ export function mockBackend(): Backend {
     playDisc("scanning", turn === 1, f, `demo-${demoDiscs}`);
   }
 
+  /** The last key TMDB accepted when checked before saving. */
+  let testedKey: string | null = null;
+  /** TMDB took the key saved: the refusal is over, and what missed its lookup is looked up again. */
+  function keyAccepted() {
+    status = { ...status, tmdb_key_refused: false, tmdb_key_unchecked: false };
+    emit({ type: "status", data: status });
+    setTimeout(() => void lookUpMissed(), 800);
+  }
+
   /** Look up again the rips that missed their lookup (or just `only`): Sherlock Jr. and Cosmos Laundromat are filed, any other still wants a look. */
   function lookUpMissed(only?: string[]) {
     const known: Record<string, Film> = { "k-sherlock": FILMS.sherlock, "k-cosmos": FILMS.cosmos };
-    const done = { filed: 0, waiting: 0, missed: 0 };
+    const done = { filed: 0, waiting: 0, missed: 0, left: 0 };
     for (const j of jobs) {
       if (j.state !== "needs_review" || (j.review !== "lookup_failed" && j.review !== "tmdb_refused")) continue;
       if (only && !only.includes(j.id)) continue;
@@ -1588,22 +1599,29 @@ export function mockBackend(): Backend {
     saveSettings(patch) {
       const next = { ...settings, ...patch } as Settings;
       const newKey = next.tmdb_credential?.trim() || null;
-      const keyChanged = newKey != null && newKey !== settings.tmdb_credential;
+      const keyChanged = newKey !== settings.tmdb_credential;
       settings = { ...next, tmdb_credential: newKey };
       afterSettings();
-      if (keyChanged) {
-        // A key TMDB accepted: the refusal is over, and what missed its lookup is looked up again.
-        status = { ...status, tmdb_key_refused: false };
+      if (keyChanged && newKey === testedKey) keyAccepted();
+      else if (keyChanged && newKey == null) {
+        // No key, so no refusal to speak of.
+        status = { ...status, tmdb_key_refused: false, tmdb_key_unchecked: false };
         emit({ type: "status", data: status });
-        setTimeout(() => void lookUpMissed(), 800);
+      } else if (keyChanged && status.tmdb_key_refused) {
+        // Saved without TMDB checking it: what the old key was refused for still waits.
+        status = { ...status, tmdb_key_refused: false, tmdb_key_unchecked: true };
+        emit({ type: "status", data: status });
       }
       return later(settings);
     },
     preflight: () => later(preflight()),
     testTmdb(credential) {
-      return credential.includes("bad")
-        ? new Promise((_, reject) => setTimeout(() => reject("TMDB rejected the API key"), 500))
-        : later(undefined, 500);
+      if (credential.includes("bad")) return new Promise((_, reject) => setTimeout(() => reject("TMDB rejected the API key"), 500));
+      if (credential.includes("offline"))
+        return new Promise((_, reject) => setTimeout(() => reject("could not reach TMDB: no connection"), 500));
+      testedKey = credential.trim();
+      if (testedKey === settings.tmdb_credential) keyAccepted();
+      return later(undefined, 500);
     },
     testJellyfin(url, apiKey) {
       return !/^https?:\/\//.test(url.trim())
@@ -1817,7 +1835,16 @@ export function mockBackend(): Backend {
     },
     identifyAllAgain() {
       if (status.tmdb_key_refused) return new Promise((_, reject) => setTimeout(() => reject("TMDB refused your key; enter a new one in Settings"), 600));
-      return new Promise((resolve) => setTimeout(() => resolve(lookUpMissed()), 900));
+      return new Promise((resolve) =>
+        setTimeout(() => {
+          // TMDB answered the key not checked before: it works.
+          if (status.tmdb_key_unchecked) {
+            status = { ...status, tmdb_key_unchecked: false };
+            emit({ type: "status", data: status });
+          }
+          resolve(lookUpMissed());
+        }, 900),
+      );
     },
     identifyAgain(jobId) {
       const job = jobs.find((j) => j.id === jobId);

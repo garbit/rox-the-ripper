@@ -12,7 +12,7 @@ pub mod store;
 
 pub use engine::{
     AppPaths, CommandError, Engine, EpisodeAnswer, FiledEpisode, Host, IfFiled, LibrariesReached,
-    LookedUpAgain, Options, ShowsSuggestion, SystemHost,
+    LookedUpAgain, Options, ShowsSuggestion, SystemHost, Watched,
 };
 pub use from_discdb::{DiscDbFinding, DiscDbSkip, RecordSummary};
 pub use model::{

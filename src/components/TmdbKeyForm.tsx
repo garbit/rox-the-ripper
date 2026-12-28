@@ -132,6 +132,37 @@ export function TmdbKeyForm({ onDone }: { onDone?: () => void }) {
   );
 }
 
+/**
+ * Check the key saved already, as it is: for one saved without TMDB checking it. Once TMDB takes it,
+ * every rip the old key was refused for is looked up again by itself.
+ */
+export function CheckSavedKey() {
+  const { backend, state } = useApp();
+  const action = useAction();
+  const saved = state.settings.tmdb_credential;
+  const [accepted, setAccepted] = useState(false);
+  if (!saved) return null;
+  const check = () =>
+    void action
+      .run(async () => {
+        try {
+          await backend.testTmdb(saved);
+        } catch (error) {
+          throw new Error(explain(String(error instanceof Error ? error.message : error)));
+        }
+      })
+      .then(setAccepted);
+  return (
+    <div className="keyform">
+      <button type="button" className="btn btn--sm" disabled={action.busy} onClick={check}>
+        {action.busy ? "Checking…" : "Check it now"}
+      </button>
+      {action.error && <p className="keyform__error">{action.error.replace(/\.$/, "")}.</p>}
+      {accepted && !action.error && <p className="keyform__ok">TMDB accepted the key.</p>}
+    </div>
+  );
+}
+
 /** Copy `text`, falling back to the old way where the clipboard API is closed. */
 async function copyText(text: string): Promise<void> {
   try {

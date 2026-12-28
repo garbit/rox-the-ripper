@@ -4,7 +4,7 @@ import { SeriesPicker, type SeriesPick } from "../components/SeriesPicker";
 import { Icon } from "../components/Icon";
 import { WhichCopy, likelyAnotherPart, useInTheWay } from "../components/WhichCopy";
 import { Banner, ConfirmButton, Empty, Page, PathText, ProgressBar, RevealButton, useAction } from "../components/ui";
-import { reviewExplanation, reviewHeadline, TMDB_REFUSED, tvDoubtCopy } from "../lib/copy";
+import { reviewExplanation, reviewHeadline, TMDB_REFUSED, TMDB_UNCHECKED, tvDoubtCopy } from "../lib/copy";
 import { dayLabel, filmName, jobName, plural, runtime, size, timeAhead, timeOfDay } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
 import type {
@@ -155,6 +155,7 @@ function MissedLookups({ queue }: { queue: Job[] }) {
   const [result, setResult] = useState<string | null>(null);
   const missed = queue.filter((job) => job.review === "lookup_failed" || job.review === "tmdb_refused");
   const refused = !!state.status.tmdb_key_refused;
+  const unchecked = !refused && !!state.status.tmdb_key_unchecked;
   if (result) {
     return (
       <div className="review__outcome">
@@ -177,28 +178,42 @@ function MissedLookups({ queue }: { queue: Job[] }) {
       const done = await backend.identifyAllAgain();
       const looked = done.filed + done.waiting;
       setResult(
-        looked === 0
-          ? "TMDB still couldn't be reached. Try again once this computer is online."
-          : [
-              done.filed > 0 ? `${plural(done.filed, "rip")} named and filed.` : "",
-              done.waiting > 0
-                ? `${plural(done.waiting, "rip")} looked up, but ${done.waiting === 1 ? "it still needs" : "they still need"} you to say what ${done.waiting === 1 ? "it is" : "they are"}.`
-                : "",
-              done.missed > 0 ? `TMDB couldn't be reached for ${plural(done.missed, "other")}.` : "",
-            ]
-              .filter(Boolean)
-              .join(" "),
+        looked + done.missed + done.left === 0
+          ? // Looked up already, by itself, while this was asked.
+            "Nothing is waiting for a lookup now."
+          : looked === 0 && done.missed > 0
+            ? "TMDB still couldn't be reached. Try again once this computer is online."
+            : [
+                done.filed > 0 ? `${plural(done.filed, "rip")} named and filed.` : "",
+                done.waiting > 0
+                  ? `${plural(done.waiting, "rip")} looked up, but ${done.waiting === 1 ? "it still needs" : "they still need"} you to say what ${done.waiting === 1 ? "it is" : "they are"}.`
+                  : "",
+                done.missed > 0 ? `TMDB couldn't be reached for ${plural(done.missed, "other")}.` : "",
+                done.left > 0
+                  ? `${plural(done.left, "rip")} can't be looked up until you say what ${done.left === 1 ? "it is" : "they are"}.`
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" "),
       );
     });
   const these = missed.length === 1 ? "This rip" : `${missed.length} of these rips`;
   return (
     <section className="review__pitch">
       <div>
-        <h2>{refused ? TMDB_REFUSED : `${missed.length === 1 ? "One rip" : `${missed.length} rips`} couldn't be looked up`}</h2>
+        <h2>
+          {refused
+            ? TMDB_REFUSED
+            : unchecked
+              ? TMDB_UNCHECKED
+              : `${missed.length === 1 ? "One rip" : `${missed.length} rips`} couldn't be looked up`}
+        </h2>
         <p className="muted">
           {refused
             ? `${these} couldn't be looked up. Enter a new key in Settings: once TMDB accepts it, ${missed.length === 1 ? "it's" : "they're"} looked up again by ${missed.length === 1 ? "itself" : "themselves"}.`
-            : `TMDB couldn't be reached when ${missed.length === 1 ? "it was" : "they were"} ripped. Once this computer is online, look ${missed.length === 1 ? "it" : "them"} up again.`}
+            : unchecked
+              ? `${these} couldn't be looked up with your old key. Once this computer is online, look ${missed.length === 1 ? "it" : "them"} up again to try the new one.`
+              : `TMDB couldn't be reached when ${missed.length === 1 ? "it was" : "they were"} ripped. Once this computer is online, look ${missed.length === 1 ? "it" : "them"} up again.`}
         </p>
         {action.error && <p className="review__error">{action.error}</p>}
       </div>

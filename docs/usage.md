@@ -101,9 +101,14 @@ switched in Needs review or while it copies.
 
 A disc ripped while TMDB couldn't be reached waits in Needs review too, and
 **Look them all up again** above the list looks up every such rip at once. If
-TMDB refuses your key, Setup, Settings and the sidebar say "TMDB refused your
-key". Discs are still ripped and wait in review; once you enter a key TMDB
-accepts, every rip that waited is looked up again by itself.
+TMDB refuses your key, wherever it was asked (a disc, a search, Organise),
+Setup, Settings and the sidebar say "TMDB refused your key". Discs are still
+ripped and wait in review; once you enter a key TMDB accepts, every rip that
+waited is looked up again by itself. If TMDB can't be reached to check the new
+key and you save it anyway, the rips keep waiting and Setup and Settings say
+"Your new key hasn't been checked yet" until TMDB has been asked with it:
+**Check it now**, or look the rips up again. Removing the key takes the
+warning with it.
 
 On the Library page, **Wrong film? Change it** files a film under the film it
 really is. A film that sits loose in the films folder, with no folder of its

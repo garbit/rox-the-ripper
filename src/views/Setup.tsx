@@ -1,9 +1,16 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Icon } from "../components/Icon";
 import { MakemkvInstall, MakemkvKeyForm } from "../components/MakemkvSetup";
-import { TmdbGuide, TmdbKeyForm } from "../components/TmdbKeyForm";
+import { CheckSavedKey, TmdbGuide, TmdbKeyForm } from "../components/TmdbKeyForm";
 import { Banner, Page, PathText, useAction } from "../components/ui";
-import { blockerCopy, RECONNECT_FAILED, TMDB_REFUSED, TMDB_REFUSED_DETAIL } from "../lib/copy";
+import {
+  blockerCopy,
+  RECONNECT_FAILED,
+  TMDB_REFUSED,
+  TMDB_REFUSED_DETAIL,
+  TMDB_UNCHECKED,
+  TMDB_UNCHECKED_DETAIL,
+} from "../lib/copy";
 import { useShowsSuggestion } from "../lib/showsSuggestion";
 import { useApp } from "../lib/store";
 import type { Check, CheckId, MediaServer, ShowsSuggestion } from "../lib/types";
@@ -310,6 +317,11 @@ export function Setup() {
           <Step mark="todo" title={TMDB_REFUSED}>
             <p>{TMDB_REFUSED_DETAIL}</p>
             <TmdbKeyForm />
+          </Step>
+        ) : tmdb && tmdb.status === "ok" && status.tmdb_key_unchecked ? (
+          <Step mark="todo" title={TMDB_UNCHECKED}>
+            <p>{TMDB_UNCHECKED_DETAIL}</p>
+            <CheckSavedKey />
           </Step>
         ) : (
           tmdb && (
