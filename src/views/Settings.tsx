@@ -77,6 +77,8 @@ export function Settings() {
   const { settings, preflight } = state;
   const [changingKey, setChangingKey] = useState(false);
   const [changingMakemkvKey, setChangingMakemkvKey] = useState(false);
+  // MakeMKV took the key just entered: said here, as the form that would say so has closed.
+  const [makemkvKeyAccepted, setMakemkvKeyAccepted] = useState(false);
   const showsSuggestion = useShowsSuggestion();
 
   const save = (patch: Parameters<typeof saveSettings>[0]) => void action.run(() => saveSettings(patch));
@@ -452,10 +454,17 @@ export function Settings() {
                 <>
                   <strong>{MAKEMKV_KEY_EXPIRED}</strong>. {MAKEMKV_KEY_EXPIRED_STILL_RIPPING}
                 </>
+              ) : makemkvKeyAccepted ? (
+                <span role="status">
+                  MakeMKV accepted the key. You'll be told here and on the Rip screen if it runs out.
+                </span>
               ) : state.status.makemkv_has_key ? (
                 "A key is entered. You'll be told here and on the Rip screen if it runs out."
-              ) : (
+              ) : state.status.makemkv_has_key === false ? (
                 "None entered. Most DVDs are read without one; Blu-rays need one once MakeMKV's trial is over."
+              ) : (
+                // MakeMKV keeps its key where the app can't look (the registry, on Windows).
+                "RoxTheRipper can't see whether MakeMKV has a key on this computer. Most DVDs are read without one; Blu-rays need one once MakeMKV's trial is over. You'll be told here and on the Rip screen if one runs out."
               )
             }
             stacked={keyFormOpen}
@@ -467,10 +476,20 @@ export function Settings() {
                     ? "Enter the new key."
                     : "Enter a key."
                 }
-                onDone={() => setChangingMakemkvKey(false)}
+                onDone={() => {
+                  setChangingMakemkvKey(false);
+                  setMakemkvKeyAccepted(true);
+                }}
               />
             ) : (
-              <button type="button" className="btn btn--sm" onClick={() => setChangingMakemkvKey(true)}>
+              <button
+                type="button"
+                className="btn btn--sm"
+                onClick={() => {
+                  setMakemkvKeyAccepted(false);
+                  setChangingMakemkvKey(true);
+                }}
+              >
                 {state.status.makemkv_has_key ? "Enter a new key…" : "Enter a key…"}
               </button>
             )}

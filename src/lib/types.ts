@@ -301,8 +301,11 @@ export interface Status {
   drives?: DriveStatus[];
   /** MakeMKV said its key expired and has had no new one since. It may still be ripping. */
   makemkv_key_expired?: boolean;
-  /** A key is entered in MakeMKV's settings, given here or in MakeMKV's own window. */
-  makemkv_has_key?: boolean;
+  /**
+   * A key is entered in MakeMKV's settings, given here or in MakeMKV's own window. `null` where they can't be read
+   * (on Windows they are in the registry) and no key was given here.
+   */
+  makemkv_has_key?: boolean | null;
   /** TMDB refused the key saved when it was last asked with it. */
   tmdb_key_refused?: boolean;
   /**

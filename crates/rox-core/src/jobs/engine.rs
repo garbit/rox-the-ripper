@@ -1022,9 +1022,10 @@ fn lookup_was_missed(job: &Job) -> bool {
         )
 }
 
-/// Whether MakeMKV's settings file, at `path`, holds a key.
-fn makemkv_key_saved(path: Option<&Path>) -> bool {
-    path.is_some_and(
+/// Whether MakeMKV's settings file, at `path`, holds a key. Not known with
+/// no file to look in: on Windows MakeMKV keeps its key in the registry.
+fn makemkv_key_saved(path: Option<&Path>) -> Option<bool> {
+    path.map(
         |path| matches!(config_file::get(path, "app_Key"), Ok(Some(key)) if !key.trim().is_empty()),
     )
 }
@@ -1317,13 +1318,17 @@ impl Engine {
             shared.quiet = None;
         }
         // A key may have been given in MakeMKV's own window meanwhile.
-        let has_key = makemkv_key_saved(self.inner.options.makemkv_settings_file.as_deref());
-        self.set_status(|status| {
-            status.makemkv_has_key = has_key;
-            if has_key {
-                status.makemkv_key_expired = false;
-            }
-        });
+        // Where that can't be looked at, what is known (a key given here) stands.
+        if let Some(has_key) =
+            makemkv_key_saved(self.inner.options.makemkv_settings_file.as_deref())
+        {
+            self.set_status(|status| {
+                status.makemkv_has_key = Some(has_key);
+                if has_key {
+                    status.makemkv_key_expired = false;
+                }
+            });
+        }
         self.wake_loops();
     }
 
@@ -3367,7 +3372,7 @@ impl Engine {
         self.inner.key_expired.store(false, Ordering::Relaxed);
         self.set_status(|status| {
             status.makemkv_key_expired = false;
-            status.makemkv_has_key = true;
+            status.makemkv_has_key = Some(true);
         });
         self.check_again();
         Ok(())
@@ -12936,17 +12941,45 @@ fi
                 )
             };
             let engine = open();
-            assert!(!engine.snapshot().status.makemkv_has_key);
+            assert_eq!(engine.snapshot().status.makemkv_has_key, Some(false));
 
             // A key given in MakeMKV's own window is seen on Check again.
             config_file::set(&makemkv_settings, "app_Key", Some("T-abc")).unwrap();
             engine.check_again();
-            assert!(engine.snapshot().status.makemkv_has_key);
-            assert!(open().snapshot().status.makemkv_has_key, "and on start");
+            assert_eq!(engine.snapshot().status.makemkv_has_key, Some(true));
+            assert_eq!(
+                open().snapshot().status.makemkv_has_key,
+                Some(true),
+                "and on start"
+            );
 
             config_file::set(&makemkv_settings, "app_Key", None).unwrap();
             engine.check_again();
-            assert!(!engine.snapshot().status.makemkv_has_key);
+            assert_eq!(engine.snapshot().status.makemkv_has_key, Some(false));
+        }
+
+        #[test]
+        fn with_no_makemkv_settings_file_to_read_a_key_given_here_is_not_forgotten() {
+            // As on Windows, where MakeMKV keeps its key in the registry.
+            let dir = TempDir::new().unwrap();
+            let engine = Engine::open(
+                AppPaths::in_dir(&dir.path().join("config")),
+                Options {
+                    makemkv_settings_file: None,
+                    read_disc_files: false,
+                    keep_awake: false,
+                    reconnect_shares: false,
+                    ..Options::default()
+                },
+            );
+            assert_eq!(engine.snapshot().status.makemkv_has_key, None, "not known");
+            engine.check_again();
+            assert_eq!(engine.snapshot().status.makemkv_has_key, None);
+
+            // What register_makemkv does once MakeMKV takes the key.
+            engine.set_status(|status| status.makemkv_has_key = Some(true));
+            engine.check_again();
+            assert_eq!(engine.snapshot().status.makemkv_has_key, Some(true));
         }
 
         /// An engine whose loops are not running, and a host for it, so its

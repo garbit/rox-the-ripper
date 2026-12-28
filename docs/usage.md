@@ -277,7 +277,9 @@ screen, Setup and Settings all say "The MakeMKV you chose can't be used":
 **MakeMKV key** in Settings says whether MakeMKV has a key (given here or in
 MakeMKV's own window), and whether MakeMKV has said it expired. **Enter a
 key…** gives it a new one: the free beta key from MakeMKV's forum, or one
-you bought.
+you bought. On Windows MakeMKV keeps its key where RoxTheRipper can't look,
+so a key given in MakeMKV's own window isn't seen there; you are still told
+if MakeMKV says the key has run out.
 
 ## Room in the staging folder
 

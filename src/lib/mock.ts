@@ -630,8 +630,11 @@ export function mockBackend(): Backend {
     paused: false,
     drive: DRIVE,
     tmdb_key_refused: scene === "tmdbrefused",
-    // `&makemkvkey=none` for a MakeMKV no key was ever given.
-    makemkv_has_key: new URLSearchParams(window.location.search).get("makemkvkey") !== "none",
+    // `&makemkvkey=none` for a MakeMKV no key was ever given, `&makemkvkey=unknown` for one whose settings
+    // can't be read, as on Windows.
+    makemkv_has_key: ((given) => (given === "none" ? false : given === "unknown" ? null : true))(
+      new URLSearchParams(window.location.search).get("makemkvkey"),
+    ),
   };
 
   // As the app ranks them: the busiest drive's doings are the status's own.
