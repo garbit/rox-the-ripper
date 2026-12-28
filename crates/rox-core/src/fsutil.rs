@@ -661,6 +661,7 @@ UUID=3333 /mnt/scratch ext4 defaults,nofail 0 2
 23 22 0:5 / /proc rw,nosuid,nodev,noexec,relatime shared:12 - proc proc rw
 ";
 
+    #[cfg(unix)]
     const MOUNTINFO_ALL: &str = "\
 22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro
 23 22 0:5 / /proc rw,nosuid,nodev,noexec,relatime shared:12 - proc proc rw
