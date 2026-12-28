@@ -677,4 +677,6 @@ export interface RefileReport {
   moved: { from: string; to: string }[];
   /** Files left where they were, with the reason. */
   left: [string, string][];
+  /** The files went into a folder that already held the film's other files, not one made for them. */
+  into_existing: boolean;
 }

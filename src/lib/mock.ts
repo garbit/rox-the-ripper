@@ -2156,13 +2156,20 @@ export function mockBackend(): Backend {
     refileFilm(folder, choice, file) {
       const name = `${choice.title}${choice.year ? ` (${choice.year})` : ""} [tmdbid-${choice.tmdb_id}]`;
       const to = `${settings.movies_dir}/${name}`;
+      // A film already in the library has its folder there: a loose copy of it goes in beside it.
+      const into_existing = !!file && Object.values(FILMS).some((f) => f.id === choice.tmdb_id);
       return later(
-        { new_folder: to, moved: [{ from: file ?? folder, to: file ? `${to}/${name}.mkv` : to }], left: [] },
+        {
+          new_folder: to,
+          moved: [{ from: file ?? folder, to: file ? `${to}/${name}.mkv` : to }],
+          left: [],
+          into_existing,
+        },
         700,
       );
     },
     refileShow(folders) {
-      return later({ new_folder: folders[0] ?? "", moved: [], left: [] }, 700);
+      return later({ new_folder: folders[0] ?? "", moved: [], left: [], into_existing: false }, 700);
     },
     movieTarget(picked) {
       const name = `${picked.title}${picked.year ? ` (${picked.year})` : ""} [tmdbid-${picked.tmdb_id}]`;

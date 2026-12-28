@@ -759,8 +759,14 @@ function ShowDetail({ item, show, onChanged }: { item: Item; show: ShowEntry; on
 }
 
 /** What a refile did, in a sentence. */
-function refiled(report: RefileReport): string {
+function refiled(report: RefileReport, loose: boolean): string {
   const moved = plural(report.moved.length, "file");
+  const folder = report.new_folder.split("/").pop() ?? report.new_folder;
+  if (loose && report.moved.length > 0 && report.left.length === 0) {
+    return report.into_existing
+      ? `Done: moved into ${folder}, the folder that film already has.`
+      : `Done: moved into a new folder, ${folder}.`;
+  }
   if (report.left.length === 0) return `Done: ${moved} moved.`;
   return `${moved} moved; ${plural(report.left.length, "file")} couldn't be, because something is already there under the new name. Nothing was replaced.`;
 }
@@ -787,7 +793,7 @@ function ChangeFilm({ film, onChanged }: { film: FilmEntry; onChanged: (message:
     void action.run(async () => {
       if (!picked) return;
       const report = await backend.refileFilm(film.folder, picked, loose);
-      onChanged(refiled(report));
+      onChanged(refiled(report, !!loose));
     });
   return (
     <section className="libdetail__changer">
@@ -796,9 +802,9 @@ function ChangeFilm({ film, onChanged }: { film: FilmEntry; onChanged: (message:
       {picked &&
         (loose ? (
           <p className="muted">
-            The file and any subtitles named after it will be moved into a new folder, {picked.title}
-            {picked.year ? ` (${picked.year})` : ""}, in your films folder. Nothing already in the library is
-            replaced.
+            The file and any subtitles named after it will be moved into the folder for {picked.title}
+            {picked.year ? ` (${picked.year})` : ""} in your films folder, made for it if that film doesn't have one
+            yet. Nothing already in the library is replaced.
           </p>
         ) : (
           <p className="muted">
@@ -836,7 +842,7 @@ function ChangeSeries({ show, onChanged }: { show: ShowEntry; onChanged: (messag
   const refile = (seriesId: number) =>
     void action.run(async () => {
       const report = await backend.refileShow(show.folders, seriesId);
-      onChanged(refiled(report));
+      onChanged(refiled(report, false));
     });
   const search = (e: FormEvent) => {
     e.preventDefault();

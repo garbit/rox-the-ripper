@@ -1164,11 +1164,10 @@ async fn refile_film(
             tmdb_id: film.tmdb_id,
             server,
         };
-        let plan = match &loose {
-            Some(file) => refile::plan_loose_film(&root, file, &name),
-            None => refile::plan_film(&root, &old, &name),
-        };
-        refile::apply(&plan)
+        match &loose {
+            Some(file) => refile::apply_loose(&refile::plan_loose_film(&root, file, &name)),
+            None => refile::apply(&refile::plan_film(&root, &old, &name)),
+        }
     })
     .await
     .map_err(text)?;

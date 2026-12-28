@@ -107,8 +107,10 @@ accepts, every rip that waited is looked up again by itself.
 
 On the Library page, **Wrong film? Change it** files a film under the film it
 really is. A film that sits loose in the films folder, with no folder of its
-own, is moved into a new folder named the usual way, with any subtitles named
-after it. Nothing already in the library is replaced.
+own, is moved into the folder named the usual way, made for it if the film
+doesn't have one yet, with any subtitles named after it. Nothing already in the
+library is replaced: if something is already there under the new name, the
+film and its subtitles stay where they were.
 
 ## TV box sets
 

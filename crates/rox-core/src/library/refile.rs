@@ -45,6 +45,9 @@ pub struct RefileReport {
     pub moved: Vec<Rename>,
     /// Files left where they were, with the reason.
     pub left: Vec<(PathBuf, String)>,
+    /// The files went into a folder that already held other files (the
+    /// film's own, filed before), not one made for them.
+    pub into_existing: bool,
 }
 
 /// The moves that file the film folder `folder` as `film`.
@@ -287,7 +290,37 @@ pub fn apply(plan: &RefilePlan) -> RefileReport {
         new_folder: plan.new_folder.clone(),
         moved,
         left,
+        into_existing: false,
     }
+}
+
+/// [`apply`] for a plan from [`plan_loose_film`]. The film moves first, and
+/// its subtitles and notes only once it has, so they never end up beside
+/// another film when the film itself is left where it was. A folder made
+/// for it that it then could not go into is taken away again.
+pub fn apply_loose(plan: &RefilePlan) -> RefileReport {
+    let Some((film, beside)) = plan.renames.split_first() else {
+        return apply(plan);
+    };
+    let existed = plan.new_folder.exists();
+    let into_existing = existed && !files_in(&plan.new_folder).is_empty();
+    let only = |renames: &[Rename]| RefilePlan {
+        renames: renames.to_vec(),
+        old_folders: Vec::new(),
+        new_folder: plan.new_folder.clone(),
+    };
+    let mut report = apply(&only(std::slice::from_ref(film)));
+    if report.moved.is_empty() {
+        if !existed {
+            remove_emptied(&plan.new_folder);
+        }
+        return report;
+    }
+    let rest = apply(&only(beside));
+    report.moved.extend(rest.moved);
+    report.left.extend(rest.left);
+    report.into_existing = into_existing;
+    report
 }
 
 /// When the new folder is the old one under a name differing only in case
@@ -407,7 +440,7 @@ mod tests {
         assert!(is_loose_in(root, &file));
         let plan = plan_loose_film(root, &file, &ALIEN);
         assert!(plan.old_folders.is_empty());
-        let report = apply(&plan);
+        let report = apply_loose(&plan);
 
         let new = root.join("Alien (1979) [tmdbid-348]");
         assert!(report.left.is_empty(), "{:?}", report.left);
@@ -445,11 +478,92 @@ mod tests {
         let there = root.join("Alien (1979) [tmdbid-348]/Alien (1979) [tmdbid-348].mkv");
         write(&there, "filed already");
 
-        let report = apply(&plan_loose_film(root, &file, &ALIEN));
+        let report = apply_loose(&plan_loose_film(root, &file, &ALIEN));
         assert!(report.moved.is_empty());
         assert_eq!(report.left.len(), 1);
         assert_eq!(fs::read_to_string(&file).unwrap(), "film");
         assert_eq!(fs::read_to_string(&there).unwrap(), "filed already");
+    }
+
+    #[test]
+    fn a_loose_film_left_where_it_is_keeps_its_subtitles_beside_it() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let file = root.join("alien.mkv");
+        write(&file, "film");
+        write(&root.join("alien.en.srt"), "subs");
+        let folder = root.join("Alien (1979) [tmdbid-348]");
+        write(
+            &folder.join("Alien (1979) [tmdbid-348].mkv"),
+            "another film",
+        );
+
+        let report = apply_loose(&plan_loose_film(root, &file, &ALIEN));
+        assert!(report.moved.is_empty(), "{:?}", report.moved);
+        assert_eq!(
+            fs::read_to_string(root.join("alien.en.srt")).unwrap(),
+            "subs"
+        );
+        assert!(!folder.join("Alien (1979) [tmdbid-348].en.srt").exists());
+    }
+
+    #[test]
+    fn a_loose_film_moved_into_its_own_folder_filed_before_says_so() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let file = root.join("alien.mkv");
+        write(&file, "film");
+        let folder = root.join("Alien (1979) [tmdbid-348]");
+        write(
+            &folder.join("Alien (1979) [tmdbid-348] - Director's Cut.mkv"),
+            "the other cut",
+        );
+
+        let report = apply_loose(&plan_loose_film(root, &file, &ALIEN));
+        assert_eq!(report.moved.len(), 1);
+        assert!(report.into_existing);
+
+        // Into a folder of its own, made for it: a new one.
+        let fresh = TempDir::new().unwrap();
+        write(&fresh.path().join("alien.mkv"), "film");
+        let report = apply_loose(&plan_loose_film(
+            fresh.path(),
+            &fresh.path().join("alien.mkv"),
+            &ALIEN,
+        ));
+        assert_eq!(report.moved.len(), 1);
+        assert!(!report.into_existing);
+    }
+
+    #[test]
+    fn a_folder_made_for_a_loose_film_that_could_not_move_is_taken_away() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let file = root.join("alien.mkv");
+        write(&file, "film");
+        write(&root.join("alien.srt"), "subs");
+        let folder = root.join("Alien (1979) [tmdbid-348]");
+        // A name no file system takes: the folder is made, then the move fails.
+        let plan = RefilePlan {
+            renames: vec![
+                Rename {
+                    from: file.clone(),
+                    to: folder.join(format!("{}.mkv", "a".repeat(300))),
+                },
+                Rename {
+                    from: root.join("alien.srt"),
+                    to: folder.join("Alien (1979) [tmdbid-348].srt"),
+                },
+            ],
+            old_folders: Vec::new(),
+            new_folder: folder.clone(),
+        };
+        let report = apply_loose(&plan);
+        assert!(report.moved.is_empty());
+        assert_eq!(report.left.len(), 1);
+        assert!(!folder.exists(), "the folder made for it is still there");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "film");
+        assert_eq!(fs::read_to_string(root.join("alien.srt")).unwrap(), "subs");
     }
 
     #[test]
