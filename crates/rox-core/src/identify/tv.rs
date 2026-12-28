@@ -46,6 +46,50 @@ pub struct TvEvidence<'a> {
     /// The last episode already filed for a series id and season, if any.
     /// This is how disc 2 of a season knows where disc 1 stopped.
     pub last_filed: &'a (dyn Fn(u64, u32) -> Option<u32> + Sync),
+    /// The numbered discs of earlier rips that were filed whole, when a
+    /// record of them is kept. A later disc carries on from the library
+    /// only when the disc before it is among them, ending on the library's
+    /// last episode. `None` keeps no record, and trusts the library.
+    pub filed_whole: Option<&'a [WholeDisc]>,
+}
+
+/// A numbered TV disc whose rip was filed whole: which disc of which season
+/// of which series it was, and the last episode it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WholeDisc {
+    pub series_id: u64,
+    pub season: u32,
+    pub number: u32,
+    pub last: u32,
+}
+
+/// True when disc `number` of a series' season may carry on from `last`,
+/// the season's last episode in the library: the disc before it was filed
+/// whole, and that episode is its last. Otherwise a disc between them may
+/// never have been ripped.
+pub fn carries_on_from_library(
+    filed_whole: &[WholeDisc],
+    series_id: u64,
+    season: u32,
+    number: u32,
+    last: u32,
+) -> bool {
+    number > 1
+        && filed_whole.iter().any(|disc| {
+            disc.series_id == series_id
+                && disc.season == season
+                && disc.number == number - 1
+                && disc.last == last
+        })
+}
+
+impl TvEvidence<'_> {
+    /// True when the record of earlier rips, if one is kept, lets disc
+    /// `number` carry on from `last` in the library.
+    fn may_follow(&self, series_id: u64, season: u32, number: u32, last: u32) -> bool {
+        self.filed_whole
+            .is_none_or(|whole| carries_on_from_library(whole, series_id, season, number, last))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -130,6 +174,7 @@ pub async fn identify_tv(
             titles: evidence.titles,
             frame_rate: evidence.frame_rate,
             last_filed: evidence.last_filed,
+            filed_whole: evidence.filed_whole,
         };
         let found = choose(meta, &label, &Kind::Disc(&hinted)).await?;
         if found.confident() {
@@ -169,6 +214,7 @@ pub async fn identify_tv_with_long(
         titles: &rest,
         frame_rate: evidence.frame_rate,
         last_filed: evidence.last_filed,
+        filed_whole: evidence.filed_whole,
     };
     let found = identify_tv(meta, &without).await?;
     if found.confident() {
@@ -339,12 +385,20 @@ async fn evaluate(
     match kind {
         Kind::Disc(disc) => {
             // Disc 1 starts the season; later discs carry on from what is
-            // already filed. Otherwise guess that every disc holds as many
-            // episodes as this one.
+            // already filed, a numbered one only when the disc before it
+            // was filed whole there. Otherwise guess that every disc holds
+            // as many episodes as this one.
             let start = if label.disc == Some(1) {
                 1
             } else if let Some(last) = (disc.last_filed)(series_id, season_number) {
-                last + 1
+                match label.disc {
+                    Some(n) if n > 1 && !disc.may_follow(series_id, season_number, n, last) => {
+                        // A disc between them may never have been ripped.
+                        evaluation.doubt(TvDoubt::StartUnknown);
+                        (n.saturating_sub(1) * episodes_on(disc) + 1).max(last + 1)
+                    }
+                    _ => last + 1,
+                }
             } else if let (None, Some(only)) = (label.disc, only_fitting_start(&season, disc)) {
                 // No disc number, but the running times fit in one place
                 // only, as when the disc holds the whole season.
@@ -405,12 +459,21 @@ async fn infer_season(
     let mut fitting: Vec<Evaluation> = Vec::new();
     for &number in seasons {
         let season = fetch_season(meta, series_id, number).await?;
+        let listed = season.episodes.len() as u32;
+        // A numbered disc whose disc before was not filed whole may start
+        // anywhere after the library's last episode, and is a guess.
+        let mut unsure = false;
         let starts: Vec<u32> = if label.disc == Some(1) {
             vec![1]
         } else if let Some(last) = (disc.last_filed)(series_id, number) {
-            vec![last + 1]
+            match label.disc {
+                Some(n) if n > 1 && !disc.may_follow(series_id, number, n, last) => {
+                    unsure = true;
+                    (last + 1..=(listed + 1).saturating_sub(on_disc)).collect()
+                }
+                _ => vec![last + 1],
+            }
         } else {
-            let listed = season.episodes.len() as u32;
             (1..=(listed + 1).saturating_sub(on_disc)).collect()
         };
         for start in starts {
@@ -420,6 +483,9 @@ async fn infer_season(
             };
             map_disc(&mut placed, &season, disc, start);
             if placed.doubts.is_empty() && !placed.assignments.is_empty() {
+                if unsure {
+                    placed.doubt(TvDoubt::StartUnknown);
+                }
                 fitting.push(placed);
             }
         }
@@ -618,6 +684,16 @@ mod tests {
         titles: &[EpisodeTitle],
         last_filed: &(dyn Fn(u64, u32) -> Option<u32> + Sync),
     ) -> TvIdentification {
+        identify_after(meta, label, titles, last_filed, None).await
+    }
+
+    async fn identify_after(
+        meta: &FakeTv,
+        label: &str,
+        titles: &[EpisodeTitle],
+        last_filed: &(dyn Fn(u64, u32) -> Option<u32> + Sync),
+        filed_whole: Option<&[WholeDisc]>,
+    ) -> TvIdentification {
         let label = parse_label(label);
         identify_tv(
             meta,
@@ -626,6 +702,7 @@ mod tests {
                 titles,
                 frame_rate: Some(25.0),
                 last_filed,
+                filed_whole,
             },
         )
         .await
@@ -675,6 +752,56 @@ mod tests {
             numbers(&id),
             [(9, None), (10, None), (11, None), (12, None)]
         );
+        assert!(id.confident());
+    }
+
+    #[tokio::test]
+    async fn a_later_disc_follows_the_library_only_from_the_disc_before_filed_whole() {
+        let meta = friends();
+        let four = titles(&[21.1, 21.3, 20.9, 21.2]);
+        let filed = |series: u64, season: u32| (series == 100 && season == 2).then_some(8);
+        let whole = |number, last| WholeDisc {
+            series_id: 100,
+            season: 2,
+            number,
+            last,
+        };
+
+        // Disc 2, filed whole, ended on episode 8: disc 3 carries on.
+        let after_two = [whole(1, 4), whole(2, 8)];
+        let id = identify_after(&meta, "FRIENDS_S2_D3", &four, &filed, Some(&after_two)).await;
+        assert_eq!(
+            numbers(&id),
+            [(9, None), (10, None), (11, None), (12, None)]
+        );
+        assert!(id.confident());
+
+        // Only disc 1 was ripped, holding all 8: disc 2 may be missing, so
+        // disc 3 is a guess, and never on episodes already filed.
+        for record in [&[whole(1, 8)][..], &[], &[whole(2, 6)]] {
+            let id = identify_after(&meta, "FRIENDS_S2_D3", &four, &filed, Some(record)).await;
+            assert_eq!(id.doubts, [TvDoubt::StartUnknown], "{record:?}");
+            assert!(!id.confident());
+            assert!(id.assignments.iter().all(|a| a.episode > 8));
+        }
+
+        // Another series' or season's disc 2 is no disc before.
+        let elsewhere = [
+            WholeDisc {
+                series_id: 101,
+                ..whole(2, 8)
+            },
+            WholeDisc {
+                season: 1,
+                ..whole(2, 8)
+            },
+        ];
+        let id = identify_after(&meta, "FRIENDS_S2_D3", &four, &filed, Some(&elsewhere)).await;
+        assert!(!id.confident());
+
+        // Disc 1 still starts the season, whatever is recorded.
+        let id = identify_after(&meta, "FRIENDS_S2_D1", &four, &|_, _| None, Some(&[])).await;
+        assert_eq!(numbers(&id)[0], (1, None));
         assert!(id.confident());
     }
 
@@ -954,6 +1081,7 @@ mod tests {
                 titles: &titles(&[21.0]),
                 frame_rate: None,
                 last_filed: &|_, _| None,
+                filed_whole: None,
             },
         )
         .await;
@@ -1031,6 +1159,7 @@ mod tests {
                 titles: &titles,
                 frame_rate: Some(25.0),
                 last_filed: &|_, _| None,
+                filed_whole: None,
             };
             identify_tv_with_long(&meta, &evidence, &long)
                 .await

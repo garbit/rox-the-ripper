@@ -139,7 +139,11 @@ and disc number printed on each disc, on the Rip screen while it copies or
 in Needs review: disc 1 starts its season, and a later disc follows the one
 before it. A later disc carries on from your library only when the disc
 before it was filed whole under that number, so a disc in between that was
-never ripped is not passed over. Once you have numbered every disc waiting,
+never ripped is not passed over. That goes for a disc whose label gives its
+number, such as `S1_D3`, when it is first ripped too: it is filed straight
+after your library's last episode of that season only when disc 2 was ripped
+and filed whole, ending on that episode. Otherwise it waits in Needs review
+with a guess placed after what is already filed. Once you have numbered every disc waiting,
 they file as soon as their numbers place them, even with later discs still
 to come. A pilot or finale longer than the other episodes is kept as an
 episode. When a rip finds episodes that are already filed, Needs review asks

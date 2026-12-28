@@ -293,6 +293,9 @@ impl<M: Metadata + TvMetadata> Planner<'_, M> {
                         titles: &titles,
                         frame_rate: frame_rate_of(file(episodes[0])),
                         last_filed: &|series, season| self.last_filed(series, season),
+                        // Loose files keep no record of the discs they
+                        // came from.
+                        filed_whole: None,
                     },
                     long,
                 )

@@ -619,6 +619,8 @@ impl<'a> Ripper<'a> {
             discdb: &discdb,
             settings: self.settings,
             held: &[],
+            // No record of earlier rips is kept here.
+            filed_whole: None,
         };
         let report = pipeline
             .process(drive, &job_id, cancel, &mut |event| match event {

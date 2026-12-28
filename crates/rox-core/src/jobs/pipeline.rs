@@ -20,7 +20,7 @@ use crate::classify::{Classification, DiscKind, DropReason, classify};
 use crate::identify::discdb::{self, DiscDatabase};
 use crate::identify::{
     EpisodeTitle, Metadata, MetadataError, MovieEvidence, MovieIdentification, TvDoubt, TvEvidence,
-    TvIdentification, TvMetadata, best_label, identify_movie, identify_tv_with_long,
+    TvIdentification, TvMetadata, WholeDisc, best_label, identify_movie, identify_tv_with_long,
     movie::runtime_delta_mins,
 };
 use crate::library::{
@@ -703,6 +703,10 @@ pub struct Pipeline<'a, R, M, T, P, D> {
     pub settings: &'a Settings,
     /// Films with an earlier disc waiting in staging for the next one.
     pub held: &'a [HeldFilm],
+    /// The numbered TV discs of earlier rips that were filed whole, so a
+    /// later disc carries on from the library only after the disc before
+    /// it. `None` where no record of earlier rips is kept.
+    pub filed_whole: Option<&'a [WholeDisc]>,
 }
 
 impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDatabase>
@@ -1155,6 +1159,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                     frame_rate: titles.first().and_then(|t| t.frame_rate()),
                     // The shows library is the record of what is already filed.
                     last_filed: &|series, season| last_filed_episode(shows, series, season),
+                    filed_whole: self.filed_whole,
                 };
                 match identify_tv_with_long(self.meta, &evidence, long).await {
                     Ok((found, long_are_extras)) => {
@@ -2343,6 +2348,8 @@ mod tests {
         settings: Settings,
         drive: Drive,
         discdb: FakeDb,
+        /// What the engine's record of earlier rips would say, if kept.
+        filed_whole: Option<Vec<WholeDisc>>,
     }
 
     fn world() -> World {
@@ -2371,6 +2378,7 @@ mod tests {
                 device: Some("/dev/rdisk9".into()),
             },
             discdb: FakeDb::default(),
+            filed_whole: None,
         }
     }
 
@@ -2403,6 +2411,7 @@ mod tests {
             discdb: &world.discdb,
             settings: &world.settings,
             held: &[],
+            filed_whole: world.filed_whole.as_deref(),
         }
         .process(&world.drive, "job-1", &CancellationToken::new(), &mut |e| {
             events.push(e);
@@ -2684,6 +2693,63 @@ mod tests {
             std::fs::write(path, "filed earlier").unwrap();
         }
         let run = run(&w, disc("FRIENDS_S2_D2", "FRIENDS_S2_D2", &[22.0, 21.5])).await;
+        let expected: Vec<PathBuf> = friends_s2(&[5, 6])
+            .iter()
+            .map(|p| w.settings.shows_dir.join(p))
+            .collect();
+        assert_eq!(
+            run.result.unwrap().outcome,
+            Outcome::Filed { paths: expected }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_numbered_later_tv_disc_carries_on_only_after_the_disc_before_it() {
+        let whole = |number, last| WholeDisc {
+            series_id: 100,
+            season: 2,
+            number,
+            last,
+        };
+        let library = |w: &World| {
+            for path in friends_s2(&[1, 2, 3, 4]) {
+                let path = w.settings.shows_dir.join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "filed earlier").unwrap();
+            }
+        };
+
+        // Disc 1 filed episodes 1 to 4, and disc 2 was never ripped: a lone
+        // disc 3 is not put straight after disc 1.
+        let mut w = world();
+        library(&w);
+        w.filed_whole = Some(vec![whole(1, 4)]);
+        let report = run(&w, disc("FRIENDS_S2_D3", "FRIENDS_S2_D3", &[22.0, 21.5]))
+            .await
+            .result
+            .unwrap();
+        let Outcome::NeedsReview { reason, files } = &report.outcome else {
+            panic!("unexpected: {:?}", report.outcome);
+        };
+        assert_eq!(
+            *reason,
+            ReviewReason::TvUncertain {
+                doubts: vec![TvDoubt::StartUnknown]
+            }
+        );
+        assert!(files.iter().all(|f| f.exists()));
+        // Its best guess is after what is filed, for a person to correct.
+        let guess = report.tv.unwrap();
+        assert_eq!(guess.season, Some(2));
+        assert_eq!(guess.assignments.len(), 2);
+        assert!(guess.assignments.iter().all(|a| a.episode > 4));
+        assert!(!w.settings.shows_dir.join(&friends_s2(&[5])[0]).exists());
+
+        // Disc 2 was filed whole, ending on episode 4: disc 3 carries on.
+        let mut w = world();
+        library(&w);
+        w.filed_whole = Some(vec![whole(1, 2), whole(2, 4)]);
+        let run = run(&w, disc("FRIENDS_S2_D3", "FRIENDS_S2_D3", &[22.0, 21.5])).await;
         let expected: Vec<PathBuf> = friends_s2(&[5, 6])
             .iter()
             .map(|p| w.settings.shows_dir.join(p))
@@ -3336,6 +3402,7 @@ mod tests {
             discdb: &w.discdb,
             settings: &w.settings,
             held: &[],
+            filed_whole: None,
         };
         let cancel = CancellationToken::new();
         let mut events = Vec::new();
@@ -4257,6 +4324,7 @@ mod tests {
             discdb: &w.discdb,
             settings: &w.settings,
             held: &[],
+            filed_whole: None,
         };
         let cancel = CancellationToken::new();
         let mut sink = |_| {};
@@ -4381,6 +4449,7 @@ mod tests {
             discdb: &world.discdb,
             settings: &world.settings,
             held: &[],
+            filed_whole: None,
         }
         .prepare(&world.drive, &CancellationToken::new(), &mut |_| {})
         .await

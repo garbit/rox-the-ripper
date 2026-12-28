@@ -39,8 +39,9 @@ use crate::identify::tv_set::{SetDisc, place};
 use crate::identify::{
     EpisodeTitle, Metadata, MetadataError, MovieDetails, MovieEvidence, MovieSummary, Season,
     SeriesDetails, SeriesSummary, Tmdb, TvDoubt, TvEvidence, TvIdentification, TvMetadata,
-    best_label, identify_movie, identify_tv,
+    WholeDisc, best_label, carries_on_from_library, identify_movie, identify_tv,
 };
+use crate::library::catalogue::parse_name;
 use crate::library::join;
 use crate::library::refile::RefileReport;
 use crate::library::{
@@ -1899,11 +1900,13 @@ impl Engine {
             Some(JobKind::Tv) => {
                 let titles = episode_titles(&ripped);
                 let shows = settings.shows_dir.clone();
+                let whole = filed_whole(&self.lock().jobs);
                 let evidence = TvEvidence {
                     label: &label,
                     titles: &titles,
                     frame_rate: None,
                     last_filed: &|series, season| last_filed_episode(&shows, series, season),
+                    filed_whole: Some(&whole),
                 };
                 let found = identify_tv(&meta, &evidence).await.map_err(lookup)?;
                 self.looked_up(job_id, ReviewReason::Tv);
@@ -2713,7 +2716,7 @@ impl Engine {
         by_hand: Option<&PlacedByHand>,
     ) -> Result<Vec<String>, CommandError> {
         let settings = self.settings();
-        let (mut members, done_discs): (Vec<Job>, Vec<DoneDisc>) = {
+        let (mut members, filed_whole): (Vec<Job>, Vec<WholeDisc>) = {
             let shared = self.lock();
             let members = shared
                 .jobs
@@ -2721,13 +2724,7 @@ impl Engine {
                 .filter(|job| in_a_set(job) && series_of(job) == Some(series_id))
                 .cloned()
                 .collect();
-            let done = shared
-                .jobs
-                .iter()
-                .filter(|job| series_of(job) == Some(series_id))
-                .filter_map(DoneDisc::of)
-                .collect();
-            (members, done)
+            (members, filed_whole(&shared.jobs))
         };
         members.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         // The same disc ripped twice is placed once; the second copy stays.
@@ -2787,14 +2784,8 @@ impl Engine {
                     number.is_some_and(|n| n > 1 && !stated.contains(&(*season, Some(n - 1))));
                 let first_episode = season.filter(|_| follows_library).and_then(|season| {
                     let (_, last) = *filed.range((season, 0)..=(season, u32::MAX)).next_back()?;
-                    let before = number.map(|n| n - 1);
-                    done_discs
-                        .iter()
-                        .any(|done| {
-                            done.season == season
-                                && Some(done.number) == before
-                                && done.last == last
-                        })
+                    let number = (*number)?;
+                    carries_on_from_library(&filed_whole, series_id, season, number, last)
                         .then_some(last + 1)
                 });
                 SetDisc {
@@ -5099,6 +5090,7 @@ impl Engine {
         let tray = HostTray(host);
         let discdb = host.discdb(settings);
         let held = self.held_films().await;
+        let whole = filed_whole(&self.lock().jobs);
         let pipeline = Pipeline {
             reader,
             meta: &meta,
@@ -5107,6 +5099,7 @@ impl Engine {
             discdb: &discdb,
             settings,
             held: &held,
+            filed_whole: Some(&whole),
         };
 
         // Scan and identify. The lookup is on the network, so stay cancellable.
@@ -7060,36 +7053,49 @@ fn stated_of(job: &Job) -> (Option<u32>, Option<u32>) {
     }
 }
 
-/// A numbered TV disc filed whole: which disc of which season it was, and
-/// the last episode it holds.
-struct DoneDisc {
-    season: u32,
-    number: u32,
-    last: u32,
+/// The numbered TV discs of these rips that were filed whole.
+fn filed_whole(jobs: &[Job]) -> Vec<WholeDisc> {
+    jobs.iter().filter_map(whole_disc_of).collect()
 }
 
-impl DoneDisc {
-    fn of(job: &Job) -> Option<Self> {
-        if job.state != JobState::Done || job.kind != Some(JobKind::Tv) || has_gaps(job) {
-            return None;
-        }
-        let number = stated_of(job).1?;
-        let codes: Vec<_> = job
-            .titles
-            .iter()
-            .filter_map(|t| find_episode_code(t.target.as_ref()?.file_name()?.to_str()?))
-            .collect();
-        let season = codes.first()?.season;
-        if codes.iter().any(|code| code.season != season) {
-            return None;
-        }
-        let last = codes.iter().map(|code| code.last_episode).max()?;
-        Some(Self {
-            season,
-            number,
-            last,
-        })
+/// A numbered TV disc filed whole, with the series, season and last
+/// episode its files were filed under. Not one filed across several series
+/// or seasons.
+fn whole_disc_of(job: &Job) -> Option<WholeDisc> {
+    if job.state != JobState::Done || job.kind != Some(JobKind::Tv) || has_gaps(job) {
+        return None;
     }
+    let number = stated_of(job).1?;
+    let filed: Vec<(Option<u64>, u32, u32)> = job
+        .titles
+        .iter()
+        .filter_map(|t| {
+            let target = t.target.as_ref()?;
+            let code = find_episode_code(target.file_name()?.to_str()?)?;
+            // The series folder, two up, carries the series' id.
+            let series = target
+                .parent()?
+                .parent()?
+                .file_name()?
+                .to_str()
+                .and_then(|name| parse_name(name).tmdb_id);
+            Some((series, code.season, code.last_episode))
+        })
+        .collect();
+    let (series, season, _) = *filed.first()?;
+    let series_id = series.or_else(|| series_of(job))?;
+    if filed.iter().any(|(other, other_season, _)| {
+        other.is_some_and(|id| id != series_id) || *other_season != season
+    }) {
+        return None;
+    }
+    let last = filed.iter().map(|(_, _, last)| *last).max()?;
+    Some(WholeDisc {
+        series_id,
+        season,
+        number,
+        last,
+    })
 }
 
 /// A disc as a person placed it: its titles in order, and where they start.
@@ -7786,6 +7792,47 @@ mod tests {
             }),
             loading: None,
         }
+    }
+
+    #[test]
+    fn a_tv_disc_filed_whole_is_recorded_by_the_series_folder_it_went_into() {
+        let filed = |label: &str, episodes: &[u32]| {
+            let mut job = Job::new("job".into(), label.into(), PathBuf::from("/staging/job"), 1);
+            job.state = JobState::Done;
+            job.kind = Some(JobKind::Tv);
+            job.titles = episodes
+                .iter()
+                .enumerate()
+                .map(|(i, e)| RippedTitle {
+                    replaces: None,
+                    title_id: i as u32,
+                    duration_secs: None,
+                    size_bytes: None,
+                    file: None,
+                    target: Some(PathBuf::from(format!(
+                        "/shows/Friends (1994) [tmdbid-100]/Season 02/Friends (1994) S02E{e:02}.mkv"
+                    ))),
+                })
+                .collect();
+            job
+        };
+        assert_eq!(
+            whole_disc_of(&filed("FRIENDS_S2_D2", &[5, 6, 7, 8])),
+            Some(WholeDisc {
+                series_id: 100,
+                season: 2,
+                number: 2,
+                last: 8,
+            })
+        );
+        // No disc number, stopped with episodes missing, or not filed.
+        assert_eq!(whole_disc_of(&filed("FRIENDS_S2", &[5, 6])), None);
+        let mut partial = filed("FRIENDS_S2_D2", &[5, 6]);
+        partial.missing = Some("You stopped the copy after 2 of 4 episodes.".into());
+        assert_eq!(whole_disc_of(&partial), None);
+        let mut waiting = filed("FRIENDS_S2_D2", &[5, 6]);
+        waiting.state = JobState::NeedsReview;
+        assert_eq!(whole_disc_of(&waiting), None);
     }
 
     #[test]
