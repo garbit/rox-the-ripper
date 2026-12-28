@@ -49,7 +49,8 @@
 //   unchecked, and the rips wait until you look them up again or check it),
 //   lookupfailed (two rips that couldn't reach TMDB, to look them all up again),
 //   history (History with a TV disc filed, a disc passed over as its film is
-//   filed already, and a rip whose filing was stopped; add `&view=history`)
+//   filed already, a rip whose filing was stopped, and a film that failed to
+//   file with it still in staging; add `&view=history`)
 // With `cuts` and `drivescuts`, `&also=` sets the offer up, its parts separated
 // by commas: `open` shows the list open, numbers tick those items from the
 // start (1 is the director's cut, 2 to 6 the bonus features: `&also=1,3`),
@@ -68,6 +69,8 @@
 // the start-up screen shows, and after 15 seconds says it is taking long) or
 // `fail` (starting fails while the page is under three seconds old, so Try
 // again on the screen that says so starts it).
+// Add `&library=fail` for the first reading of the library to fail, as when the
+// share it is on is away; Read again then reads it.
 // In development, `&view=history` opens on that screen, and `&throw=history`
 // breaks it, to see what is shown in its place.
 
@@ -418,6 +421,8 @@ export function mockBackend(): Backend {
   let previewStopped = false;
   // The website's demo should not dwell on a progress bar.
   const quickOrganise = scene === "demo";
+  // With `&library=fail`, whether the next reading of the library fails.
+  let libraryFails = new URLSearchParams(window.location.search).get("library") === "fail";
   // In the `offline` scene, whether Reconnect has been pressed.
   let librariesBack = false;
 
@@ -584,6 +589,17 @@ export function mockBackend(): Backend {
         disc_name: "Elephants Dream",
         choice: choice(FILMS.elephants),
         titles: ripped("s-elephants", [10.9]),
+      }),
+      // Failed with its film still in staging, so it is in Needs action. The disc that failed to
+      // read has nothing in staging and the rip that was cut short nothing to do: they are not.
+      job("f-bunny", 8 * HOUR, {
+        state: "failed",
+        label: "BIG_BUCK_BUNNY",
+        disc_name: "Big Buck Bunny",
+        choice: choice(FILMS.bunny),
+        titles: ripped("f-bunny", [9.9]),
+        error: "The film couldn't be copied into your library: there isn't enough space on the disk it is on.",
+        finished_at: NOW - 8 * HOUR + 700,
       }),
       ...jobs.filter((j) => j.id !== "r-ranger"),
     ];
@@ -2396,6 +2412,10 @@ export function mockBackend(): Backend {
       return later(null, 50);
     },
     libraryCatalogue() {
+      if (libraryFails) {
+        libraryFails = false;
+        return Promise.reject("the films folder (/Volumes/media/movies) couldn't be read; is the share it is on connected?");
+      }
       const films = Object.values(FILMS);
       const file = (name: string, mins: number, daysAgo: number, height: number | null = 576) => ({
         path: name,

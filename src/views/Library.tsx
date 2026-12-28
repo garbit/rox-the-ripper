@@ -260,12 +260,13 @@ export function Library() {
   const current = all.find((item) => item.key === selected);
 
   // A rip opened from History: select its title once the list has it, or say
-  // why not once the list is as fresh as it will get.
+  // why not once the list is as fresh as it will get. A reading that failed
+  // ends the search too, so a later one doesn't jump to the title unasked.
   useEffect(() => {
-    if (!finding || !view) return;
+    if (!finding) return;
     const job = state.jobs.find((j) => j.id === finding);
     const roots = [state.settings.movies_dir, state.settings.shows_dir].filter(Boolean);
-    const item = job && itemForJob(all, job, state.jobs, roots);
+    const item = view && job && itemForJob(all, job, state.jobs, roots);
     if (item) {
       setTab("all");
       setDisc("any");
@@ -274,12 +275,19 @@ export function Library() {
       setFinding(null);
       return;
     }
-    if (loading.busy || (readsOnOpening && !readHere)) return;
-    setNotice(
-      `${job ? jobName(job) : "That rip"} isn't in the library as it was read just now. It may have been moved or renamed since it was filed.`,
-    );
+    if (loading.busy) return;
+    const name = job ? jobName(job) : "That rip";
+    if (readsOnOpening && !readHere) {
+      // Not read yet, or the reading failed: only a failure is the end of it.
+      if (!loading.error) return;
+      setNotice(`${name} can't be shown, because your library couldn't be read just now.`);
+      setFinding(null);
+      return;
+    }
+    if (!view) return;
+    setNotice(`${name} isn't in the library as it was read just now. It may have been moved or renamed since it was filed.`);
     setFinding(null);
-  }, [finding, view, all, loading.busy, readHere]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [finding, view, all, loading.busy, loading.error, readHere]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Bring a title chosen from History into view.
   useEffect(() => {
@@ -317,7 +325,10 @@ export function Library() {
     return (
       <Page title="Library" actions={refresh}>
         {loading.error ? (
-          <Banner tone="err">{loading.error}</Banner>
+          <>
+            <Banner tone="err">{loading.error}</Banner>
+            {notice && <Banner tone="info">{notice}</Banner>}
+          </>
         ) : (
           <div className="reading">
             <div className="spinner" aria-hidden="true" />

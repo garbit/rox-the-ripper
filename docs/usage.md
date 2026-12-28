@@ -191,7 +191,8 @@ film was already in your library, and how many rips are still in staging.
 Search by a film's name, the disc's label or the file it was filed as.
 **Needs action** shows only the rips waiting for you: ones to name, ones
 whose filing was stopped, ones waiting for their next disc, and ones that
-failed or were cut short. **Open in Library** on a filed rip shows its film
+failed with their files still in staging, to file again or throw away. A rip
+that failed with nothing left in staging is listed under Everything only. **Open in Library** on a filed rip shows its film
 or show in the Library screen.
 
 ## Files you ripped earlier

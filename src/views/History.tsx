@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Icon } from "../components/Icon";
-import { JobRow } from "../components/JobRow";
+import { canFileAgain, discardable, JobRow } from "../components/JobRow";
 import { Empty, Page } from "../components/ui";
 import { passedOver } from "../components/WhichCopy";
 import { baseName, dayLabel, jobName, plural } from "../lib/format";
@@ -24,23 +24,21 @@ const UNFILED: ReadonlySet<Job["state"]> = new Set([
 ]);
 
 /**
- * Rips that wait for you to do something: name one, file one whose filing was
- * stopped or that waits for a next disc, or deal with one that failed or was
- * cut short. A rip being filed, or waiting for the library to come back, gets
- * there by itself.
+ * Whether a rip waits for you to do something: name one, file one whose filing
+ * was stopped or that waits for a next disc, or file again or throw away one
+ * that failed with its files still in staging. A rip being filed, or waiting for
+ * the library to come back, gets there by itself; one that failed with nothing
+ * left in staging, or was cut short, has nothing left to do here.
  */
-const NEEDS_ACTION: ReadonlySet<Job["state"]> = new Set([
-  "needs_review",
-  "filing_stopped",
-  "awaiting_part",
-  "failed",
-  "interrupted",
-]);
+function needsYou(job: Job): boolean {
+  if (job.state === "needs_review" || job.state === "filing_stopped" || job.state === "awaiting_part") return true;
+  return job.state === "failed" && (canFileAgain(job) || discardable(job));
+}
 
 function matches(job: Job, filter: Filter): boolean {
   if (filter === "filed") return job.state === "done";
   if (filter === "unfiled") return UNFILED.has(job.state);
-  if (filter === "action") return NEEDS_ACTION.has(job.state);
+  if (filter === "action") return needsYou(job);
   return true;
 }
 
@@ -84,7 +82,7 @@ export function History() {
   const films = done.filter((job) => job.kind === "movie" && !passedOver(job) && !job.joined).length;
   const tv = done.filter((job) => job.kind === "tv").length;
   const unfiled = finished.filter((job) => UNFILED.has(job.state)).length;
-  const waiting = finished.filter((job) => NEEDS_ACTION.has(job.state)).length;
+  const waiting = finished.filter(needsYou).length;
   const filters: { id: Filter; label: string }[] = [
     { id: "all", label: "Everything" },
     { id: "action", label: waiting > 0 ? `Needs action (${waiting})` : "Needs action" },
