@@ -11,8 +11,13 @@
 
 use std::collections::HashSet;
 use std::future::Future;
+use std::pin::Pin;
+use std::task::Poll;
+
+use serde::Serialize;
 
 use super::MetadataError;
+use super::tmdb::{Metadata, MovieSummary};
 
 /// Most searches made for one typed query, so a long query cannot set off
 /// a burst of requests.
@@ -201,6 +206,155 @@ where
     Ok(close.into_iter().map(|(_, item)| item).collect())
 }
 
+/// What a person typed into the film search, read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilmQuery {
+    /// A title, with the year typed after it if there was one: `Alien
+    /// 1979`, `Alien (1979)`.
+    Title { title: String, year: Option<u32> },
+    /// A TMDB film page's address, pasted: the film's TMDB id.
+    Tmdb(u64),
+}
+
+/// Read what was typed into the film search: a pasted TMDB film page, or
+/// a title with perhaps a year after it. A year alone is a title (`1917`).
+pub fn read_film_query(typed: &str) -> FilmQuery {
+    let typed = typed.trim();
+    if let Some((_, after)) = typed.split_once("themoviedb.org/movie/") {
+        let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+        if let Ok(id) = digits.parse::<u64>() {
+            return FilmQuery::Tmdb(id);
+        }
+    }
+    let whole = || FilmQuery::Title {
+        title: typed.to_owned(),
+        year: None,
+    };
+    let Some((before, last)) = typed.rsplit_once(char::is_whitespace) else {
+        return whole();
+    };
+    let digits = last.trim_matches(|c| matches!(c, '(' | ')' | '[' | ']'));
+    let year = digits
+        .parse::<u32>()
+        .ok()
+        .filter(|year| digits.len() == 4 && (1888..=2100).contains(year));
+    let title = before.trim_end_matches([',', '-', ':', ' ']).trim();
+    match year {
+        Some(year) if !title.is_empty() => FilmQuery::Title {
+            title: title.to_owned(),
+            year: Some(year),
+        },
+        _ => whole(),
+    }
+}
+
+/// A film found by [`search_films`], with its running time when that was
+/// looked up.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FoundFilm {
+    #[serde(flatten)]
+    pub movie: MovieSummary,
+    pub runtime_mins: Option<u32>,
+}
+
+/// How many of a search's films have their running time looked up: one
+/// request each, so only the ones a person is likely to look at.
+const WITH_RUNTIMES: usize = 8;
+
+/// Search TMDB for a film as a person types it (see [`read_film_query`]):
+/// a pasted TMDB film page finds that film; a title is searched forgivingly
+/// ([`forgiving_search`]), within the year typed after it if there was one.
+/// A year that finds nothing may be part of the title (`Wonder Woman 1984`),
+/// so the whole of what was typed is searched then. The first films found
+/// come with their running times.
+pub async fn search_films<M: Metadata>(
+    meta: &M,
+    typed: &str,
+) -> Result<Vec<FoundFilm>, MetadataError> {
+    let movies = match read_film_query(typed) {
+        FilmQuery::Tmdb(id) => {
+            let film = meta.movie(id).await?;
+            return Ok(vec![FoundFilm {
+                movie: film.summary(),
+                runtime_mins: film.runtime_mins,
+            }]);
+        }
+        FilmQuery::Title {
+            title,
+            year: Some(year),
+        } => match films_titled(meta, &title, Some(year)).await? {
+            found if found.is_empty() => films_titled(meta, typed, None).await?,
+            found => found,
+        },
+        FilmQuery::Title { title, year: None } => films_titled(meta, &title, None).await?,
+    };
+    // A running time that can't be had leaves only that film without one.
+    let lengths = join_all(
+        movies
+            .iter()
+            .take(WITH_RUNTIMES)
+            .map(|movie| meta.movie(movie.id))
+            .collect(),
+    )
+    .await;
+    Ok(movies
+        .into_iter()
+        .enumerate()
+        .map(|(i, movie)| FoundFilm {
+            runtime_mins: lengths
+                .get(i)
+                .and_then(|length| length.as_ref().ok())
+                .and_then(|film| film.runtime_mins),
+            movie,
+        })
+        .collect())
+}
+
+/// Films by `title`, made in `year` when given, searched forgivingly.
+async fn films_titled<M: Metadata>(
+    meta: &M,
+    title: &str,
+    year: Option<u32>,
+) -> Result<Vec<MovieSummary>, MetadataError> {
+    forgiving_search(
+        title,
+        |q| async move { meta.search_movies(&q, year).await },
+        |movie: &MovieSummary| {
+            [Some(movie.title.as_str()), movie.original_title.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect()
+        },
+        |movie| movie.id,
+    )
+    .await
+}
+
+/// Wait for every one of `futures`, run side by side; their outputs in
+/// the same order.
+async fn join_all<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
+    let mut futures: Vec<Pin<Box<F>>> = futures.into_iter().map(Box::pin).collect();
+    let mut outputs: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut waiting = false;
+        for (future, output) in futures.iter_mut().zip(outputs.iter_mut()) {
+            if output.is_none() {
+                match future.as_mut().poll(cx) {
+                    Poll::Ready(value) => *output = Some(value),
+                    Poll::Pending => waiting = true,
+                }
+            }
+        }
+        if waiting {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+    outputs.into_iter().flatten().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -304,5 +458,174 @@ mod tests {
         let (found, asked) = run("zebras crossing tonight").await;
         assert!(found.is_empty());
         assert_eq!(asked.len(), 1 + MAX_EXTRA_SEARCHES);
+    }
+
+    #[test]
+    fn a_year_typed_after_the_title_and_a_pasted_tmdb_link_are_read() {
+        let titled = |title: &str, year: Option<u32>| FilmQuery::Title {
+            title: title.to_owned(),
+            year,
+        };
+        assert_eq!(read_film_query("Alien 1979"), titled("Alien", Some(1979)));
+        assert_eq!(
+            read_film_query(" Alien (1979) "),
+            titled("Alien", Some(1979))
+        );
+        assert_eq!(read_film_query("Alien, 1979"), titled("Alien", Some(1979)));
+        assert_eq!(read_film_query("Alien [1979]"), titled("Alien", Some(1979)));
+        // A year alone, a number that isn't a year, and a year in the
+        // middle are all part of the title.
+        assert_eq!(read_film_query("1917"), titled("1917", None));
+        assert_eq!(read_film_query("Apollo 13"), titled("Apollo 13", None));
+        assert_eq!(
+            read_film_query("Ocean's 11111"),
+            titled("Ocean's 11111", None)
+        );
+        assert_eq!(
+            read_film_query("2001 A Space Odyssey"),
+            titled("2001 A Space Odyssey", None)
+        );
+        assert_eq!(
+            read_film_query("https://www.themoviedb.org/movie/348-alien"),
+            FilmQuery::Tmdb(348)
+        );
+        assert_eq!(
+            read_film_query("themoviedb.org/movie/348?language=en-GB"),
+            FilmQuery::Tmdb(348)
+        );
+        // Not a film's page: searched as typed.
+        assert_eq!(
+            read_film_query("https://www.themoviedb.org/tv/1399"),
+            titled("https://www.themoviedb.org/tv/1399", None)
+        );
+    }
+
+    /// TMDB as far as these searches need it: films matched on every word
+    /// typed, within the year asked for, each search noted.
+    struct Films {
+        films: Vec<(u64, &'static str, u32, Option<u32>)>,
+        asked: Mutex<Vec<(String, Option<u32>)>>,
+    }
+
+    impl Films {
+        fn new(films: &[(u64, &'static str, u32, Option<u32>)]) -> Self {
+            Self {
+                films: films.to_vec(),
+                asked: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn asked(&self) -> Vec<(String, Option<u32>)> {
+            self.asked.lock().unwrap().clone()
+        }
+
+        fn summary(&self, id: u64) -> Option<(MovieSummary, Option<u32>)> {
+            let (id, title, year, runtime) = *self.films.iter().find(|f| f.0 == id)?;
+            Some((
+                MovieSummary {
+                    id,
+                    title: title.to_owned(),
+                    original_title: None,
+                    original_language: None,
+                    year: Some(year),
+                    popularity: 0.0,
+                    vote_count: 0,
+                    poster_path: None,
+                    overview: None,
+                },
+                runtime,
+            ))
+        }
+    }
+
+    impl Metadata for Films {
+        async fn search_movies(
+            &self,
+            query: &str,
+            year: Option<u32>,
+        ) -> Result<Vec<MovieSummary>, MetadataError> {
+            self.asked.lock().unwrap().push((query.to_owned(), year));
+            let typed = normalise(query);
+            Ok(self
+                .films
+                .iter()
+                .filter(|f| year.is_none_or(|year| f.2 == year))
+                .filter(|f| {
+                    let words = normalise(f.1);
+                    typed.split(' ').all(|t| words.split(' ').any(|w| w == t))
+                })
+                .filter_map(|f| self.summary(f.0).map(|(movie, _)| movie))
+                .collect())
+        }
+
+        async fn movie(&self, id: u64) -> Result<super::super::MovieDetails, MetadataError> {
+            let (movie, runtime) = self.summary(id).ok_or(MetadataError::Http(404))?;
+            Ok(super::super::MovieDetails {
+                id,
+                title: movie.title,
+                year: movie.year,
+                runtime_mins: runtime,
+                imdb_id: None,
+                poster_path: None,
+                overview: None,
+                original_title: None,
+                original_language: None,
+                popularity: 0.0,
+                vote_count: 0,
+            })
+        }
+    }
+
+    const ALIENS: &[(u64, &str, u32, Option<u32>)] = &[
+        (348, "Alien", 1979, Some(117)),
+        (999, "Alien", 2030, None),
+        (1984, "Wonder Woman 1984", 2020, Some(151)),
+    ];
+
+    #[tokio::test]
+    async fn a_film_is_found_within_the_year_typed_after_its_title_with_its_running_time() {
+        let tmdb = Films::new(ALIENS);
+        let found = search_films(&tmdb, "Alien 1979").await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].movie.id, 348);
+        assert_eq!(found[0].runtime_mins, Some(117));
+        assert_eq!(tmdb.asked(), [("Alien".to_owned(), Some(1979))]);
+
+        // Without a year both are found, each with what TMDB knows of its
+        // length.
+        let found = search_films(&tmdb, "alien").await.unwrap();
+        let lengths: Vec<_> = found.iter().map(|f| (f.movie.id, f.runtime_mins)).collect();
+        assert_eq!(lengths, [(348, Some(117)), (999, None)]);
+    }
+
+    #[tokio::test]
+    async fn a_year_that_finds_nothing_is_searched_as_part_of_the_title() {
+        let tmdb = Films::new(ALIENS);
+        let found = search_films(&tmdb, "Wonder Woman 1984").await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].movie.id, 1984);
+        assert_eq!(
+            tmdb.asked().first(),
+            Some(&("Wonder Woman".to_owned(), Some(1984)))
+        );
+        assert!(
+            tmdb.asked()
+                .contains(&("Wonder Woman 1984".to_owned(), None))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pasted_tmdb_link_finds_that_film_without_searching() {
+        let tmdb = Films::new(ALIENS);
+        let found = search_films(&tmdb, "https://www.themoviedb.org/movie/348-alien")
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].movie.id, found[0].runtime_mins), (348, Some(117)));
+        assert!(tmdb.asked().is_empty());
+        // As the window gets it: the film's own fields, and its length.
+        let json = serde_json::to_value(&found[0]).unwrap();
+        assert_eq!(json["title"], "Alien");
+        assert_eq!(json["runtime_mins"], 117);
     }
 }

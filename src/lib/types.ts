@@ -47,6 +47,8 @@ export interface MovieSummary {
   poster_path: string | null;
   overview: string | null;
   original_language?: string | null;
+  /** From a search: the running time, for the first few films found. */
+  runtime_mins?: number | null;
 }
 
 export interface MovieCandidate {

@@ -17,6 +17,11 @@ function fit(candidate: MovieCandidate): { label: string; tone: "ok" | "warn" | 
   return { label: "Unlikely", tone: "muted" };
 }
 
+/** A running time in minutes, as `1h 57m`, when known. */
+function length(mins: number | null | undefined): string | null {
+  return mins ? runtime(mins * 60) : null;
+}
+
 function lengthNote(candidate: MovieCandidate): string | null {
   const delta = candidate.runtime_delta_mins;
   if (delta == null) return null;
@@ -113,7 +118,7 @@ export function FilmPicker({
           type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search TMDB by title"
+          placeholder="A title, with its year if you like, or a TMDB link"
           aria-label="Search TMDB by title"
           spellCheck={false}
           autoFocus={autoFocus}
@@ -176,7 +181,7 @@ export function FilmPicker({
                   <Poster path={movie.poster_path} title={movie.title} size="md" />
                   <span className="filmcard__title">{movie.title}</span>
                   <span className="filmcard__facts">
-                    {[movie.year, candidate?.runtime_mins ? runtime(candidate.runtime_mins * 60) : null]
+                    {[movie.year, length(candidate?.runtime_mins ?? movie.runtime_mins)]
                       .filter(Boolean)
                       .join(" · ") || "Year unknown"}
                   </span>

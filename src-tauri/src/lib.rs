@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rox_core::identify::forgiving::forgiving_search;
+use rox_core::identify::forgiving::{FoundFilm, forgiving_search, search_films};
 use rox_core::identify::opensubtitles::Allowance;
-use rox_core::identify::{Metadata, MetadataError, MovieSummary, SeriesSummary, TvMetadata};
+use rox_core::identify::{MetadataError, SeriesSummary, TvMetadata};
 use rox_core::jobs::{
     AppPaths, Engine, EpisodeAnswer, Event, FiledEpisode, Host, IfFiled, IfFilmFiled, InTheWay,
     JoinOffer, LibrariesReached, LookedUpAgain, MovieChoice, Notice, NoticeKind, OnTheBox, Options,
@@ -1084,28 +1084,14 @@ fn retry_job(app: State<'_, App>, job_id: String) -> CommandResult<()> {
 }
 
 #[tauri::command]
-async fn search_movies(app: State<'_, App>, query: String) -> CommandResult<Vec<MovieSummary>> {
+async fn search_movies(app: State<'_, App>, query: String) -> CommandResult<Vec<FoundFilm>> {
     let tmdb = app
         .engine
         .tmdb(&app.host, &app.engine.settings())
         .map_err(text)?;
-    // Typed by a person, so typos are allowed for.
-    forgiving_search(
-        &query,
-        |q| {
-            let tmdb = &tmdb;
-            async move { tmdb.search_movies(&q, None).await }
-        },
-        |movie: &MovieSummary| {
-            [Some(movie.title.as_str()), movie.original_title.as_deref()]
-                .into_iter()
-                .flatten()
-                .collect()
-        },
-        |movie| movie.id,
-    )
-    .await
-    .map_err(text)
+    // Typed by a person: typos, a year after the title or a pasted TMDB
+    // link are allowed for.
+    search_films(&tmdb, &query).await.map_err(text)
 }
 
 #[tauri::command]

@@ -96,6 +96,11 @@ TV disc you choose the series and season and give each title its episode
 number (or number them in order with one click). A rip whose files you delete
 yourself drops out of the list.
 
+To find a film, type its title, with the year after it to narrow it down
+(`Alien 1979` or `Alien (1979)`), or paste the address of its page on TMDB.
+Typos are allowed for. The first films found show their running times, to
+match against the disc.
+
 A disc read as a film that is really TV, or the other way round, can be
 switched in Needs review or while it copies.
 

@@ -2279,10 +2279,20 @@ export function mockBackend(): Backend {
       return later(undefined);
     },
     searchMovies(query) {
-      const q = query.trim().toLowerCase();
+      // As the app reads it (`read_film_query`): a pasted TMDB film page, or a title with a year after it.
+      const typed = query.trim();
+      const withLength = (f: Film) => ({ ...f, runtime_mins: f.runtime });
+      const link = /themoviedb\.org\/movie\/(\d+)/.exec(typed);
+      if (link) {
+        const film = Object.values(FILMS).find((f) => f.id === Number(link[1]));
+        return film ? later([withLength(film)], 500) : Promise.reject("could not look it up: TMDB said 404");
+      }
+      const dated = /^(.+?)[\s,]+[([]?(\d{4})[)\]]?$/.exec(typed);
+      const year = dated && Number(dated[2]) >= 1888 && Number(dated[2]) <= 2100 ? Number(dated[2]) : null;
+      const q = (year && dated?.[1] ? dated[1] : typed).toLowerCase();
       if (q === "nothing") return later([], 500);
-      const found = Object.values(FILMS).filter((f) => f.title.toLowerCase().includes(q));
-      return later(found.length > 0 ? found : Object.values(FILMS).slice(0, 4), 500);
+      const found = Object.values(FILMS).filter((f) => f.title.toLowerCase().includes(q) && (year == null || f.year === year));
+      return later((found.length > 0 ? found : Object.values(FILMS).slice(0, 4)).map(withLength), 500);
     },
     searchSeries(query) {
       const shows = [
