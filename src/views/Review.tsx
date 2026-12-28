@@ -4,7 +4,7 @@ import { SeriesPicker, type SeriesPick } from "../components/SeriesPicker";
 import { Icon } from "../components/Icon";
 import { WhichCopy, likelyAnotherPart, useInTheWay } from "../components/WhichCopy";
 import { Banner, ConfirmButton, Empty, Page, PathText, ProgressBar, RevealButton, useAction } from "../components/ui";
-import { reviewExplanation, reviewHeadline, tvDoubtCopy } from "../lib/copy";
+import { reviewExplanation, reviewHeadline, TMDB_REFUSED, tvDoubtCopy } from "../lib/copy";
 import { dayLabel, filmName, jobName, plural, runtime, size, timeAhead, timeOfDay } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
 import type {
@@ -64,6 +64,7 @@ export function Review() {
   return (
     <Page title="Needs review">
       {settled && <Outcome settled={settled} onClose={() => setSettled(null)} />}
+      <MissedLookups queue={queue} />
       <DiscDbPitch queue={queue} />
       <div className="review">
         <ul className="review__list" aria-label="Rips waiting for review">
@@ -140,6 +141,78 @@ function Outcome({ settled, onClose }: { settled: Settled; onClose: () => void }
         {text}
       </Banner>
     </div>
+  );
+}
+
+/**
+ * Rips waiting only because TMDB couldn't be asked: offer to look them all
+ * up again at once. With the key refused, say so first: they're looked up
+ * again by themselves once TMDB accepts a new key.
+ */
+function MissedLookups({ queue }: { queue: Job[] }) {
+  const { state, backend, go } = useApp();
+  const action = useAction();
+  const [result, setResult] = useState<string | null>(null);
+  const missed = queue.filter((job) => job.review === "lookup_failed" || job.review === "tmdb_refused");
+  const refused = !!state.status.tmdb_key_refused;
+  if (result) {
+    return (
+      <div className="review__outcome">
+        <Banner
+          tone="info"
+          action={
+            <button type="button" className="btn btn--quiet btn--sm" onClick={() => setResult(null)}>
+              Dismiss
+            </button>
+          }
+        >
+          {result}
+        </Banner>
+      </div>
+    );
+  }
+  if (missed.length === 0) return null;
+  const lookUp = () =>
+    void action.run(async () => {
+      const done = await backend.identifyAllAgain();
+      const looked = done.filed + done.waiting;
+      setResult(
+        looked === 0
+          ? "TMDB still couldn't be reached. Try again once this computer is online."
+          : [
+              done.filed > 0 ? `${plural(done.filed, "rip")} named and filed.` : "",
+              done.waiting > 0
+                ? `${plural(done.waiting, "rip")} looked up, but ${done.waiting === 1 ? "it still needs" : "they still need"} you to say what ${done.waiting === 1 ? "it is" : "they are"}.`
+                : "",
+              done.missed > 0 ? `TMDB couldn't be reached for ${plural(done.missed, "other")}.` : "",
+            ]
+              .filter(Boolean)
+              .join(" "),
+      );
+    });
+  const these = missed.length === 1 ? "This rip" : `${missed.length} of these rips`;
+  return (
+    <section className="review__pitch">
+      <div>
+        <h2>{refused ? TMDB_REFUSED : `${missed.length === 1 ? "One rip" : `${missed.length} rips`} couldn't be looked up`}</h2>
+        <p className="muted">
+          {refused
+            ? `${these} couldn't be looked up. Enter a new key in Settings: once TMDB accepts it, ${missed.length === 1 ? "it's" : "they're"} looked up again by ${missed.length === 1 ? "itself" : "themselves"}.`
+            : `TMDB couldn't be reached when ${missed.length === 1 ? "it was" : "they were"} ripped. Once this computer is online, look ${missed.length === 1 ? "it" : "them"} up again.`}
+        </p>
+        {action.error && <p className="review__error">{action.error}</p>}
+      </div>
+      <div className="review__actions">
+        {refused && (
+          <button type="button" className="btn btn--sm btn--primary" onClick={() => go("settings")}>
+            Enter a new key…
+          </button>
+        )}
+        <button type="button" className="btn btn--sm" disabled={action.busy} onClick={lookUp}>
+          {action.busy ? "Looking them up…" : missed.length === 1 ? "Look it up again" : "Look them all up again"}
+        </button>
+      </div>
+    </section>
   );
 }
 

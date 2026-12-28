@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::classify::{Classification, DiscKind, DropReason, classify};
 use crate::identify::discdb::{self, DiscDatabase};
 use crate::identify::{
-    EpisodeTitle, Metadata, MovieEvidence, MovieIdentification, TvDoubt, TvEvidence,
+    EpisodeTitle, Metadata, MetadataError, MovieEvidence, MovieIdentification, TvDoubt, TvEvidence,
     TvIdentification, TvMetadata, best_label, identify_movie, identify_tv_with_long,
     movie::runtime_delta_mins,
 };
@@ -421,8 +421,10 @@ pub enum ReviewReason {
     NotConfident,
     /// The disc holds more than one feature-length title.
     AlternateVersions,
-    /// The lookup itself failed (no network, bad key).
+    /// The lookup itself failed: no network, or TMDB not answering.
     LookupFailed { detail: String },
+    /// TMDB refused the key it was asked with.
+    KeyRefused,
     /// A file is already at one of the destinations.
     DestinationExists { path: PathBuf },
 }
@@ -1135,9 +1137,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                         identification = Some(found);
                     }
                     Err(e) => {
-                        review.get_or_insert(ReviewReason::LookupFailed {
-                            detail: e.to_string(),
-                        });
+                        review.get_or_insert(lookup_failure(&e));
                     }
                 }
             }
@@ -1207,9 +1207,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                         tv = Some(found);
                     }
                     Err(e) => {
-                        review.get_or_insert(ReviewReason::LookupFailed {
-                            detail: e.to_string(),
-                        });
+                        review.get_or_insert(lookup_failure(&e));
                     }
                 }
             }
@@ -1624,6 +1622,18 @@ pub struct HeldFilm {
     pub secs: u32,
 }
 
+/// Why a lookup that failed leaves the disc for review: a key TMDB refused
+/// is a case of its own, as nothing works until it is replaced, where a
+/// network that is down comes back by itself.
+fn lookup_failure(error: &MetadataError) -> ReviewReason {
+    match error {
+        MetadataError::Unauthorized => ReviewReason::KeyRefused,
+        other => ReviewReason::LookupFailed {
+            detail: other.to_string(),
+        },
+    }
+}
+
 /// How far, in minutes, what is held plus a title may be from the film's
 /// running time for the title to count as the rest of the film.
 const NEXT_PART_FITS_MINS: f32 = 4.0;
@@ -2022,7 +2032,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::identify::testing::{Broken, Fake, FakeBoth, FakeTv};
+    use crate::identify::testing::{Broken, Fake, FakeBoth, FakeTv, Offline};
     use crate::identify::{MovieCandidate, MovieSummary};
     use crate::library::{LIBRARY_MARKER, mark_library_root};
     use crate::makemkv::{DriveState, Stream};
@@ -3176,12 +3186,24 @@ mod tests {
     #[tokio::test]
     async fn lookup_failure_does_not_stop_the_rip() {
         let w = world();
-        let run = run_with(&w, bridget(), &Broken, |_, _, _| {}).await;
+        let run = run_with(&w, bridget(), &Offline, |_, _, _| {}).await;
         let report = run.result.unwrap();
         let Outcome::NeedsReview { reason, files } = &report.outcome else {
             panic!("unexpected: {:?}", report.outcome);
         };
         assert!(matches!(reason, ReviewReason::LookupFailed { .. }));
+        assert!(files[0].exists());
+    }
+
+    #[tokio::test]
+    async fn a_refused_key_is_told_from_a_network_that_is_down() {
+        let w = world();
+        let run = run_with(&w, bridget(), &Broken, |_, _, _| {}).await;
+        let report = run.result.unwrap();
+        let Outcome::NeedsReview { reason, files } = &report.outcome else {
+            panic!("unexpected: {:?}", report.outcome);
+        };
+        assert_eq!(reason, &ReviewReason::KeyRefused);
         assert!(files[0].exists());
     }
 

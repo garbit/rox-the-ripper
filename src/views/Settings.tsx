@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { TmdbKeyForm } from "../components/TmdbKeyForm";
 import { Banner, Page, PathText, Switch, useAction } from "../components/ui";
+import { TMDB_REFUSED } from "../lib/copy";
 import { languageOptions } from "../lib/languages";
 import { useShowsSuggestion } from "../lib/showsSuggestion";
 import { useApp } from "../lib/store";
@@ -109,6 +110,8 @@ export function Settings() {
 
   const found = preflight?.checks.find((c) => c.id === "makemkv");
   const key = settings.tmdb_credential;
+  // Refused by TMDB: the form is open, as nothing can be looked up until a key it takes is in.
+  const refused = !!key && !!state.status.tmdb_key_refused;
 
   return (
     <Page title="Settings" width="form">
@@ -175,10 +178,19 @@ export function Settings() {
       <Group title="Looking films up">
         <Row
           label="TMDB key"
-          help={key ? `Saved, ending in ${key.slice(-4)}.` : "Not set. RoxTheRipper can't identify discs without one."}
-          stacked={changingKey || !key}
+          help={
+            refused ? (
+              <>
+                <strong>{TMDB_REFUSED}</strong>, the one ending in {key.slice(-4)}. Discs wait in review until TMDB
+                accepts a new one; then they're looked up again by themselves.
+              </>
+            ) : key
+                ? `Saved, ending in ${key.slice(-4)}.`
+                : "Not set. RoxTheRipper can't identify discs without one."
+          }
+          stacked={changingKey || !key || refused}
         >
-          {changingKey || !key ? (
+          {changingKey || !key || refused ? (
             <TmdbKeyForm onDone={() => setChangingKey(false)} />
           ) : (
             <button type="button" className="btn btn--sm" onClick={() => setChangingKey(true)}>

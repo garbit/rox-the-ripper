@@ -75,6 +75,95 @@ pub fn plan_film(movies_root: &Path, folder: &Path, film: &MovieName<'_>) -> Ref
     }
 }
 
+/// Files kept beside a film, named after it, that go with it: subtitles and
+/// the media server's notes. Pictures and anything else are left, as a name
+/// such as `Alien-poster.jpg` cannot be told from another film's.
+const SIDECARS: &[&str] = &["srt", "ass", "ssa", "sub", "idx", "sup", "vtt", "nfo"];
+
+/// The moves that file `file`, a film loose at the top of the films library,
+/// as `film`: into a folder of its own named the usual way, with any
+/// subtitles named after it (`Old.srt`, `Old.en.forced.srt`). Nothing else
+/// in the library's top folder is touched, and the folder itself stays.
+pub fn plan_loose_film(movies_root: &Path, file: &Path, film: &MovieName<'_>) -> RefilePlan {
+    let new_folder = movies_root.join(film.folder_name());
+    let new_prefix = film.folder_name();
+    let stem = file
+        .file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    let video = file_name(file);
+    let mut renames = vec![Rename {
+        from: file.to_owned(),
+        to: new_folder.join(format!("{new_prefix}{}", &video[stem.len()..])),
+    }];
+    let mut beside: Vec<PathBuf> = fs::read_dir(movies_root)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && p != file)
+                .collect()
+        })
+        .unwrap_or_default();
+    beside.sort();
+    for from in beside {
+        let name = file_name(&from);
+        let Some(rest) = name.strip_prefix(&stem) else {
+            continue;
+        };
+        if is_sidecar_tail(rest) {
+            renames.push(Rename {
+                to: new_folder.join(format!("{new_prefix}{rest}")),
+                from,
+            });
+        }
+    }
+    RefilePlan {
+        renames,
+        old_folders: Vec::new(),
+        new_folder,
+    }
+}
+
+/// True for what follows a film's name in one of its own subtitle or note
+/// files: `.srt`, `.en.srt`, `.en.forced.srt`. Each part between the dots
+/// is a short tag (a language, `forced`, `sdh`), so `Alien.Resurrection.srt`
+/// is not taken for one of `Alien.mkv`'s.
+fn is_sidecar_tail(rest: &str) -> bool {
+    let Some(parts) = rest.strip_prefix('.') else {
+        return false;
+    };
+    let parts: Vec<&str> = parts.split('.').collect();
+    let Some((ext, tags)) = parts.split_last() else {
+        return false;
+    };
+    SIDECARS.contains(&ext.to_lowercase().as_str())
+        && tags.len() <= 2
+        && tags.iter().all(|tag| {
+            let tag = tag.to_lowercase();
+            matches!(tag.as_str(), "forced" | "sdh" | "cc" | "hi" | "default")
+                || ((2..=3).contains(&tag.len()) && tag.chars().all(|c| c.is_ascii_alphabetic()))
+                || (tag.len() == 5
+                    && tag.as_bytes()[2] == b'-'
+                    && tag
+                        .chars()
+                        .filter(|c| *c != '-')
+                        .all(|c| c.is_ascii_alphabetic()))
+        })
+}
+
+/// True when `file` is a video directly inside `root` (a film filed loose,
+/// with no folder of its own), resolved as [`is_inside`] does.
+pub fn is_loose_in(root: &Path, file: &Path) -> bool {
+    match (fs::canonicalize(root), fs::canonicalize(file)) {
+        (Ok(root), Ok(file)) => {
+            file.is_file()
+                && file.parent() == Some(root.as_path())
+                && crate::media::is_video_file(&file)
+        }
+        _ => false,
+    }
+}
+
 /// The moves that file a show's folders as `series`. `episode_name` gives
 /// the new series' name for a season and episode, where TMDB has one.
 pub fn plan_show(
@@ -292,6 +381,93 @@ mod tests {
     }
 
     const WRONG: &str = "Aliens (1986) [tmdbid-679]";
+
+    const ALIEN: MovieName<'static> = MovieName {
+        title: "Alien",
+        year: Some(1979),
+        tmdb_id: 348,
+        server: MediaServer::Jellyfin,
+    };
+
+    #[test]
+    fn a_loose_film_gets_a_folder_of_its_own_with_its_subtitles() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let file = root.join("alien.mkv");
+        write(&file, "film");
+        write(&root.join("alien.en.srt"), "subs");
+        write(&root.join("alien.en.forced.srt"), "forced");
+        write(&root.join("alien.nfo"), "notes");
+        // Another film's, and another film loose beside it.
+        write(&root.join("alien.resurrection.srt"), "other subs");
+        write(&root.join("alien-poster.jpg"), "picture");
+        write(&root.join("aliens.mkv"), "another film");
+        write(&root.join("Heat (1995)/Heat (1995).mkv"), "filed");
+
+        assert!(is_loose_in(root, &file));
+        let plan = plan_loose_film(root, &file, &ALIEN);
+        assert!(plan.old_folders.is_empty());
+        let report = apply(&plan);
+
+        let new = root.join("Alien (1979) [tmdbid-348]");
+        assert!(report.left.is_empty(), "{:?}", report.left);
+        assert_eq!(report.new_folder, new);
+        for (name, contents) in [
+            ("Alien (1979) [tmdbid-348].mkv", "film"),
+            ("Alien (1979) [tmdbid-348].en.srt", "subs"),
+            ("Alien (1979) [tmdbid-348].en.forced.srt", "forced"),
+            ("Alien (1979) [tmdbid-348].nfo", "notes"),
+        ] {
+            assert_eq!(
+                fs::read_to_string(new.join(name)).unwrap(),
+                contents,
+                "{name}"
+            );
+        }
+        assert_eq!(report.moved.len(), 4);
+        for stays in [
+            "alien.resurrection.srt",
+            "alien-poster.jpg",
+            "aliens.mkv",
+            "Heat (1995)/Heat (1995).mkv",
+        ] {
+            assert!(root.join(stays).is_file(), "{stays} was moved");
+        }
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_loose_film_never_replaces_what_is_filed_under_the_new_name() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let file = root.join("alien.mkv");
+        write(&file, "film");
+        let there = root.join("Alien (1979) [tmdbid-348]/Alien (1979) [tmdbid-348].mkv");
+        write(&there, "filed already");
+
+        let report = apply(&plan_loose_film(root, &file, &ALIEN));
+        assert!(report.moved.is_empty());
+        assert_eq!(report.left.len(), 1);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "film");
+        assert_eq!(fs::read_to_string(&there).unwrap(), "filed already");
+    }
+
+    #[test]
+    fn only_a_video_at_the_top_of_the_library_counts_as_loose() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write(&root.join("alien.mkv"), "film");
+        write(&root.join("alien.srt"), "subs");
+        write(&root.join("Heat (1995)/Heat (1995).mkv"), "filed");
+        assert!(is_loose_in(root, &root.join("alien.mkv")));
+        assert!(!is_loose_in(root, &root.join("alien.srt")));
+        assert!(!is_loose_in(
+            root,
+            &root.join("Heat (1995)/Heat (1995).mkv")
+        ));
+        assert!(!is_loose_in(root, &root.join("missing.mkv")));
+        assert!(!is_loose_in(root, &root.join("Heat (1995)/../alien.srt")));
+    }
 
     #[test]
     fn a_film_folder_is_renamed_with_its_versions_subtitles_and_extras() {

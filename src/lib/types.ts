@@ -29,8 +29,10 @@ export type ReviewReason =
   | "several_features"
   | "tv"
   | "unknown_kind"
-  /** TMDB could not be reached or refused the key. */
+  /** TMDB could not be reached. */
   | "lookup_failed"
+  /** TMDB refused the key. */
+  | "tmdb_refused"
   /** Named as a film whose earlier disc is waiting for its next one. */
   | "next_part"
   /** A different file is already at the destination (`target`). */
@@ -293,6 +295,15 @@ export interface Status {
   drives?: DriveStatus[];
   /** MakeMKV said its key expired and has had no new one since. It may still be ripping. */
   makemkv_key_expired?: boolean;
+  /** TMDB refused the key when last asked, and no other key has been given since. */
+  tmdb_key_refused?: boolean;
+}
+
+/** What looking up again every rip TMDB couldn't be asked about came to. */
+export interface LookedUpAgain {
+  filed: number;
+  waiting: number;
+  missed: number;
 }
 
 export interface DriveStatus {

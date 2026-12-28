@@ -30,7 +30,11 @@
 //   setupoffline (setup with the films and TV folders on a network share that
 //   isn't connected; Reconnect brings it back), setuptv (setup where the films
 //   folder you choose has a TV folder beside it, offered for TV shows; in
-//   `setup` a Shows folder is offered instead, made only once confirmed)
+//   `setup` a Shows folder is offered instead, made only once confirmed),
+//   tmdbrefused (TMDB refused the saved key: two rips wait in review for it and
+//   one for a lookup that couldn't reach TMDB; entering a key without "bad" in
+//   it in Setup or Settings has them looked up again and filed),
+//   lookupfailed (two rips that couldn't reach TMDB, to look them all up again)
 // With `cuts` and `drivescuts`, `&also=` sets the offer up, its parts separated
 // by commas: `open` shows the list open, numbers tick those items from the
 // start (1 is the director's cut, 2 to 6 the bonus features: `&also=1,3`),
@@ -475,6 +479,38 @@ export function mockBackend(): Backend {
       ...jobs.filter((j) => j.id !== "r-ranger"),
     ];
   }
+  if (scene === "tmdbrefused" || scene === "lookupfailed") {
+    // Rips that waited because TMDB couldn't be asked about them.
+    const reason = scene === "tmdbrefused" ? "tmdb_refused" : "lookup_failed";
+    jobs = [
+      job("k-sherlock", 20 * 60, {
+        state: "needs_review",
+        review: reason,
+        label: "SHERLOCK_JR",
+        disc_name: "Sherlock Jr.",
+        titles: ripped("k-sherlock", [44.6]),
+      }),
+      job("k-cosmos", 70 * 60, {
+        state: "needs_review",
+        review: reason,
+        label: "COSMOS_LAUNDROMAT",
+        disc_name: "Cosmos Laundromat",
+        titles: ripped("k-cosmos", [12.1]),
+      }),
+      ...(scene === "tmdbrefused"
+        ? [
+            job("k-bunny", 26 * HOUR, {
+              state: "needs_review",
+              review: "lookup_failed",
+              label: "BIG_BUCK_BUNNY",
+              disc_name: "Big Buck Bunny",
+              titles: ripped("k-bunny", [9.9]),
+            }),
+          ]
+        : []),
+      ...jobs,
+    ];
+  }
   if (scene === "joined") {
     // A film that came on two discs: the second joined onto the first, then filed.
     jobs = [
@@ -498,6 +534,7 @@ export function mockBackend(): Backend {
     activity: { kind: "waiting_for_disc", tray_open: true },
     paused: false,
     drive: DRIVE,
+    tmdb_key_refused: scene === "tmdbrefused",
   };
 
   // As the app ranks them: the busiest drive's doings are the status's own.
@@ -957,6 +994,26 @@ export function mockBackend(): Backend {
     demoDiscs += 1;
     const f = [FILMS.general, FILMS.sintel, FILMS.elephants][turn] ?? FILMS.general;
     playDisc("scanning", turn === 1, f, `demo-${demoDiscs}`);
+  }
+
+  /** Look up again the rips that missed their lookup (or just `only`): Sherlock Jr. and Cosmos Laundromat are filed, any other still wants a look. */
+  function lookUpMissed(only?: string[]) {
+    const known: Record<string, Film> = { "k-sherlock": FILMS.sherlock, "k-cosmos": FILMS.cosmos };
+    const done = { filed: 0, waiting: 0, missed: 0 };
+    for (const j of jobs) {
+      if (j.state !== "needs_review" || (j.review !== "lookup_failed" && j.review !== "tmdb_refused")) continue;
+      if (only && !only.includes(j.id)) continue;
+      const f = known[j.id];
+      if (f) {
+        patchJob(j.id, { state: "moving", review: null, choice: choice(f), target: filedAt(f) });
+        setTimeout(() => patchJob(j.id, { state: "done", finished_at: Math.round(Date.now() / 1000) }), 1200);
+        done.filed += 1;
+      } else {
+        patchJob(j.id, { review: "no_match" });
+        done.waiting += 1;
+      }
+    }
+    return done;
   }
 
   switch (scene) {
@@ -1465,8 +1522,16 @@ export function mockBackend(): Backend {
     getSettings: () => later(settings),
     saveSettings(patch) {
       const next = { ...settings, ...patch } as Settings;
-      settings = { ...next, tmdb_credential: next.tmdb_credential?.trim() || null };
+      const newKey = next.tmdb_credential?.trim() || null;
+      const keyChanged = newKey != null && newKey !== settings.tmdb_credential;
+      settings = { ...next, tmdb_credential: newKey };
       afterSettings();
+      if (keyChanged) {
+        // A key TMDB accepted: the refusal is over, and what missed its lookup is looked up again.
+        status = { ...status, tmdb_key_refused: false };
+        emit({ type: "status", data: status });
+        setTimeout(() => void lookUpMissed(), 800);
+      }
       return later(settings);
     },
     preflight: () => later(preflight()),
@@ -1679,8 +1744,19 @@ export function mockBackend(): Backend {
       makemkvFound = true;
       return later(undefined);
     },
+    identifyAllAgain() {
+      if (status.tmdb_key_refused) return new Promise((_, reject) => setTimeout(() => reject("TMDB refused your key; enter a new one in Settings"), 600));
+      return new Promise((resolve) => setTimeout(() => resolve(lookUpMissed()), 900));
+    },
     identifyAgain(jobId) {
       const job = jobs.find((j) => j.id === jobId);
+      if (job && (job.review === "lookup_failed" || job.review === "tmdb_refused")) {
+        if (status.tmdb_key_refused) {
+          patchJob(jobId, { review: "tmdb_refused" });
+          return new Promise((_, reject) => setTimeout(() => reject("TMDB refused your key; enter a new one in Settings"), 600));
+        }
+        return later(lookUpMissed([jobId]).filed > 0, 600);
+      }
       if (job?.kind !== "tv") return later(false, 600);
       patchJob(jobId, {
         state: "moving",
@@ -1979,9 +2055,13 @@ export function mockBackend(): Backend {
       const q = query.trim().toLowerCase();
       return later(shows.filter((s) => s.name.toLowerCase().includes(q)), 400);
     },
-    refileFilm(folder, choice) {
+    refileFilm(folder, choice, file) {
       const name = `${choice.title}${choice.year ? ` (${choice.year})` : ""} [tmdbid-${choice.tmdb_id}]`;
-      return later({ new_folder: `${settings.movies_dir}/${name}`, moved: [{ from: folder, to: name }], left: [] }, 700);
+      const to = `${settings.movies_dir}/${name}`;
+      return later(
+        { new_folder: to, moved: [{ from: file ?? folder, to: file ? `${to}/${name}.mkv` : to }], left: [] },
+        700,
+      );
     },
     refileShow(folders) {
       return later({ new_folder: folders[0] ?? "", moved: [], left: [] }, 700);
@@ -2160,6 +2240,15 @@ export function mockBackend(): Backend {
           tmdb_id: null as unknown as number,
           // No height: a file the library could not read one from.
           files: [file(`${settings.movies_dir}/DVD_VIDEO/title_t00.mkv`, 104, 1, null)],
+          extras: 0,
+        });
+        // A film loose at the top of the films folder, with no folder of its own.
+        entries.push({
+          folder: settings.movies_dir,
+          title: "nosferatu",
+          year: null as unknown as number,
+          tmdb_id: null as unknown as number,
+          files: [file(`${settings.movies_dir}/nosferatu.mkv`, 94, 12)],
           extras: 0,
         });
       }

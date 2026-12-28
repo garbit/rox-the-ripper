@@ -10,6 +10,11 @@ export const TMDB_LOGIN = "https://www.themoviedb.org/login";
 export const MAKEMKV_BETA_KEY = "https://forum.makemkv.com/forum/viewtopic.php?t=1053";
 export const MAKEMKV_BUY = "https://www.makemkv.com/buy/";
 
+/** Said wherever the key is shown once TMDB has refused it. */
+export const TMDB_REFUSED = "TMDB refused your key";
+export const TMDB_REFUSED_DETAIL =
+  "Discs are still ripped, but nothing can be looked up, so each one waits in review. Copy the API Read Access Token from TMDB's API page again and enter it here: once TMDB accepts it, every rip that waited is looked up again by itself.";
+
 /** Said when Reconnect found a library folder still out of reach. */
 export const RECONNECT_FAILED =
   "Couldn't reconnect. Check the drive is plugged in or the NAS is switched on; a share RoxTheRipper hasn't used before has to be connected in Finder first (Go, then Connect to Server).";
@@ -31,6 +36,8 @@ export function reviewHeadline(reason: ReviewReason | null): string {
       return "Can't tell a film from episodes";
     case "lookup_failed":
       return "Couldn't reach TMDB";
+    case "tmdb_refused":
+      return "TMDB refused your key";
     case "conflict":
       return "A different file is already there";
     case "next_part":
@@ -57,7 +64,9 @@ export function reviewExplanation(job: Job): string {
     case "unknown_kind":
       return `RoxTheRipper couldn't tell whether this disc is a film or a set of episodes, so it ripped ${count === 1 ? "the title" : `the ${count} longest titles`}. Say which it is below, then name it.`;
     case "lookup_failed":
-      return "The disc was ripped, but TMDB couldn't be reached to look it up (no connection, or the key was refused). Search for the film below.";
+      return "The disc was ripped, but TMDB couldn't be reached to look it up. Once this computer is online, look it up again, or search for the film below.";
+    case "tmdb_refused":
+      return "The disc was ripped, but TMDB refused your key, so it couldn't be looked up. Enter a new key in Settings: once TMDB accepts it, every rip like this is looked up again by itself.";
     case "next_part":
       return "This disc was named as a film whose earlier disc is waiting here for its next one, so it wasn't filed as a film of its own. Join it on below. If it's really something else, pick the film it is.";
     case "conflict":

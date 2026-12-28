@@ -99,6 +99,17 @@ yourself drops out of the list.
 A disc read as a film that is really TV, or the other way round, can be
 switched in Needs review or while it copies.
 
+A disc ripped while TMDB couldn't be reached waits in Needs review too, and
+**Look them all up again** above the list looks up every such rip at once. If
+TMDB refuses your key, Setup, Settings and the sidebar say "TMDB refused your
+key". Discs are still ripped and wait in review; once you enter a key TMDB
+accepts, every rip that waited is looked up again by itself.
+
+On the Library page, **Wrong film? Change it** files a film under the film it
+really is. A film that sits loose in the films folder, with no folder of its
+own, is moved into a new folder named the usual way, with any subtitles named
+after it. Nothing already in the library is replaced.
+
 ## TV box sets
 
 The discs of a box set often share one label, and episodes of one length

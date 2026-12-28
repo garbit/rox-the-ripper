@@ -3,7 +3,7 @@ import { Icon } from "../components/Icon";
 import { MakemkvInstall, MakemkvKeyForm } from "../components/MakemkvSetup";
 import { TmdbGuide, TmdbKeyForm } from "../components/TmdbKeyForm";
 import { Banner, Page, PathText, useAction } from "../components/ui";
-import { blockerCopy, RECONNECT_FAILED } from "../lib/copy";
+import { blockerCopy, RECONNECT_FAILED, TMDB_REFUSED, TMDB_REFUSED_DETAIL } from "../lib/copy";
 import { useShowsSuggestion } from "../lib/showsSuggestion";
 import { useApp } from "../lib/store";
 import type { Check, CheckId, MediaServer, ShowsSuggestion } from "../lib/types";
@@ -276,23 +276,30 @@ export function Setup() {
           </Step>
         )}
 
-        {tmdb && (
-          <Step
-            mark={tmdb.status === "ok" ? "ok" : "todo"}
-            title={tmdb.status === "ok" ? "TMDB key saved" : "Add a TMDB key"}
-            actions={
-              tmdb.status === "ok" &&
-              !changingKey && (
-                <button type="button" className="btn" onClick={() => setChangingKey(true)}>
-                  Change key…
-                </button>
-              )
-            }
-          >
-            <p>The free film database RoxTheRipper uses to name discs. About five minutes.</p>
-            {tmdb.status !== "ok" && <TmdbGuide />}
-            {tmdb.status === "ok" && changingKey && <TmdbKeyForm onDone={() => setChangingKey(false)} />}
+        {tmdb && tmdb.status === "ok" && status.tmdb_key_refused ? (
+          <Step mark="todo" title={TMDB_REFUSED}>
+            <p>{TMDB_REFUSED_DETAIL}</p>
+            <TmdbKeyForm />
           </Step>
+        ) : (
+          tmdb && (
+            <Step
+              mark={tmdb.status === "ok" ? "ok" : "todo"}
+              title={tmdb.status === "ok" ? "TMDB key saved" : "Add a TMDB key"}
+              actions={
+                tmdb.status === "ok" &&
+                !changingKey && (
+                  <button type="button" className="btn" onClick={() => setChangingKey(true)}>
+                    Change key…
+                  </button>
+                )
+              }
+            >
+              <p>The free film database RoxTheRipper uses to name discs. About five minutes.</p>
+              {tmdb.status !== "ok" && <TmdbGuide />}
+              {tmdb.status === "ok" && changingKey && <TmdbKeyForm onDone={() => setChangingKey(false)} />}
+            </Step>
+          )
         )}
 
         {movies && shows && (

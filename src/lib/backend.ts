@@ -11,6 +11,7 @@ import type {
   IfFilmFiled,
   InTheWay,
   JoinOffer,
+  LookedUpAgain,
   OnTheBox,
   AppEvent,
   ApplyReport,
@@ -144,6 +145,8 @@ export interface Backend {
   joinHeld(jobId: string, titleId: number, heldId: string, fileNow: boolean): Promise<void>;
   /** Look a disc in review up again; resolves true if it could now be filed. */
   identifyAgain(jobId: string): Promise<boolean>;
+  /** Look up again every rip TMDB couldn't be asked about, filing each that is now certain. */
+  identifyAllAgain(): Promise<LookedUpAgain>;
   /**
    * Give the season and disc number read off a TV disc. For a disc still ripping it is used when
    * the copy ends; for one in review it is used now, and resolves true if the disc could be filed.
@@ -199,8 +202,11 @@ export interface Backend {
   reconnectLibraries(): Promise<boolean>;
   searchMovies(query: string): Promise<MovieSummary[]>;
   searchSeries(query: string): Promise<SeriesSummary[]>;
-  /** File a film folder already in the library as a different film. */
-  refileFilm(folder: string, choice: MovieChoice): Promise<RefileReport>;
+  /**
+   * File a film folder already in the library as a different film. With `file`, a film loose at the
+   * top of the films folder (`folder` is then the films folder), it moves into a folder of its own.
+   */
+  refileFilm(folder: string, choice: MovieChoice, file?: string): Promise<RefileReport>;
   /** File a show's folders as a different series (or the same, to add episode names). */
   refileShow(folders: string[], seriesId: number): Promise<RefileReport>;
   /** Where a film would be filed, as a full path. */
@@ -308,6 +314,7 @@ async function tauriBackend(): Promise<Backend> {
     ripAgain: (drive) => invoke("rip_again", { drive: drive ?? null }),
     checkAgain: () => invoke("check_again"),
     identifyAgain: (jobId) => invoke("identify_again", { jobId }),
+    identifyAllAgain: () => invoke("identify_all_again"),
     sayWhatTheBoxSays: (jobId, said) => invoke("say_what_the_box_says", { jobId, said }),
     placeBySubtitles: (jobId, seriesId, season) => invoke("place_by_subtitles", { jobId, seriesId, season }),
     subtitleAllowance: () => invoke("subtitle_allowance"),
@@ -338,7 +345,7 @@ async function tauriBackend(): Promise<Backend> {
     reconnectLibraries: () => invoke("reconnect_libraries"),
     searchMovies: (query) => invoke("search_movies", { query }),
     searchSeries: (query) => invoke("search_series", { query }),
-    refileFilm: (folder, choice) => invoke("refile_film", { folder, choice }),
+    refileFilm: (folder, choice, file) => invoke("refile_film", { folder, choice, file: file ?? null }),
     refileShow: (folders, seriesId) => invoke("refile_show", { folders, seriesId }),
     movieTarget: (choice) => invoke("movie_target", { choice }),
     organisePreview(dir, onStep) {

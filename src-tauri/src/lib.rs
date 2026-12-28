@@ -16,8 +16,8 @@ use rox_core::identify::opensubtitles::Allowance;
 use rox_core::identify::{Metadata, MetadataError, MovieSummary, SeriesSummary, TvMetadata};
 use rox_core::jobs::{
     AppPaths, Engine, EpisodeAnswer, Event, FiledEpisode, Host, IfFiled, IfFilmFiled, InTheWay,
-    JoinOffer, MovieChoice, Notice, NoticeKind, OnTheBox, Options, Preflight, ShowsSuggestion,
-    Snapshot, SystemHost, ignore_dvd_autoplay, preflight,
+    JoinOffer, LookedUpAgain, MovieChoice, Notice, NoticeKind, OnTheBox, Options, Preflight,
+    ShowsSuggestion, Snapshot, SystemHost, ignore_dvd_autoplay, preflight,
 };
 use rox_core::legal;
 use rox_core::library::catalogue::{
@@ -505,10 +505,14 @@ async fn test_tmdb(app: State<'_, App>, credential: String) -> CommandResult<()>
     };
     let tmdb = SystemHost.metadata(&settings).map_err(text)?;
     // Any authorised request proves the key; what comes back does not matter.
-    tmdb.search_movies("Casablanca", None)
-        .await
-        .map(|_| ())
-        .map_err(text)
+    tmdb.search_movies("Casablanca", None).await.map_err(text)?;
+    // The key saved already, refused before, is taken now: saving it again
+    // changes nothing, so the rips it was refused for are looked up from here.
+    let tested = settings.tmdb_credential.as_deref().map(str::trim);
+    if tested.is_some() && app.engine.settings().tmdb_credential.as_deref() == tested {
+        app.engine.tmdb_key_accepted();
+    }
+    Ok(())
 }
 
 /// Check a Jellyfin address and API key. Returns the server's name.
@@ -923,6 +927,13 @@ async fn identify_again(app: State<'_, App>, job_id: String) -> CommandResult<bo
         .map_err(text)
 }
 
+/// Look up again every rip TMDB could not be asked about, filing each that
+/// is now certain.
+#[tauri::command]
+async fn identify_all_again(app: State<'_, App>) -> CommandResult<LookedUpAgain> {
+    app.engine.identify_all_again(&app.host).await.map_err(text)
+}
+
 #[tauri::command]
 fn choose_during_rip(
     app: State<'_, App>,
@@ -1057,24 +1068,34 @@ async fn search_series(app: State<'_, App>, query: String) -> CommandResult<Vec<
 }
 
 /// File a film already in the library as a different film: its folder and
-/// everything in it take the new film's name.
+/// everything in it take the new film's name. With `file`, a film loose at
+/// the top of the films folder (where `folder` is the films folder itself),
+/// it is moved into a folder of its own under the new name instead.
 #[tauri::command]
 async fn refile_film(
     app: State<'_, App>,
     folder: PathBuf,
+    file: Option<PathBuf>,
     choice: MovieChoice,
 ) -> CommandResult<RefileReport> {
     if app.engine.is_filing() {
         return Err("A rip is being filed into the library. Try again once it is done.".into());
     }
     let settings = app.engine.settings();
-    if !refile::is_inside(&settings.movies_dir, &folder) {
-        return Err("That folder is not in the films library.".into());
+    match &file {
+        Some(file) if !refile::is_loose_in(&settings.movies_dir, file) => {
+            return Err("That file is not loose in the films library.".into());
+        }
+        None if !refile::is_inside(&settings.movies_dir, &folder) => {
+            return Err("That folder is not in the films library.".into());
+        }
+        _ => {}
     }
     let root = settings.movies_dir.clone();
     let server = settings.media_server;
     let film = choice.clone();
     let old = folder.clone();
+    let loose = file.clone();
     let report = tauri::async_runtime::spawn_blocking(move || {
         let name = MovieName {
             title: &film.title,
@@ -1082,11 +1103,21 @@ async fn refile_film(
             tmdb_id: film.tmdb_id,
             server,
         };
-        refile::apply(&refile::plan_film(&root, &old, &name))
+        let plan = match &loose {
+            Some(file) => refile::plan_loose_film(&root, file, &name),
+            None => refile::plan_film(&root, &old, &name),
+        };
+        refile::apply(&plan)
     })
     .await
     .map_err(text)?;
-    app.engine.refiled(&report, &[folder], Some(choice), None);
+    // A loose file emptied no folder: the films folder itself stays.
+    let emptied = if file.is_some() {
+        Vec::new()
+    } else {
+        vec![folder]
+    };
+    app.engine.refiled(&report, &emptied, Some(choice), None);
     Ok(report)
 }
 
@@ -1903,6 +1934,7 @@ pub fn run() {
             can_join,
             join_held,
             identify_again,
+            identify_all_again,
             choose_during_rip,
             doubt_match,
             also_copy,

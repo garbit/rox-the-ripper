@@ -78,8 +78,10 @@ pub enum ReviewReason {
     Tv,
     /// Could not tell a film from a set of episodes.
     UnknownKind,
-    /// TMDB could not be reached or refused the key.
+    /// TMDB could not be reached.
     LookupFailed,
+    /// TMDB refused the key it was asked with.
+    TmdbRefused,
     /// A different file is already at the destination.
     Conflict,
     /// Named as a film whose earlier disc is waiting in staging for its
@@ -611,6 +613,10 @@ pub struct Status {
     /// since. It may still be ripping: see `activity` for whether it is.
     #[serde(default)]
     pub makemkv_key_expired: bool,
+    /// TMDB refused the key when it was last asked, and no other key has
+    /// been given since. Rips are still made; they wait in review.
+    #[serde(default)]
+    pub tmdb_key_refused: bool,
 }
 
 /// One drive and what it is doing.
@@ -628,6 +634,7 @@ impl Default for Status {
             drive: None,
             drives: Vec::new(),
             makemkv_key_expired: false,
+            tmdb_key_refused: false,
         }
     }
 }

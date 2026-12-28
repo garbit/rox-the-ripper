@@ -765,10 +765,12 @@ function refiled(report: RefileReport): string {
  * and its folder and every file in it take that film's name.
  */
 function ChangeFilm({ film, onChanged }: { film: FilmEntry; onChanged: (message: string) => void }) {
-  const { backend } = useApp();
+  const { backend, state } = useApp();
   const action = useAction();
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<MovieChoice | null>(null);
+  // A film loose at the top of the films folder, with no folder of its own.
+  const loose = film.folder === state.settings.movies_dir ? film.files[0]?.path : undefined;
   if (!open) {
     return (
       <button type="button" className="btn btn--sm btn--quiet libdetail__change" onClick={() => setOpen(true)}>
@@ -779,23 +781,30 @@ function ChangeFilm({ film, onChanged }: { film: FilmEntry; onChanged: (message:
   const apply = () =>
     void action.run(async () => {
       if (!picked) return;
-      const report = await backend.refileFilm(film.folder, picked);
+      const report = await backend.refileFilm(film.folder, picked, loose);
       onChanged(refiled(report));
     });
   return (
     <section className="libdetail__changer">
       <h3>Which film is it really?</h3>
       <FilmPicker candidates={[]} initialQuery={film.title} picked={picked} onPick={setPicked} limit={6} />
-      {picked && (
-        <p className="muted">
-          The folder and its {plural(film.files.length + film.extras, "file")} will be renamed to{" "}
-          {picked.title}
-          {picked.year ? ` (${picked.year})` : ""}. Nothing already in the library is replaced.
-        </p>
-      )}
+      {picked &&
+        (loose ? (
+          <p className="muted">
+            The file and any subtitles named after it will be moved into a new folder, {picked.title}
+            {picked.year ? ` (${picked.year})` : ""}, in your films folder. Nothing already in the library is
+            replaced.
+          </p>
+        ) : (
+          <p className="muted">
+            The folder and its {plural(film.files.length + film.extras, "file")} will be renamed to{" "}
+            {picked.title}
+            {picked.year ? ` (${picked.year})` : ""}. Nothing already in the library is replaced.
+          </p>
+        ))}
       <div className="libdetail__changer-actions">
         <button type="button" className="btn btn--sm btn--primary" disabled={!picked || action.busy} onClick={apply}>
-          {action.busy ? "Renaming…" : "Rename"}
+          {action.busy ? (loose ? "Moving…" : "Renaming…") : loose ? "Move" : "Rename"}
         </button>
         <button type="button" className="btn btn--sm btn--quiet" onClick={() => setOpen(false)}>
           Cancel

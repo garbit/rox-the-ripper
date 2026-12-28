@@ -136,6 +136,42 @@ impl Metadata for Broken {
     }
 }
 
+/// Metadata source that cannot be reached: every call fails as a network
+/// error would, where [`Broken`] has the key refused.
+pub(crate) struct Offline;
+
+fn offline<T>() -> Result<T, MetadataError> {
+    Err(MetadataError::Network("no connection".to_owned()))
+}
+
+impl Metadata for Offline {
+    async fn search_movies(
+        &self,
+        _: &str,
+        _: Option<u32>,
+    ) -> Result<Vec<MovieSummary>, MetadataError> {
+        offline()
+    }
+
+    async fn movie(&self, _: u64) -> Result<MovieDetails, MetadataError> {
+        offline()
+    }
+}
+
+impl TvMetadata for Offline {
+    async fn search_tv(&self, _: &str) -> Result<Vec<SeriesSummary>, MetadataError> {
+        offline()
+    }
+
+    async fn series(&self, _: u64) -> Result<SeriesDetails, MetadataError> {
+        offline()
+    }
+
+    async fn season(&self, _: u64, _: u32) -> Result<Season, MetadataError> {
+        offline()
+    }
+}
+
 /// Canned TV metadata.
 #[derive(Default)]
 pub(crate) struct FakeTv {

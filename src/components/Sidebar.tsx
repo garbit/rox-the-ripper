@@ -1,3 +1,4 @@
+import { TMDB_REFUSED } from "../lib/copy";
 import { jobName, percent } from "../lib/format";
 import { reviewQueue, useApp, type View } from "../lib/store";
 import type { Job, Progress, Status } from "../lib/types";
@@ -128,7 +129,8 @@ export function Sidebar() {
   const { state, view, go, update } = useApp();
   const updating = updateLine(update);
   const waiting = reviewQueue(state.jobs).length;
-  const setupNeeded = state.preflight != null && !state.preflight.ready;
+  const keyRefused = !!state.status.tmdb_key_refused;
+  const setupNeeded = (state.preflight != null && !state.preflight.ready) || keyRefused;
 
   const { activity } = state.status;
   const job = activity.kind === "working" ? state.jobs.find((j) => j.id === activity.job_id) : undefined;
@@ -152,7 +154,12 @@ export function Sidebar() {
           </span>
         )}
         {item.view === "setup" && setupNeeded && (
-          <span className="nav__dot" role="img" aria-label="needs attention" />
+          <span
+            className="nav__dot"
+            role="img"
+            aria-label={keyRefused ? TMDB_REFUSED : "needs attention"}
+            title={keyRefused ? TMDB_REFUSED : undefined}
+          />
         )}
       </button>
     </li>
@@ -173,6 +180,12 @@ export function Sidebar() {
         <button type="button" className="now now--update" onClick={() => go("about")} title="Go to About">
           <Icon name="download" size={13} />
           <span className="now__text">{updating}</span>
+        </button>
+      )}
+      {keyRefused && (
+        <button type="button" className="now now--attention now--key" onClick={() => go("setup")} title="Go to Setup">
+          <span className="now__light" aria-hidden="true" />
+          <span className="now__text">{TMDB_REFUSED}</span>
         </button>
       )}
       {filing && (

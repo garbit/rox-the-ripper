@@ -810,6 +810,7 @@ fn print_report(report: &DiscReport) {
                     "the disc has more than one feature-length title".to_owned()
                 }
                 ReviewReason::LookupFailed { detail } => format!("the lookup failed ({detail})"),
+                ReviewReason::KeyRefused => "TMDB refused the key".to_owned(),
                 ReviewReason::DestinationExists { path } => {
                     format!("a file is already at {}", path.display())
                 }
