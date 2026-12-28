@@ -313,6 +313,10 @@ pub struct Job {
     pub choice: Option<MovieChoice>,
     pub review: Option<ReviewReason>,
     pub error: Option<String>,
+    /// What MakeMKV said about the `error`, as written, where the sentence
+    /// leaves it out. Shown in History for the curious and for bug reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_detail: Option<String>,
     /// This job's own folder inside the staging folder.
     pub staging_dir: PathBuf,
     /// Where the file ended up (or, for a conflict, where it would have gone).
@@ -428,6 +432,7 @@ impl Job {
             choice: None,
             review: None,
             error: None,
+            error_detail: None,
             staging_dir,
             target: None,
             note: None,

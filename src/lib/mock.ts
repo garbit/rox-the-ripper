@@ -308,6 +308,14 @@ function history(): Job[] {
         "The ripped file runs for 0:41:12 but the disc said 1:35:40, so the rip is incomplete.",
       finished_at: NOW - DAY - HOUR,
     }),
+    job("f-stalled", DAY + 3 * HOUR, {
+      state: "failed",
+      label: "METROPOLIS",
+      disc_name: "Metropolis",
+      error: "MakeMKV made no progress for 10 minutes, so it was stopped.",
+      error_detail: 'during "Saving all titles to MKV files", step "Saving to MKV file" at 41%; MakeMKV last said "Error \'Scsi error - MEDIUM ERROR:L-EC UNCORRECTABLE ERROR\' occurred while reading \'/VIDEO_TS/VTS_02_1.VOB\' at offset \'1077411840\'"',
+      finished_at: NOW - DAY - 3 * HOUR,
+    }),
     done("h-cosmos", DAY + 4 * HOUR, FILMS.cosmos),
     job("c-stopped", DAY + 5 * HOUR, {
       state: "cancelled",

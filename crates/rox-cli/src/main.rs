@@ -852,7 +852,7 @@ fn print_report(report: &DiscReport) {
     }
     for failed in &report.failed_titles {
         println!(
-            "Title {} could not be ripped and is missing: {}",
+            "Title {} could not be ripped and is missing. {}",
             failed.title, failed.detail
         );
     }

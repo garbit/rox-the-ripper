@@ -748,7 +748,9 @@ struct LetGo {
 /// Why a disc's trip through the pipeline ended early.
 enum Stop {
     Cancelled,
-    Failed(String),
+    /// What went wrong in a sentence, and what MakeMKV said about it, as
+    /// written, where the sentence leaves that out.
+    Failed(String, Option<String>),
     /// MakeMKV would not read the disc, and will not until a person acts.
     Refused(Blocker),
     /// The staging folder has no room for the rip. Nothing is wrong with the
@@ -762,7 +764,7 @@ impl From<makemkv::Error> for Stop {
             makemkv::Error::Cancelled => Self::Cancelled,
             other => match refusal_blocker(&other) {
                 Some(blocker) => Self::Refused(blocker),
-                None => Self::Failed(other.to_string()),
+                None => Self::Failed(other.to_string(), other.detail()),
             },
         }
     }
@@ -794,12 +796,15 @@ impl Stop {
     fn from_pipeline(error: PipelineError, settings: &Settings) -> Self {
         match error {
             PipelineError::Scan(source) | PipelineError::Rip { source, .. } => source.into(),
-            PipelineError::NothingToRip => Self::Failed(format!(
-                "MakeMKV found nothing on this disc that runs for at least {} seconds.",
-                settings.min_length_secs
-            )),
+            PipelineError::NothingToRip => Self::Failed(
+                format!(
+                    "MakeMKV found nothing on this disc that runs for at least {} seconds.",
+                    settings.min_length_secs
+                ),
+                None,
+            ),
             PipelineError::Verify { detail, .. } => {
-                Self::Failed(format!("The rip is incomplete: {detail}."))
+                Self::Failed(format!("The rip is incomplete: {detail}."), None)
             }
             PipelineError::NoRoom { needed, free } => Self::NoRoom(format!(
                 "There is not enough room in the staging folder ({}) to rip this disc: it needs about {} and {} is free. Make some room, then rip the disc again.",
@@ -813,7 +818,14 @@ impl Stop {
                 settings.staging_dir.display(),
                 volume.display(),
             )),
-            other => Self::Failed(other.to_string()),
+            PipelineError::File(error) => Self::Failed(
+                "The rip could not be filed.".to_owned(),
+                Some(error.to_string()),
+            ),
+            PipelineError::Io(error) => Self::Failed(
+                "The staging folder could not be read or written.".to_owned(),
+                Some(error.to_string()),
+            ),
         }
     }
 }
@@ -1494,6 +1506,7 @@ impl Engine {
             job.review = None;
             job.target = None;
             job.error = None;
+            job.error_detail = None;
             // Named afresh, so whatever was in the way of the old name and
             // what was said about it no longer apply. Nor does the list of
             // what else the disc holds: it was drawn up for the old name,
@@ -1601,6 +1614,7 @@ impl Engine {
             job.state = JobState::Done;
             job.review = None;
             job.error = None;
+            job.error_detail = None;
             job.target = None;
             job.finished_at = Some(unix_now());
             job.joined = true;
@@ -1723,6 +1737,7 @@ impl Engine {
                 job.state = JobState::Moving;
                 job.review = None;
                 job.error = None;
+                job.error_detail = None;
             }
             (job.clone(), file_now)
         };
@@ -1796,6 +1811,7 @@ impl Engine {
             job.state = JobState::Done;
             job.review = None;
             job.error = None;
+            job.error_detail = None;
             job.target = Some(film.clone());
             job.finished_at = Some(unix_now());
             job.joined = true;
@@ -3034,6 +3050,7 @@ impl Engine {
             change(job);
             job.review = None;
             job.error = None;
+            job.error_detail = None;
             job.state = JobState::Moving;
         });
         for file in leftovers {
@@ -3445,6 +3462,7 @@ impl Engine {
                     .map(|(_, path)| path.clone());
                 job.state = JobState::Done;
                 job.error = None;
+                job.error_detail = None;
                 job.note = Some(if film.is_some() {
                     "The film is filed. What else was copied from its disc was discarded."
                         .to_owned()
@@ -3597,6 +3615,7 @@ impl Engine {
             }
             job.state = JobState::Moving;
             job.error = None;
+            job.error_detail = None;
             job.finished_at = None;
             job.clone()
         };
@@ -4717,7 +4736,7 @@ impl Engine {
             // The app is closing mid-rip. Leave the tray alone; the disc is
             // ripped afresh next time. A rip that had just finished is kept
             // and dealt with below like any other.
-            self.end_without_files(&id, JobState::Interrupted, None);
+            self.end_without_files(&id, JobState::Interrupted, None, None);
             self.lock().busy.remove(&drive.index);
             return;
         }
@@ -4730,6 +4749,7 @@ impl Engine {
                 &id,
                 JobState::Failed,
                 Some(refusal_text(blocker).to_owned()),
+                None,
             );
             {
                 let mut shared = self.lock();
@@ -4864,10 +4884,19 @@ impl Engine {
                     job_id: Some(id.clone()),
                 });
             }
-            Err(Stop::Cancelled) => self.end_without_files(&id, JobState::Cancelled, None),
+            Err(Stop::Cancelled) => self.end_without_files(&id, JobState::Cancelled, None, None),
             Err(Stop::Refused(_)) => unreachable!("dealt with above"),
-            Err(Stop::Failed(message) | Stop::NoRoom(message)) => {
-                self.end_without_files(&id, JobState::Failed, Some(message.clone()));
+            Err(Stop::Failed(message, said)) => {
+                self.end_without_files(&id, JobState::Failed, Some(message.clone()), said);
+                notice = self.job(&id).map(|job| Notice {
+                    kind: NoticeKind::Failed,
+                    title: format!("Could not rip {}", job.display_name()),
+                    body: message,
+                    job_id: Some(id.clone()),
+                });
+            }
+            Err(Stop::NoRoom(message)) => {
+                self.end_without_files(&id, JobState::Failed, Some(message.clone()), None);
                 notice = self.job(&id).map(|job| Notice {
                     kind: NoticeKind::Failed,
                     title: format!("Could not rip {}", job.display_name()),
@@ -5339,13 +5368,16 @@ impl Engine {
                 .zip(&files)
                 .any(|(title, file)| Some(*title) == main && file.is_none());
         if film_missing {
-            let detail = failed
+            let (detail, said) = failed
                 .iter()
                 .find(|f| Some(f.title) == main)
-                .map_or_else(String::new, |f| f.detail.clone());
-            return Err(Stop::Failed(format!(
-                "The film itself could not be ripped: {detail}"
-            )));
+                .map_or_else(Default::default, |f| (f.detail.clone(), f.said.clone()));
+            return Err(Stop::Failed(
+                format!("The film itself could not be ripped. {detail}")
+                    .trim_end()
+                    .to_owned(),
+                said,
+            ));
         }
         // Recorded at once and not when the disc is done with: what is
         // copied after this must not cost the film, also when the app closes
@@ -5479,7 +5511,7 @@ impl Engine {
                     carry_on = error.concerns_one_title();
                     let _ = fs::remove_dir_all(staging.join(pipeline::ALL_TITLES_DIR));
                     let detail = match Stop::from_pipeline(error, settings) {
-                        Stop::Failed(detail) | Stop::NoRoom(detail) => detail,
+                        Stop::Failed(detail, _) | Stop::NoRoom(detail) => detail,
                         Stop::Refused(blocker) => refusal_text(blocker).to_owned(),
                         Stop::Cancelled => String::new(),
                     };
@@ -5675,7 +5707,14 @@ impl Engine {
     }
 
     /// Mark a job as over with nothing to show for it, removing partial files.
-    fn end_without_files(&self, id: &str, state: JobState, error: Option<String>) {
+    /// `said` is what MakeMKV said about the `error`, as written.
+    fn end_without_files(
+        &self,
+        id: &str,
+        state: JobState,
+        error: Option<String>,
+        said: Option<String>,
+    ) {
         self.update_job(id, |job| {
             remove_job_files(job);
             for title in &mut job.titles {
@@ -5685,6 +5724,7 @@ impl Engine {
             withdraw_offer(job);
             job.state = state;
             job.error = error;
+            job.error_detail = said;
             job.finished_at = Some(unix_now());
         });
     }
@@ -5930,7 +5970,7 @@ impl Engine {
         };
         let Some(files) = complete.filter(|files| !files.is_empty()) else {
             // Short or missing: the disc is ripped again if it is still in.
-            self.end_without_files(id, JobState::Interrupted, None);
+            self.end_without_files(id, JobState::Interrupted, None, None);
             return;
         };
         // What was being copied after the film when the app closed.
@@ -11238,6 +11278,27 @@ fi
             assert!(failed.error.unwrap().contains("unplug the drive"));
             let calls = fs::read_to_string(bench.tools().join("calls")).unwrap();
             assert_eq!(calls.matches("info disc").count(), 2, "{calls}");
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_film_makemkv_could_not_copy_fails_in_a_sentence_keeping_what_makemkv_said() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| fs::write(tools.join("fail-title-0"), "").unwrap(),
+            );
+            let failed = bench.job_in(JobState::Failed).await;
+            assert_eq!(
+                failed.error.as_deref(),
+                Some("MakeMKV could not copy this title.")
+            );
+            assert_eq!(
+                failed.error_detail.as_deref(),
+                Some("Failed to save title to file")
+            );
             bench.engine.shutdown();
         }
 

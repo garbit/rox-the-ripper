@@ -195,6 +195,10 @@ failed with their files still in staging, to file again or throw away. A rip
 that failed with nothing left in staging is listed under Everything only. **Open in Library** on a filed rip shows its film
 or show in the Library screen.
 
+A rip that failed says why in a sentence. Where MakeMKV said more than that,
+**What MakeMKV said** under it shows MakeMKV's own words, as written: useful
+when reporting a problem.
+
 ## Files you ripped earlier
 
 **Organise a folder** files a folder of existing rips. It shows a preview

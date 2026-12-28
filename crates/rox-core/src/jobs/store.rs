@@ -291,10 +291,14 @@ mod tests {
         assert_eq!(jobs[0].state, JobState::Done);
         assert_eq!(jobs[0].titles.len(), 1);
         assert!(jobs[0].also_on_disc.is_empty());
+        // Nor what MakeMKV said about a failure, from before that was kept.
+        assert_eq!(jobs[0].error_detail, None);
         // And it is written back without the list, as that build wrote it,
         // so a job list this build has saved still loads in that one.
         save(&path, &jobs).unwrap();
-        assert!(!fs::read_to_string(&path).unwrap().contains("also_on_disc"));
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("also_on_disc"));
+        assert!(!written.contains("error_detail"));
     }
 
     #[test]

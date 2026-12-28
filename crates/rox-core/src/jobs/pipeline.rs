@@ -667,8 +667,29 @@ impl PipelineError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FailedTitle {
     pub title: u32,
-    /// What went wrong, in words.
+    /// What went wrong, in a sentence.
     pub detail: String,
+    /// What MakeMKV said about it, as written, if the sentence leaves it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+}
+
+impl FailedTitle {
+    /// A title that could not be ripped for `error`.
+    fn new(title: u32, error: &PipelineError) -> Self {
+        let (detail, said) = match error {
+            PipelineError::Rip { source, .. } => (source.to_string(), source.detail()),
+            PipelineError::Verify { detail, .. } => {
+                (format!("The rip is incomplete: {detail}."), None)
+            }
+            other => (other.to_string(), None),
+        };
+        Self {
+            title,
+            detail,
+            said,
+        }
+    }
 }
 
 /// What a rip produced.
@@ -1376,7 +1397,8 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
             if let Some(why) = &disc_gone {
                 failed.push(FailedTitle {
                     title: title.id,
-                    detail: format!("not tried: {why}"),
+                    detail: format!("Not tried, because the disc stopped being read. {why}"),
+                    said: None,
                 });
                 continue;
             }
@@ -1407,7 +1429,10 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                         [file] => self.verify(title, file).map(|()| file.clone()),
                         files => Err(PipelineError::Verify {
                             title: title.id,
-                            detail: format!("expected one file, found {}", files.len()),
+                            detail: format!(
+                                "MakeMKV made {} files where one was expected",
+                                files.len()
+                            ),
                         }),
                     };
                     match checked {
@@ -1454,14 +1479,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
             };
             // Nothing half-written is left to be mistaken for a rip.
             let _ = std::fs::remove_dir_all(&out_dir);
-            failed.push(FailedTitle {
-                title: title.id,
-                detail: match &error {
-                    PipelineError::Rip { source, .. } => source.to_string(),
-                    PipelineError::Verify { detail, .. } => detail.clone(),
-                    other => other.to_string(),
-                },
-            });
+            failed.push(FailedTitle::new(title.id, &error));
             first_error.get_or_insert(error);
         }
         if done.iter().all(Option::is_none)
@@ -3178,6 +3196,7 @@ mod tests {
         let failed = vec![FailedTitle {
             title: 1,
             detail: "could not be read".into(),
+            said: None,
         }];
         let kept = stopped_part_way(
             3,

@@ -194,6 +194,12 @@ export function JobRow({
             {text}
           </div>
         )}
+        {showTiming && job.state === "failed" && job.error_detail && (
+          <details className="jobrow__said">
+            <summary>What MakeMKV said</summary>
+            <p>{job.error_detail}</p>
+          </details>
+        )}
         {timing && <div className="jobrow__timing">{timing}</div>}
       </div>
       <div className="jobrow__side">

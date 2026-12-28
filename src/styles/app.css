@@ -688,6 +688,25 @@
   user-select: text;
 }
 
+.jobrow__said {
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.jobrow__said summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.jobrow__said p {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 .jobrow__side {
   display: flex;
   align-items: center;

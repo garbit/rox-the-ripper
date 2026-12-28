@@ -31,45 +31,108 @@ const RIP_STALL: Duration = Duration::from_secs(600);
 /// step is silent and has taken eight minutes on a healthy drive.
 const DECRYPT_STALL: Duration = Duration::from_secs(30 * 60);
 
+/// What went wrong with `makemkvcon`, each in a complete sentence that can
+/// be shown as it is. What MakeMKV itself said, where it is not part of the
+/// sentence, is kept apart (see [`Error::detail`]).
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("makemkvcon was not found at {0}")]
+    #[error("MakeMKV could not be found at {0}.")]
     NotFound(PathBuf),
-    #[error("could not start makemkvcon: {0}")]
+    #[error("MakeMKV could not be started.")]
     Spawn(#[source] std::io::Error),
-    #[error("I/O error while talking to makemkvcon: {0}")]
+    #[error("The app lost touch with MakeMKV while it was working.")]
     Io(#[from] std::io::Error),
-    #[error(
-        "MakeMKV's evaluation period has expired; register MakeMKV or install the current version"
-    )]
+    #[error("MakeMKV's trial has run out. Give MakeMKV a key, or install the current version.")]
     EvaluationExpired,
-    #[error("MakeMKV's key has expired; give MakeMKV a new key")]
+    #[error("MakeMKV's key has expired. Give MakeMKV a new key.")]
     KeyExpired,
-    #[error("this MakeMKV version is too old; install the current version")]
+    #[error("This copy of MakeMKV is too old. Install the current version.")]
     VersionTooOld,
-    #[error("MakeMKV could not read this disc. It may be dirty, scratched or upside down.{}", .0.as_ref().map(|d| format!(" MakeMKV said: {d}.")).unwrap_or_default())]
+    #[error("MakeMKV could not read this disc. It may be dirty, scratched or upside down.{}", said(.0.as_deref()))]
     OpenFailed(Option<String>),
     #[error(
-        "The drive would not unlock this disc. This is often the drive itself getting stuck: take the disc out, unplug the drive, plug it back in and try again. If it still fails every time, the disc may be from a different region than the drive is set to"
+        "The drive would not unlock this disc. This is often the drive itself getting stuck: take the disc out, unplug the drive, plug it back in and try again. If it still fails every time, the disc may be from a different region than the drive is set to."
     )]
     DiscLocked,
     #[error(
-        "Another program is using the drive (another copy of RoxTheRipper, or MakeMKV itself). Close it and try again"
+        "Another program is using the drive (another copy of Rox the Ripper, or MakeMKV itself). Close it and try again."
     )]
     DriveBusy,
-    #[error("rip failed: {saved} saved, {failed} failed{}", .detail.as_ref().map(|d| format!(" ({d})")).unwrap_or_default())]
+    /// `detail` is the last thing MakeMKV said about it.
+    #[error("{}", rip_failed_text(*.saved, *.failed))]
     RipFailed {
         saved: u32,
         failed: u32,
         detail: Option<String>,
     },
     /// The second part is what MakeMKV was doing and last said, if anything.
-    #[error("makemkvcon made no progress for {} seconds and was stopped{}", .0.as_secs(), .1.as_ref().map(|d| format!(" ({d})")).unwrap_or_default())]
+    #[error("MakeMKV made no progress for {}, so it was stopped.", how_long(*.0))]
     Stalled(Duration, Option<String>),
-    #[error("cancelled")]
+    #[error("The copy was stopped.")]
     Cancelled,
-    #[error("{0}")]
-    Registration(String),
+    /// What MakeMKV replied, if anything.
+    #[error("MakeMKV did not accept the key.{}", said(.0.as_deref()))]
+    Registration(Option<String>),
+}
+
+impl Error {
+    /// What MakeMKV or the system said about it, as written, where the
+    /// sentence does not already say it: for the curious, and for a bug
+    /// report.
+    pub fn detail(&self) -> Option<String> {
+        match self {
+            Self::Spawn(error) | Self::Io(error) => Some(error.to_string()),
+            Self::RipFailed { detail, .. } | Self::Stalled(_, detail) => detail.clone(),
+            _ => None,
+        }
+    }
+}
+
+/// `" MakeMKV said: …."` for what MakeMKV said, or nothing.
+fn said(text: Option<&str>) -> String {
+    match text.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(text) => format!(" MakeMKV said: {}.", text.trim_end_matches('.')),
+        None => String::new(),
+    }
+}
+
+/// A failed copy in words, from MakeMKV's count of titles saved and failed.
+fn rip_failed_text(saved: u32, failed: u32) -> String {
+    let titles = |n: u32| {
+        if n == 1 {
+            "1 title".to_owned()
+        } else {
+            format!("{n} titles")
+        }
+    };
+    if saved == 0 {
+        if failed > 1 {
+            format!("MakeMKV could not copy any of the {failed} titles.")
+        } else {
+            "MakeMKV could not copy this title.".to_owned()
+        }
+    } else {
+        format!(
+            "MakeMKV copied {} but could not copy {}.",
+            titles(saved),
+            if failed == 0 {
+                "the rest".to_owned()
+            } else {
+                titles(failed)
+            }
+        )
+    }
+}
+
+/// `"10 minutes"`, `"1 minute"` or `"45 seconds"`.
+fn how_long(duration: Duration) -> String {
+    let secs = duration.as_secs();
+    let (n, unit) = if secs >= 60 && secs.is_multiple_of(60) {
+        (secs / 60, "minute")
+    } else {
+        (secs, "second")
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
 /// What to read from.
@@ -646,9 +709,7 @@ impl MakeMkv {
         }
         let said = String::from_utf8_lossy(&output.stdout);
         let said = said.lines().map(str::trim).find(|l| !l.is_empty());
-        Err(Error::Registration(
-            said.unwrap_or("MakeMKV did not accept the key").to_owned(),
-        ))
+        Err(Error::Registration(said.map(str::to_owned)))
     }
 
     fn min_length_arg(&self) -> OsString {
@@ -1036,6 +1097,77 @@ mod tests {
     }
 
     #[test]
+    fn every_error_is_a_complete_sentence() {
+        let io = || std::io::Error::other("broken pipe");
+        let said = Some("Failed to save title 1 to file /tmp/t01.mkv".to_owned());
+        let errors = [
+            Error::NotFound("/Applications/MakeMKV.app".into()),
+            Error::Spawn(io()),
+            Error::Io(io()),
+            Error::EvaluationExpired,
+            Error::KeyExpired,
+            Error::VersionTooOld,
+            Error::OpenFailed(None),
+            Error::OpenFailed(Some("Failed to open disc.".into())),
+            Error::DiscLocked,
+            Error::DriveBusy,
+            Error::RipFailed {
+                saved: 0,
+                failed: 1,
+                detail: said.clone(),
+            },
+            Error::RipFailed {
+                saved: 0,
+                failed: 0,
+                detail: None,
+            },
+            Error::RipFailed {
+                saved: 2,
+                failed: 1,
+                detail: None,
+            },
+            Error::RipFailed {
+                saved: 0,
+                failed: 3,
+                detail: None,
+            },
+            Error::Stalled(Duration::from_secs(600), Some("during \"Saving\"".into())),
+            Error::Stalled(Duration::from_secs(60), None),
+            Error::Stalled(Duration::from_millis(1800), None),
+            Error::Cancelled,
+            Error::Registration(None),
+            Error::Registration(Some("Key is invalid".into())),
+        ];
+        for error in &errors {
+            let text = error.to_string();
+            assert!(text.starts_with(char::is_uppercase), "{text}");
+            assert!(text.ends_with('.') && !text.ends_with(".."), "{text}");
+            assert!(!text.contains('\u{2014}'), "{text}");
+            assert!(!text.contains("makemkvcon"), "{text}");
+            // What MakeMKV said is kept apart, not lost.
+            if let Some(detail) = error.detail() {
+                assert!(!text.contains(&detail), "{text}");
+            }
+        }
+        assert_eq!(errors[10].to_string(), "MakeMKV could not copy this title.");
+        assert_eq!(errors[10].detail(), said);
+        assert_eq!(
+            errors[12].to_string(),
+            "MakeMKV copied 2 titles but could not copy 1 title."
+        );
+        assert_eq!(
+            errors[14].to_string(),
+            "MakeMKV made no progress for 10 minutes, so it was stopped."
+        );
+        assert_eq!(errors[14].detail().as_deref(), Some("during \"Saving\""));
+        assert_eq!(
+            errors[7].to_string(),
+            "MakeMKV could not read this disc. It may be dirty, scratched or upside down. MakeMKV said: Failed to open disc."
+        );
+        assert_eq!(errors[2].detail().as_deref(), Some("broken pipe"));
+    }
+
+    #[test]
     fn source_arguments() {
         assert_eq!(Source::Disc(0).to_arg(), "disc:0");
         assert_eq!(
@@ -1193,7 +1325,7 @@ echo 'MSG:5036,0,1,"Copy complete. 1 titles saved.","Copy complete. %1 titles sa
         let Err(error @ Error::Stalled(..)) = result else {
             panic!("{result:?}");
         };
-        let text = error.to_string();
+        let text = error.detail().unwrap_or_default();
         assert!(
             text.contains(r#"during "Scanning CD-ROM devices", step "Opening DVD disc" at 25%"#),
             "{text}"
