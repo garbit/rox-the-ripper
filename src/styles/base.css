@@ -18,8 +18,10 @@
   --line-strong: rgba(0, 0, 0, 0.17);
 
   --text: #1b1b1f;
-  --text-2: #5c5d66;
-  --text-3: #8b8c96;
+  /* --text-3 keeps at least 5:1 on every surface it sits on, a selected
+     or hovered row included; --text-2 stays a clear step darker. */
+  --text-2: #46474f;
+  --text-3: #595a63;
 
   --accent: #2f55d4;
   --accent-strong: #2748b8;
@@ -58,8 +60,8 @@
     --line-strong: rgba(255, 255, 255, 0.17);
 
     --text: #f1f1f4;
-    --text-2: #aaacb7;
-    --text-3: #777986;
+    --text-2: #c4c6d0;
+    --text-3: #acaeb9;
 
     --accent: #7f9bff;
     --accent-strong: #94abff;
