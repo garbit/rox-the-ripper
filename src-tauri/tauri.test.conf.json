@@ -2,5 +2,10 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "RoxTheRipper Test",
   "mainBinaryName": "rox-the-ripper-test",
-  "identifier": "com.roxtheripper.desktop.test"
+  "identifier": "com.roxtheripper.desktop.test",
+  "plugins": {
+    "updater": {
+      "dangerousInsecureTransportProtocol": true
+    }
+  }
 }

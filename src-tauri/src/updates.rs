@@ -350,9 +350,7 @@ async fn find(app: &AppHandle, prereleases: bool) -> Result<Option<Found>, Strin
         .user_agent("RoxTheRipper")
         .build()
         .map_err(|e| e.to_string())?
-        .get(format!(
-            "https://api.github.com/repos/{REPO}/releases?per_page=30"
-        ))
+        .get(releases_url(app))
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -394,6 +392,20 @@ async fn find(app: &AppHandle, prereleases: bool) -> Result<Option<Found>, Strin
         update,
         notes_url: pick.page,
     }))
+}
+
+/// Testing: where the test copy of the app (see `tauri.test.conf.json`) reads
+/// its list of releases, to try updating against a local server. A real
+/// build always asks GitHub.
+const ENV_TEST_RELEASES: &str = "ROX_TEST_RELEASES_URL";
+
+/// Where the list of releases is read from.
+fn releases_url(app: &AppHandle) -> String {
+    let github = format!("https://api.github.com/repos/{REPO}/releases?per_page=30");
+    if !app.config().identifier.ends_with(".test") {
+        return github;
+    }
+    std::env::var(ENV_TEST_RELEASES).unwrap_or(github)
 }
 
 /// A release as GitHub's API lists it, with only what is used here.

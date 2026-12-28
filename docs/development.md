@@ -160,6 +160,16 @@ gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD               # type the passwo
 Keep the key and its password safe. With them lost, no update can be signed,
 and everyone would have to download the next version by hand.
 
+To try updating without publishing anything, use the test copy
+(`pnpm app:test`), which keeps its own settings. Build it twice with
+`ROX_RELEASE_VERSION` set to an older and a newer version and a throwaway
+key's public half in `updater-key.pub`. Pack and sign the newer one as the
+release script does, and serve its `latest.json` and a one-release copy of
+GitHub's release list from a local web server. Then start the older one with
+`ROX_TEST_RELEASES_URL` pointing at that list, and check for updates from
+About. Only the test copy reads that variable, and only its config allows a
+plain `http` address; a real build always asks GitHub over `https`.
+
 macOS builds are signed ad hoc and not notarised, so users approve the app
 once in Privacy & Security. To sign and notarise, add these repository
 secrets from an Apple Developer account: `APPLE_CERTIFICATE` (the Developer ID
