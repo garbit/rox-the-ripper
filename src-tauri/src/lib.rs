@@ -136,36 +136,77 @@ struct App {
     updates: updates::Updates,
 }
 
-/// Counts the Organise moves under way. Each holds an [`OrganisingNow`]
-/// for as long as it moves files, so the count falls even if it panics.
+/// A kind of move of files in or out of the library that is not a rip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LibraryMove {
+    /// Organise moving a folder's files into the library.
+    Organise,
+    /// Undoing an Organise, moving files back to where they were.
+    Undo,
+    /// "Wrong film? Change it": a film or show renamed in the library.
+    Refile,
+}
+
+impl LibraryMove {
+    /// In the order quitting asks about them when more than one is under way.
+    const ALL: [LibraryMove; 3] = [
+        LibraryMove::Organise,
+        LibraryMove::Undo,
+        LibraryMove::Refile,
+    ];
+}
+
+/// Counts the library moves under way, of each kind. Each holds an
+/// [`OrganisingNow`] for as long as it moves files, so the count falls even
+/// if it panics.
 #[derive(Clone, Default)]
-struct Organising(Arc<AtomicUsize>);
+struct Organising(Arc<[AtomicUsize; 3]>);
 
 impl Organising {
-    fn start(&self) -> OrganisingNow {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        OrganisingNow(self.0.clone())
+    fn start(&self, kind: LibraryMove) -> OrganisingNow {
+        self.0[kind as usize].fetch_add(1, Ordering::SeqCst);
+        OrganisingNow(self.0.clone(), kind)
     }
 
-    /// Whether files are being moved by Organise, or put back by undoing it.
+    /// The move under way, if any; the first of [`LibraryMove::ALL`] when
+    /// there are several.
+    fn under_way(&self) -> Option<LibraryMove> {
+        LibraryMove::ALL
+            .into_iter()
+            .find(|kind| self.0[*kind as usize].load(Ordering::SeqCst) > 0)
+    }
+
+    /// Whether files are being moved by Organise, put back by undoing it,
+    /// or renamed by changing a film or show.
     fn is_running(&self) -> bool {
-        self.0.load(Ordering::SeqCst) > 0
+        self.under_way().is_some()
     }
 }
 
-/// One Organise move under way; dropping it says it has finished.
-struct OrganisingNow(Arc<AtomicUsize>);
+/// One library move under way; dropping it says it has finished.
+struct OrganisingNow(Arc<[AtomicUsize; 3]>, LibraryMove);
 
 impl Drop for OrganisingNow {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0[self.1 as usize].fetch_sub(1, Ordering::SeqCst);
     }
 }
 
 impl App {
-    /// Whether an Organise move, or undoing one, is moving files now.
+    /// Whether an Organise move, undoing one, or changing a film or show
+    /// is moving files now.
     fn is_organising(&self) -> bool {
         self.organising.is_running()
+    }
+
+    /// What to ask before quitting now, if anything: every route to quit
+    /// (the app's own Quit, the Dock, the app switcher, logging out) asks this.
+    fn quit_question(&self) -> Option<(&'static str, &'static str, &'static str)> {
+        quit_question(
+            self.engine.is_busy(),
+            self.engine.is_filing(),
+            self.organising.under_way(),
+        )
     }
 }
 
@@ -201,7 +242,8 @@ impl App {
     }
 }
 
-/// The legal notice and whether this version's has been accepted.
+/// The legal notice and whether it has been accepted, as worded now: an
+/// update that keeps the wording does not ask again.
 #[derive(Serialize)]
 struct LegalStatus {
     accepted: bool,
@@ -268,16 +310,13 @@ fn decline_legal(handle: AppHandle, app: State<'_, App>) {
 /// Menu id of the app's own Quit item, which asks first during a rip.
 const QUIT: &str = "quit";
 
-/// Quit, unless a disc is being read or a rip is on its way into the
-/// library: then ask first. Quitting stops a rip, which has to start again
-/// from the disc; it stops a move too, which starts again from the rip.
+/// Quit, unless a disc is being read, a rip is on its way into the library,
+/// or files are being moved in or out of it: then ask first. Quitting stops
+/// a rip, which has to start again from the disc; it stops a move too, which
+/// starts again from the rip.
 fn quit_when_sure(app: &AppHandle) {
     let state = app.state::<App>();
-    let Some((title, message, stay)) = quit_question(
-        state.engine.is_busy(),
-        state.engine.is_filing(),
-        state.is_organising(),
-    ) else {
+    let Some((title, message, stay)) = state.quit_question() else {
         app.exit(0);
         return;
     };
@@ -314,7 +353,7 @@ fn quit_when_sure(app: &AppHandle) {
 fn quit_question(
     ripping: bool,
     filing: bool,
-    organising: bool,
+    organising: Option<LibraryMove>,
 ) -> Option<(&'static str, &'static str, &'static str)> {
     if ripping {
         Some((
@@ -330,16 +369,32 @@ fn quit_question(
              and is filed from the start when RoxTheRipper is next opened.",
             "Keep filing",
         ))
-    } else if organising {
-        Some((
-            "A folder is being organised",
-            "Files are being moved into the library. Quitting stops that part-way \
-             through a file: the files moved so far stay in the library, and that \
-             file and the rest stay where they were, to organise again.",
-            "Keep organising",
-        ))
     } else {
-        None
+        organising.map(|kind| match kind {
+            LibraryMove::Organise => (
+                "A folder is being organised",
+                "Files are being moved into the library. Quitting stops that part-way \
+                 through a file: the files moved so far stay in the library, and that \
+                 file and the rest stay where they were, to organise again.",
+                "Keep organising",
+            ),
+            LibraryMove::Undo => (
+                "An organise is being undone",
+                "Files are being moved out of the library, back to where they were. \
+                 Quitting stops that part-way through a file: the files moved back so \
+                 far stay where they were, and that file and the rest stay in the \
+                 library, so you can undo again.",
+                "Keep undoing",
+            ),
+            LibraryMove::Refile => (
+                "A film or show is being changed",
+                "Its files are being renamed in the library. Quitting stops that \
+                 part-way through a file: the files renamed so far keep their new \
+                 names, and that file and the rest keep their old ones, so you can \
+                 change it again.",
+                "Keep changing it",
+            ),
+        })
     }
 }
 
@@ -1096,7 +1151,13 @@ async fn refile_film(
     let film = choice.clone();
     let old = folder.clone();
     let loose = file.clone();
+    // Counted like an Organise move, so quitting asks and an update waits.
+    let organising = app.organising.start(LibraryMove::Refile);
+    if app.updates.installing() {
+        return Err(UPDATING_NOW_TO_CHANGE.into());
+    }
     let report = tauri::async_runtime::spawn_blocking(move || {
+        let _organising = organising;
         let name = MovieName {
             title: &film.title,
             year: film.year,
@@ -1157,7 +1218,13 @@ async fn refile_show(
     let root = settings.shows_dir.clone();
     let server = settings.media_server;
     let (old, show) = (folders.clone(), series.clone());
+    // Counted like an Organise move, so quitting asks and an update waits.
+    let organising = app.organising.start(LibraryMove::Refile);
+    if app.updates.installing() {
+        return Err(UPDATING_NOW_TO_CHANGE.into());
+    }
     let report = tauri::async_runtime::spawn_blocking(move || {
+        let _organising = organising;
         let name = SeriesName {
             title: &show.name,
             year: show.year,
@@ -1594,6 +1661,10 @@ struct ApplyView {
 const UPDATING_NOW: &str =
     "RoxTheRipper is installing an update. Organise the folder once it has opened again.";
 
+/// Why a film or show will not be changed just now.
+const UPDATING_NOW_TO_CHANGE: &str =
+    "RoxTheRipper is installing an update. Change it once RoxTheRipper has opened again.";
+
 /// Move every ready file of the preview last shown into the library. The
 /// rows that were not moved stay as the preview, so they can be answered
 /// and filed in their turn.
@@ -1604,7 +1675,7 @@ async fn organise_apply(
 ) -> CommandResult<ApplyView> {
     // Counted from before the update is checked, so an update that has
     // not started installing yet waits for this move.
-    let organising = app.organising.start();
+    let organising = app.organising.start(LibraryMove::Organise);
     if app.updates.installing() {
         return Err(UPDATING_NOW.into());
     }
@@ -1750,7 +1821,7 @@ async fn organise_undo(app: State<'_, App>) -> CommandResult<Option<UndoReport>>
 
     let journals = journal_dir(app.engine.paths());
     // Undoing moves files back, so it counts as organising too.
-    let organising = app.organising.start();
+    let organising = app.organising.start(LibraryMove::Undo);
     if app.updates.installing() {
         return Err(UPDATING_NOW.into());
     }
@@ -1869,8 +1940,8 @@ pub fn run() {
             }
         })
         .setup(move |app| {
-            // Nothing touches a drive until this version's legal notice has
-            // been accepted; until then the window shows only the notice.
+            // Nothing touches a drive until the legal notice, as worded now,
+            // has been accepted; until then the window shows only the notice.
             let state = app.state::<App>();
             if legal::is_accepted(&state.legal_path) {
                 state.start_engine();
@@ -1971,9 +2042,10 @@ pub fn run() {
         if let RunEvent::ExitRequested {
             code: None, api, ..
         } = &event
-            && (app.state::<App>().engine.is_busy() || app.state::<App>().engine.is_filing())
+            && app.state::<App>().quit_question().is_some()
         {
-            // Asked to quit by some other route mid-rip or mid-move: ask first.
+            // Asked to quit by some other route (the Dock, the app switcher,
+            // logging out) mid-rip or mid-move: ask first, as Quit does.
             api.prevent_exit();
             quit_when_sure(app);
         }
@@ -2002,25 +2074,48 @@ mod tests {
 
     #[test]
     fn nothing_under_way_quits_without_asking() {
-        assert_eq!(quit_question(false, false, false), None);
+        assert_eq!(quit_question(false, false, None), None);
     }
 
     #[test]
     fn an_organise_move_is_asked_about_before_quitting() {
-        let (title, message, stay) = quit_question(false, false, true).unwrap();
+        let (title, message, stay) =
+            quit_question(false, false, Some(LibraryMove::Organise)).unwrap();
         assert_eq!(title, "A folder is being organised");
         assert!(message.contains("files moved so far stay in the library"));
         assert_eq!(stay, "Keep organising");
     }
 
     #[test]
+    fn undoing_an_organise_says_files_are_moving_out_of_the_library() {
+        let (title, message, stay) = quit_question(false, false, Some(LibraryMove::Undo)).unwrap();
+        assert_eq!(title, "An organise is being undone");
+        assert!(message.contains("moved out of the library"));
+        assert!(!message.contains("moved into the library"));
+        assert_eq!(stay, "Keep undoing");
+    }
+
+    #[test]
+    fn changing_a_film_or_show_is_asked_about_before_quitting() {
+        let (title, message, stay) =
+            quit_question(false, false, Some(LibraryMove::Refile)).unwrap();
+        assert_eq!(title, "A film or show is being changed");
+        assert!(message.contains("renamed in the library"));
+        assert_eq!(stay, "Keep changing it");
+    }
+
+    #[test]
     fn a_rip_or_a_filing_is_asked_about_before_an_organise_move() {
         assert_eq!(
-            quit_question(true, false, true).unwrap().0,
+            quit_question(true, false, Some(LibraryMove::Organise))
+                .unwrap()
+                .0,
             "A disc is being ripped"
         );
         assert_eq!(
-            quit_question(false, true, true).unwrap().0,
+            quit_question(false, true, Some(LibraryMove::Undo))
+                .unwrap()
+                .0,
             "A rip is being filed"
         );
     }
@@ -2029,8 +2124,8 @@ mod tests {
     fn organising_counts_each_move_until_it_ends() {
         let organising = Organising::default();
         assert!(!organising.is_running());
-        let first = organising.start();
-        let second = organising.clone().start();
+        let first = organising.start(LibraryMove::Organise);
+        let second = organising.clone().start(LibraryMove::Organise);
         assert!(organising.is_running());
         drop(first);
         assert!(organising.is_running());
@@ -2039,11 +2134,25 @@ mod tests {
     }
 
     #[test]
+    fn organising_says_which_move_is_under_way() {
+        let organising = Organising::default();
+        assert_eq!(organising.under_way(), None);
+        let refile = organising.start(LibraryMove::Refile);
+        assert_eq!(organising.under_way(), Some(LibraryMove::Refile));
+        let undo = organising.start(LibraryMove::Undo);
+        assert_eq!(organising.under_way(), Some(LibraryMove::Undo));
+        drop(undo);
+        assert_eq!(organising.under_way(), Some(LibraryMove::Refile));
+        drop(refile);
+        assert_eq!(organising.under_way(), None);
+    }
+
+    #[test]
     fn a_move_that_panics_still_stops_counting() {
         let organising = Organising::default();
         let inside = organising.clone();
         let _ = std::thread::spawn(move || {
-            let _now = inside.start();
+            let _now = inside.start(LibraryMove::Refile);
             panic!("the move failed");
         })
         .join();

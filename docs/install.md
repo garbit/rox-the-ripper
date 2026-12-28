@@ -123,8 +123,9 @@ it, or to update by hand:
 
 1. Wait until no disc is being ripped and no folder is being organised.
    Quitting mid-rip stops the rip (the app asks first), and that disc has to
-   be ripped again from the start. Quitting while Organise is moving files
-   stops it part-way, and it asks first too.
+   be ripped again from the start. Quitting while Organise is moving files,
+   while an Organise is being undone, or while a film or show you changed is
+   being renamed stops it part-way, and it asks first too, however you quit.
 2. Quit the app.
 3. Download the new version from the
    [Releases page](https://github.com/garbit/rox-the-ripper/releases/latest)

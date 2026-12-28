@@ -1,5 +1,5 @@
-// Nothing else in the app appears until this version's legal notice has been
-// read to the end and accepted. It is asked again after every update.
+// Nothing else in the app appears until the legal notice has been read to the
+// end and accepted. It is asked again only when an update changes its wording.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { errorText, loadBackend, type Backend, type LegalStatus } from "../lib/backend";
