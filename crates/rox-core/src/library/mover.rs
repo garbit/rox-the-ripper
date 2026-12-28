@@ -120,14 +120,32 @@ pub fn move_into_library_unless(
     on_progress: &mut dyn FnMut(u64, u64),
     stop: &dyn Fn() -> Halt,
 ) -> Result<MoveOutcome, MoveError> {
+    let part = part_path(dest);
+    move_into_library_via(source, library_root, dest, &part, on_progress, stop)
+}
+
+/// [`move_into_library_unless`], with the half-made copy at `part` (see
+/// [`partial_copy_for`]), which must be beside `dest`. Two moves bound for
+/// the same `dest` with parts of their own never carry on from, or remove,
+/// each other's.
+pub fn move_into_library_via(
+    source: &Path,
+    library_root: &Path,
+    dest: &Path,
+    part: &Path,
+    on_progress: &mut dyn FnMut(u64, u64),
+    stop: &dyn Fn() -> Halt,
+) -> Result<MoveOutcome, MoveError> {
     check_library_root(library_root)?;
     let inside = dest.starts_with(library_root)
         && dest != library_root
-        && !dest.components().any(|c| c == Component::ParentDir);
+        && !dest.components().any(|c| c == Component::ParentDir)
+        && part.parent() == dest.parent()
+        && part != dest;
     if !inside {
         return Err(MoveError::OutsideLibrary(dest.to_owned()));
     }
-    move_unless(source, dest, on_progress, stop)
+    move_unless(source, dest, part, on_progress, stop)
 }
 
 /// Move `source` to `dest` anywhere on disk, with the same guarantees as a
@@ -138,12 +156,13 @@ pub fn move_without_replacing(
     dest: &Path,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<MoveOutcome, MoveError> {
-    move_unless(source, dest, on_progress, &|| Halt::Go)
+    move_unless(source, dest, &part_path(dest), on_progress, &|| Halt::Go)
 }
 
 fn move_unless(
     source: &Path,
     dest: &Path,
+    part: &Path,
     on_progress: &mut dyn FnMut(u64, u64),
     stop: &dyn Fn() -> Halt,
 ) -> Result<MoveOutcome, MoveError> {
@@ -185,7 +204,7 @@ fn move_unless(
         Placed::Moved => return Ok(MoveOutcome::Renamed),
         Placed::Linked => MoveOutcome::Renamed,
         Placed::No => {
-            copy_verify_place(source, dest, on_progress, stop)?;
+            copy_verify_place_via(source, dest, part, on_progress, stop)?;
             MoveOutcome::Copied
         }
     };
@@ -260,13 +279,23 @@ fn place_by(
     }
 }
 
+#[cfg(test)]
 fn copy_verify_place(
     source: &Path,
     dest: &Path,
     on_progress: &mut dyn FnMut(u64, u64),
     stop: &dyn Fn() -> Halt,
 ) -> Result<(), MoveError> {
-    let part = part_path(dest);
+    copy_verify_place_via(source, dest, &part_path(dest), on_progress, stop)
+}
+
+fn copy_verify_place_via(
+    source: &Path,
+    dest: &Path,
+    part: &Path,
+    on_progress: &mut dyn FnMut(u64, u64),
+    stop: &dyn Fn() -> Halt,
+) -> Result<(), MoveError> {
     let total = fs::metadata(source)?.len();
     // A half-made copy left by a pause, or by the app closing part-way, is
     // carried on from. The copy is still read back whole and compared with
@@ -275,17 +304,17 @@ fn copy_verify_place(
     let mut from_scratch = false;
     loop {
         let kept = if from_scratch {
-            let _ = fs::remove_file(&part);
+            let _ = fs::remove_file(part);
             0
         } else {
-            kept_bytes(&part, total)
+            kept_bytes(part, total)
         };
-        let result = copy_check_place(source, &part, dest, kept, total, on_progress, stop);
+        let result = copy_check_place(source, part, dest, kept, total, on_progress, stop);
         match result {
             Ok(()) | Err(MoveError::Paused) => return result,
             Err(MoveError::VerifyFailed(_)) if kept > 0 && !from_scratch => from_scratch = true,
             Err(_) => {
-                let _ = fs::remove_file(&part);
+                let _ = fs::remove_file(part);
                 return result;
             }
         }
@@ -293,11 +322,14 @@ fn copy_verify_place(
 }
 
 /// How much of the copy at `part` can be carried on from: all of it, or
-/// none when there is none or it is longer than the file it is a copy of
-/// (then it is removed).
+/// none when there is none, it is empty, or it is longer than the file it is
+/// a copy of (then it is removed, so the copy can be made afresh).
+///
+/// An empty one is left when a pause lands between the copy being created
+/// and its first write, or the app closes then.
 fn kept_bytes(part: &Path, total: u64) -> u64 {
     match fs::symlink_metadata(part) {
-        Ok(meta) if meta.is_file() && meta.len() <= total => meta.len(),
+        Ok(meta) if meta.is_file() && meta.len() > 0 && meta.len() <= total => meta.len(),
         Ok(_) => {
             let _ = fs::remove_file(part);
             0
@@ -347,6 +379,22 @@ fn copy_check_place(
 /// hidden file beside it. One left by a paused move is carried on from.
 pub fn partial_copy(dest: &Path) -> PathBuf {
     part_path(dest)
+}
+
+/// Where `owner`'s half-made copy to `dest` is made, for
+/// [`move_into_library_via`]: hidden beside it, and its own, so that a copy
+/// kept by one rip that is paused is never carried on from, or removed, by
+/// another bound for the same file. `owner` is kept to letters, digits and
+/// dashes.
+pub fn partial_copy_for(dest: &Path, owner: &str) -> PathBuf {
+    let name = dest
+        .file_name()
+        .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
+    let owner: String = owner
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    dest.with_file_name(format!(".{name}.{owner}.part"))
 }
 
 fn part_path(dest: &Path) -> PathBuf {
@@ -784,6 +832,35 @@ mod tests {
         copy_verify_place(&source, &dest, &mut no_progress(), &|| Halt::Go).unwrap();
 
         assert_eq!(fs::read(&dest).unwrap(), contents);
+    }
+
+    #[test]
+    fn an_empty_kept_copy_is_made_afresh() {
+        let s = setup();
+        let contents = film_bytes(COPY_BUFFER + 9);
+        let source = file(&s.staging, "big.mkv", &contents);
+        let dest = s.library.join("Big.mkv");
+        file(&s.library, ".Big.mkv.part", b"");
+
+        copy_verify_place(&source, &dest, &mut no_progress(), &|| Halt::Go).unwrap();
+
+        assert_eq!(fs::read(&dest).unwrap(), contents);
+        assert!(!part_path(&dest).exists());
+    }
+
+    #[test]
+    fn a_pause_before_the_first_write_can_be_carried_on_from() {
+        let s = setup();
+        let contents = film_bytes(COPY_BUFFER + 9);
+        let source = file(&s.staging, "big.mkv", &contents);
+        let dest = s.library.join("Big.mkv");
+
+        let result = copy_verify_place(&source, &dest, &mut no_progress(), &|| Halt::Pause);
+        assert!(matches!(result, Err(MoveError::Paused)), "{result:?}");
+
+        copy_verify_place(&source, &dest, &mut no_progress(), &|| Halt::Go).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), contents);
+        assert!(!part_path(&dest).exists());
     }
 
     #[test]

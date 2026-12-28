@@ -47,7 +47,7 @@ use crate::library::refile::RefileReport;
 use crate::library::{
     Halt, LIBRARY_MARKER, MoveError, MoveOutcome, MovieName, SeriesName, already_filed,
     check_library_root, filed_episodes, find_episode_code, last_filed_episode, mark_library_root,
-    move_into_library_unless, partial_copy,
+    move_into_library_via, partial_copy_for,
 };
 use crate::makemkv::{self, Drive, DriveState, MakeMkv, ProgressEvent, codes, config_file};
 use crate::media::read_text::{SpokenError, spoken_lines};
@@ -6915,7 +6915,17 @@ impl Engine {
             if self.filing_halt(id) != Halt::Go {
                 return;
             }
-            self.update_job(id, |job| job.filing_into = Some(target.clone()));
+            // Its own half-made copy, carried on from after a pause. One kept
+            // for where the file was bound before (the films folder or the
+            // naming changed while it was paused) is of no use now.
+            let part = partial_copy_for(&target, id);
+            let mut was_bound_for = None;
+            self.update_job(id, |job| {
+                was_bound_for = job.filing_into.replace(target.clone());
+            });
+            if let Some(old) = was_bound_for.filter(|old| *old != target) {
+                let _ = fs::remove_file(partial_copy_for(&old, id));
+            }
             // The file this one replaces is put aside first, under a name
             // media servers pass over, so that it can be put back if the
             // new one does not arrive whole.
@@ -6927,6 +6937,7 @@ impl Engine {
                 let engine = self.clone();
                 let id = id.to_owned();
                 let (source, root, target) = (source.clone(), root.clone(), target.clone());
+                let part = part.clone();
                 let aside = aside.clone();
                 move || {
                     // Not when it is aside already, from a try that was cut short.
@@ -6940,10 +6951,11 @@ impl Engine {
                     let mut meter = Meter::new(&engine, &id, Stage::Move, count);
                     meter.start_run(index as u32);
                     let stopper = engine.clone();
-                    move_into_library_unless(
+                    move_into_library_via(
                         &source,
                         &root,
                         &target,
+                        &part,
                         &mut |done, total| meter.copied(done, total),
                         &|| stopper.filing_halt(&id),
                     )
@@ -6985,6 +6997,9 @@ impl Engine {
                         duplicate = true;
                         let _ = fs::remove_file(&source);
                     }
+                    // Kept by a pause before the file turned up there some
+                    // other way; a copy that went in has taken it with it.
+                    let _ = fs::remove_file(&part);
                     if Some(title_id) == job.main_title {
                         film_at = Some(target.clone());
                     }
@@ -7137,7 +7152,7 @@ fn leave_filing_queue(job: &mut Job) -> Option<PathBuf> {
     job.filing_order = 0;
     job.filing_into
         .take()
-        .map(|dest| partial_copy(&dest))
+        .map(|dest| partial_copy_for(&dest, &job.id))
         .filter(|part| part.is_file())
 }
 
@@ -8844,31 +8859,37 @@ mod tests {
         let library = dir.path().join("Films");
         fs::create_dir_all(&library).unwrap();
         let dest = library.join("A (2000).mkv");
-        let part = partial_copy(&dest);
         let mut jobs = queued_films(&["2-b", "1-a"]);
         for job in &mut jobs {
             job.filing_into = Some(dest.clone());
         }
         jobs[1].filing_paused = true;
         let engine = engine_with(dir.path(), &jobs);
+        let (part_a, part_b) = (
+            partial_copy_for(&dest, "1-a"),
+            partial_copy_for(&dest, "2-b"),
+        );
+        assert_ne!(part_a, part_b, "each rip has its own");
 
-        // Paused with nothing copying it: removed at once.
-        fs::write(&part, b"half").unwrap();
+        // Paused with nothing copying it: removed at once, and the other
+        // rip bound for the same file, being copied now, keeps its own.
+        fs::write(&part_a, b"half").unwrap();
+        fs::write(&part_b, b"half").unwrap();
+        assert_eq!(engine.claim_next_to_file(&[]).as_deref(), Some("2-b"));
         engine.stop_filing("1-a").unwrap();
-        assert!(!part.exists());
+        assert!(!part_a.exists());
+        assert!(part_b.exists(), "not pulled from under the other copy");
         let stopped = engine.job("1-a").unwrap();
         assert_eq!(stopped.state, JobState::FilingStopped);
         assert!(!stopped.filing_paused && stopped.filing_into.is_none());
 
         // Being copied: the copy removes it as it gives up, and whatever a
         // pause just before kept is removed once its turn is over.
-        fs::write(&part, b"half").unwrap();
-        assert_eq!(engine.claim_next_to_file(&[]).as_deref(), Some("2-b"));
         engine.stop_filing("2-b").unwrap();
         assert_eq!(engine.filing_halt("2-b"), Halt::Stop);
-        assert!(part.exists(), "not pulled from under the copy");
+        assert!(part_b.exists(), "not pulled from under the copy");
         engine.filing_ended("2-b");
-        assert!(!part.exists());
+        assert!(!part_b.exists());
         assert!(engine.snapshot().status.filing_now.is_empty());
     }
 
@@ -15421,6 +15442,35 @@ fi
             assert!(bench.movies.join(FILED_AS).is_file());
             let filed = bench.engine.job(&job.id).unwrap();
             assert!(!filed.filing_paused && filed.filing_into.is_none());
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_copy_kept_for_where_a_paused_rip_was_bound_before_is_removed() {
+            let bench = Bench::start(&[FISHER_KING], false);
+            let job = bench.job_in(JobState::WaitingForLibrary).await;
+            bench.engine.set_filing_paused(true);
+            bench.engine.retry_job(&job.id).unwrap();
+            bench.engine.pause_filing(&job.id).unwrap();
+            bench.engine.set_filing_paused(false);
+
+            // As if paused part-way into a films folder used before.
+            let before = bench.movies.with_file_name("Old films").join(FILED_AS);
+            fs::create_dir_all(before.parent().unwrap()).unwrap();
+            let kept = partial_copy_for(&before, &job.id);
+            fs::write(&kept, b"half").unwrap();
+            bench
+                .engine
+                .update_job(&job.id, |job| job.filing_into = Some(before.clone()));
+            bench
+                .engine
+                .use_movies_folder(&bench.movies, false)
+                .unwrap();
+
+            bench.engine.resume_filing(&job.id).unwrap();
+            bench.job_in(JobState::Done).await;
+            assert!(bench.movies.join(FILED_AS).is_file());
+            assert!(!kept.exists(), "not left behind in the old folder");
             bench.engine.shutdown();
         }
 
