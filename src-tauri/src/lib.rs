@@ -601,6 +601,12 @@ fn cancel_rip(app: State<'_, App>, job_id: Option<String>) {
     app.engine.cancel_rip(job_id.as_deref());
 }
 
+/// Stop the rip of TV disc `job_id`, keeping the episodes already copied.
+#[tauri::command]
+fn stop_and_keep(app: State<'_, App>, job_id: String) -> CommandResult<()> {
+    app.engine.stop_and_keep(&job_id).map_err(text)
+}
+
 /// Open drive number `drive`'s tray, or the one the status is about.
 #[tauri::command]
 async fn open_tray(app: State<'_, App>, drive: Option<u32>) -> CommandResult<()> {
@@ -1775,6 +1781,7 @@ pub fn run() {
             disable_autoplay,
             set_paused,
             cancel_rip,
+            stop_and_keep,
             open_tray,
             reveal,
             rip_again,

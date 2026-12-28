@@ -98,6 +98,11 @@ export interface Backend {
    * is kept and filed.
    */
   cancelRip(jobId?: string): Promise<void>;
+  /**
+   * Stop the rip of a TV disc and keep the episodes already copied: they are filed, or wait in
+   * review, as usual, and the rest are noted as missing. Not for a film.
+   */
+  stopAndKeep(jobId: string): Promise<void>;
   /** Open a drive's tray, by MakeMKV's number; by default the one the status is about. */
   openTray(drive?: number): Promise<void>;
   /** Rip a drive's disc again (by MakeMKV's number), or every drive's. */
@@ -287,6 +292,7 @@ async function tauriBackend(): Promise<Backend> {
     registerMakemkv: (key) => invoke("register_makemkv", { key }),
     setPaused: (paused) => invoke("set_paused", { paused }),
     cancelRip: (jobId) => invoke("cancel_rip", { jobId: jobId ?? null }),
+    stopAndKeep: (jobId) => invoke("stop_and_keep", { jobId }),
     openTray: (drive) => invoke("open_tray", { drive: drive ?? null }),
     ripAgain: (drive) => invoke("rip_again", { drive: drive ?? null }),
     checkAgain: () => invoke("check_again"),

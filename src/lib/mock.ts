@@ -23,7 +23,9 @@
 //   website's demo: a disc goes in by itself and is filed in about half a minute),
 //   filingdisc, waitingdisc, stoppeddisc, filefailed (a film copied but not
 //   filed, still in the drive: being filed, waiting for the library, filing
-//   stopped, or filing failed with the copy safe in staging)
+//   stopped, or filing failed with the copy safe in staging), tvclash (a TV disc
+//   in review because two of its episodes are in the library as different files),
+//   tvstop (a TV disc copying, four of its six episodes done, to stop and keep them)
 // With `cuts` and `drivescuts`, `&also=` sets the offer up, its parts separated
 // by commas: `open` shows the list open, numbers tick those items from the
 // start (1 is the director's cut, 2 to 6 the bonus features: `&also=1,3`),
@@ -307,7 +309,8 @@ export function mockBackend(): Backend {
   const scene = new URLSearchParams(window.location.search).get("scene") ?? (demo ? "demo" : "waiting");
   let legalAccepted = scene !== "legal";
   // `&filed=2,3`: episodes the library has already, whatever the series.
-  const filedAlready = (new URLSearchParams(window.location.search).get("filed") ?? "")
+  // The `tvclash` scene starts with its two clashing episodes there.
+  const filedAlready = (new URLSearchParams(window.location.search).get("filed") ?? (scene === "tvclash" ? "2,3" : ""))
     .split(",")
     .map(Number)
     .filter((n) => n > 0);
@@ -427,6 +430,39 @@ export function mockBackend(): Backend {
         titles: [{ ...ripped("r-safety-bd", [77.1])[0]!, size_bytes: 19_200_000_000 }],
       }),
       ...jobs,
+    ];
+  }
+  if (scene === "tvclash") {
+    // A TV disc placed by itself, held when filing found different files for two of its episodes.
+    const folder = `${HOME}/Movies/RoxTheRipper/Shows/The Lone Ranger (1949) [tmdbid-31179]/Season 01`;
+    jobs = [
+      job("c-ranger", 15 * 60, {
+        state: "needs_review",
+        review: "conflict",
+        kind: "tv",
+        main_title: null,
+        label: "LONE_RANGER_S1_D1",
+        disc_name: "The Lone Ranger",
+        target: `${folder}/The Lone Ranger (1949) S01E02.mkv`,
+        tv: {
+          candidates: [{ series: { id: 31179, name: "The Lone Ranger", year: 1949 }, title_score: 1 }],
+          season: 1,
+          assignments: [0, 1, 2, 3].map((i) => ({ title_id: i, episode: i + 1, last_episode: null, episode_name: null })),
+          doubts: [],
+        },
+        titles: [
+          // Filed before the clash stopped it.
+          {
+            title_id: 0,
+            duration_secs: 22 * 60,
+            size_bytes: 1_150_000_000,
+            file: null,
+            target: `${folder}/The Lone Ranger (1949) S01E01.mkv`,
+          },
+          ...ripped("c-ranger", [22.4, 22.1, 22.8]).map((t) => ({ ...t, title_id: t.title_id + 1 })),
+        ],
+      }),
+      ...jobs.filter((j) => j.id !== "r-ranger"),
     ];
   }
   if (scene === "joined") {
@@ -1005,6 +1041,54 @@ export function mockBackend(): Backend {
       }, 0);
       break;
     }
+    case "tvstop": {
+      // A TV disc placed by itself, copying its fifth of six episodes: stopping can keep the four done.
+      const folder = `${settings.shows_dir}/The Lone Ranger (1949) [tmdbid-31179]/Season 01`;
+      setTimeout(() => {
+        putJob({
+          ...job("tvstop", 0, {
+            state: "ripping",
+            kind: "tv",
+            main_title: null,
+            label: "LONE_RANGER_S1_D1",
+            disc_name: "The Lone Ranger",
+            note: "The Lone Ranger (1949), season 1",
+            titles: [0, 1, 2, 3, 4, 5].map((i) => ({
+              title_id: i,
+              duration_secs: 1340 + i * 11,
+              size_bytes: 1_150_000_000,
+              file: null,
+              target: `${folder}/The Lone Ranger (1949) S01E0${i + 1}.mkv`,
+            })),
+            tv: {
+              candidates: [{ series: { id: 31179, name: "The Lone Ranger", year: 1949 }, title_score: 1 }],
+              season: 1,
+              assignments: [0, 1, 2, 3, 4, 5].map((i) => ({ title_id: i, episode: i + 1, last_episode: null, episode_name: null })),
+              doubts: [],
+            },
+          }),
+          created_at: NOW,
+        });
+        setStatus({ kind: "working", job_id: "tvstop" }, { ...inDrive, disc_label: "LONE_RANGER_S1_D1" });
+        emit({
+          type: "progress",
+          data: {
+            job_id: "tvstop",
+            stage: "rip",
+            task: "Saving to MKV file",
+            fraction: 0.71,
+            title_index: 5,
+            title_count: 6,
+            eta_secs: 620,
+            elapsed_secs: 1510,
+            phase_fraction: 0.42,
+            phase_number: 3,
+            titles_copied: 4,
+          },
+        });
+      }, 0);
+      break;
+    }
     case "unlocking":
       // A disc whose keys take MakeMKV minutes to work out: it stays here.
       setTimeout(() => {
@@ -1503,6 +1587,32 @@ export function mockBackend(): Backend {
       setStatus(
         { kind: "waiting_for_disc", tray_open: true },
         slot ? { ...slot.drive, state: "empty_open", disc_label: "" } : DRIVE,
+      );
+      return later(undefined);
+    },
+    stopAndKeep(jobId) {
+      const current = jobs.find((j) => j.id === jobId);
+      if (current?.state !== "ripping" || current.kind !== "tv") return Promise.reject("that rip can't keep what it copied");
+      // The mock's TV disc has four of its six episodes copied.
+      const copied = current.titles.slice(0, 4);
+      const rest = current.titles.slice(4);
+      const stem = (t: Job["titles"][number]) => t.target?.replace(/^.*\//, "").replace(/\.mkv$/, "") ?? `title ${t.title_id}`;
+      patchJob(jobId, {
+        state: "moving",
+        titles: copied.map((t) => ({ ...t, file: `${STAGING}/${jobId}/t0${t.title_id}/title_t0${t.title_id}.mkv` })),
+        missing: `You stopped the copy after ${copied.length} of ${current.titles.length} episodes. Not copied: ${rest.map(stem).join(", ")}.`,
+        ripped_at: NOW,
+      });
+      setStatus({ kind: "disc_finished", job_id: jobId }, status.drive);
+      setTimeout(
+        () =>
+          patchJob(jobId, {
+            state: "done",
+            target: copied[0]?.target ?? null,
+            finished_at: NOW,
+            titles: copied.map((t) => ({ ...t, file: null })),
+          }),
+        2500,
       );
       return later(undefined);
     },

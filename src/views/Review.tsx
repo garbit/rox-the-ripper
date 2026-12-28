@@ -238,8 +238,10 @@ function ReviewDetail({ job, onSettled }: { job: Job; onSettled: (settled: Settl
   const [mode, setMode] = useState<Mode>(job.kind === "tv" || job.review === "tv" ? "tv" : "film");
   // Any disc can have been read as the wrong kind: a series' first disc with
   // two long episodes looks like a film in two cuts. Only a rip held by a
-  // film already in the library is past that question.
-  const eitherKind = job.review !== "conflict";
+  // film already in the library is past that question. Episodes held by
+  // episodes already in the library are still episodes first.
+  const tvClash = job.review === "conflict" && job.kind === "tv";
+  const eitherKind = job.review !== "conflict" || tvClash;
   // A series found while searching for the film, to start the episodes from.
   const [foundSeries, setFoundSeries] = useState<SeriesPick | null>(null);
   const asSeries = (series: SeriesPick) => {
@@ -329,6 +331,7 @@ function ReviewDetail({ job, onSettled }: { job: Job; onSettled: (settled: Settl
           key={`${foundSeries?.id}:${job.tv?.season}:${job.tv?.assignments.map((a) => a.episode).join(",")}`}
           job={job}
           found={foundSeries}
+          clashed={tvClash}
           onSettled={onSettled}
         />
       ) : (
@@ -573,11 +576,17 @@ function episodeRange(text: string): { episode: number; last_episode: number | n
 function EpisodesForm({
   job,
   found,
+  clashed = false,
   onSettled,
 }: {
   job: Job;
   /** The series the person chose while searching for a film, ahead of the guess. */
   found?: SeriesPick | null;
+  /**
+   * Held because some of its episodes clashed with the library's. Its numbers
+   * were known, so placing it by disc number or subtitles is not offered.
+   */
+  clashed?: boolean;
   onSettled: (settled: Settled) => void;
 }) {
   const { backend, state } = useApp();
@@ -687,7 +696,7 @@ function EpisodesForm({
       });
   };
   // Only on offer once there is a key for the subtitle service, and only run when pressed.
-  const canReadSubtitles = Boolean(state.settings.opensubtitles_api_key);
+  const canReadSubtitles = Boolean(state.settings.opensubtitles_api_key) && !clashed;
   // What is left of the day's downloads, asked for again after each try.
   const [allowance, setAllowance] = useState<SubtitleAllowance | null>(null);
   const [tries, setTries] = useState(0);
@@ -805,30 +814,32 @@ function EpisodesForm({
             Number them in order from {firstNumber}
           </button>
         </div>
-        <div className="review__season">
-          <label>
-            Disc
-            <input
-              className="input"
-              inputMode="numeric"
-              value={disc}
-              placeholder="none"
-              onChange={(e) => setDisc(e.target.value)}
-              aria-label="Disc number"
-            />
-          </label>
-          <button
-            type="button"
-            className="btn btn--sm"
-            disabled={series == null || seasonNo == null || discNo == null || busy}
-            onClick={placeByDisc}
-            title="Disc 1 starts the season; a later disc follows the one before it"
-          >
-            File it by its disc number
-          </button>
-          <span className="muted">The season and disc number printed on the disc are enough, if you have them.</span>
-        </div>
-        {saidDisc && !busy && (
+        {!clashed && (
+          <div className="review__season">
+            <label>
+              Disc
+              <input
+                className="input"
+                inputMode="numeric"
+                value={disc}
+                placeholder="none"
+                onChange={(e) => setDisc(e.target.value)}
+                aria-label="Disc number"
+              />
+            </label>
+            <button
+              type="button"
+              className="btn btn--sm"
+              disabled={series == null || seasonNo == null || discNo == null || busy}
+              onClick={placeByDisc}
+              title="Disc 1 starts the season; a later disc follows the one before it"
+            >
+              File it by its disc number
+            </button>
+            <span className="muted">The season and disc number printed on the disc are enough, if you have them.</span>
+          </div>
+        )}
+        {saidDisc && !busy && !clashed && (
           <p className="muted">
             Season {saidDisc.season}, disc {saidDisc.disc} wasn't enough to place it yet: the disc before it isn't in
             the library or waiting here. Once that one is ripped and given its disc number, both are filed. Or number

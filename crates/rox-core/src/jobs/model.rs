@@ -589,6 +589,11 @@ pub struct Progress {
     /// come costs about as much.
     #[serde(default)]
     pub setup_secs: Option<u32>,
+    /// How many of the rip's titles are copied and checked so far: what
+    /// would be kept if a TV disc were stopped now and its copied episodes
+    /// kept.
+    #[serde(default)]
+    pub titles_copied: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

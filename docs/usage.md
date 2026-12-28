@@ -110,7 +110,17 @@ disc, on the Rip screen while it copies or in Needs review: disc 1 starts its
 season, and a later disc follows the one before it or carries on from the
 library. A pilot or finale longer than the other episodes is kept as an
 episode. When a rip finds episodes that are already filed, Needs review asks
-whether to keep the library's files or replace them.
+whether to keep the library's files or replace them. That is so also for a
+disc filed by itself that met a different file for one of its episodes on
+the way in: it waits with its episode numbers, which you can change, and
+whatever it had filed before then stays where it went. Nothing in the library
+is replaced unless you say so.
+
+Stopping a TV disc partway, once at least one episode is copied, asks whether
+to keep what is copied. **Stop and keep the episodes copied** files them, or
+leaves them in Needs review, just as if the disc had finished, and History
+says which episodes were not copied. **Stop and delete this rip** deletes it,
+as stopping a film does.
 
 As a last resort, **Work it out from the subtitles** in Needs review reads
 the subtitles off a DVD's first and last titles, turns them into text on your

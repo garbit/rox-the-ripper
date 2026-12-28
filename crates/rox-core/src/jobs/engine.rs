@@ -476,6 +476,9 @@ struct Shared {
     /// already, which a person asked for all the same: ripped when next
     /// put in.
     wanted_anyway: BTreeSet<String>,
+    /// TV rips a person stopped part-way, asking to keep the episodes
+    /// already copied (see [`Engine::stop_and_keep`]).
+    keep_copied: BTreeSet<String>,
     /// Every drive as last seen, with its device and what it is doing.
     drives: BTreeMap<u32, DriveSlot>,
     /// Drives listed at least once this session.
@@ -899,6 +902,7 @@ impl Engine {
                     let_go: BTreeMap::new(),
                     insisted: BTreeSet::new(),
                     wanted_anyway: BTreeSet::new(),
+                    keep_copied: BTreeSet::new(),
                     drives: BTreeMap::new(),
                     seen: BTreeSet::new(),
                     listed_once: false,
@@ -1114,6 +1118,30 @@ impl Engine {
                 cancel.cancel();
             }
         }
+    }
+
+    /// Stop the rip of TV disc `job_id` and keep the episodes it has
+    /// copied so far: they are filed, or wait in review, as a finished
+    /// rip's would, and the rest are noted as missing. Stopped before an
+    /// episode is copied, nothing is kept, as with [`Engine::cancel_rip`].
+    /// Not for a film, nor a disc a person named as a film while it copied.
+    pub fn stop_and_keep(&self, job_id: &str) -> Result<(), CommandError> {
+        let mut shared = self.lock();
+        let job = shared
+            .jobs
+            .iter()
+            .find(|job| job.id == job_id)
+            .ok_or(CommandError::UnknownJob)?;
+        if job.state != JobState::Ripping || !keeps_episodes_when_stopped(job) {
+            return Err(CommandError::WrongState);
+        }
+        shared.keep_copied.insert(job_id.to_owned());
+        for (id, cancel) in shared.busy.values() {
+            if id == job_id {
+                cancel.cancel();
+            }
+        }
+        Ok(())
     }
 
     /// Rip the disc in drive number `drive` again even though it has been
@@ -1925,6 +1953,11 @@ impl Engine {
     /// the library stops it too, unless `if_filed` says what to do then:
     /// keep the library's file and delete this rip of it, or put this rip
     /// in its place.
+    ///
+    /// A TV rip held because some of its episodes clashed with files in
+    /// the library is settled here too: the person numbers its episodes
+    /// again, or says to keep or replace what is there. Episodes it filed
+    /// before the clash stay as they are.
     pub async fn resolve_review_tv<H: Host>(
         &self,
         host: &H,
@@ -1935,7 +1968,9 @@ impl Engine {
         if_filed: Option<IfFiled>,
     ) -> Result<(), CommandError> {
         let job = self.job(job_id).ok_or(CommandError::UnknownJob)?;
-        if job.state != JobState::NeedsReview || job.review == Some(ReviewReason::Conflict) {
+        if job.state != JobState::NeedsReview
+            || (job.review == Some(ReviewReason::Conflict) && !is_tv_clash(&job))
+        {
             return Err(CommandError::WrongState);
         }
         if episodes.is_empty() {
@@ -1983,11 +2018,14 @@ impl Engine {
         }
 
         let note = season_note(&series, season);
-        let filed = self.file_as(job_id, &settings.shows_dir, &targets, |job| {
+        let clash = is_tv_clash(&job);
+        let filed = self.file_in_review(job_id, &settings.shows_dir, &targets, clash, |job| {
             job.kind = Some(JobKind::Tv);
             job.main_title = None;
             job.choice = None;
             job.target = None;
+            job.in_the_way = None;
+            job.if_filed = None;
             job.note = Some(note);
             for title in &mut job.titles {
                 title.replaces = replaced
@@ -2641,14 +2679,34 @@ impl Engine {
         targets: &[(u32, PathBuf)],
         change: impl FnOnce(&mut Job),
     ) -> bool {
+        self.file_in_review(job_id, library_root, targets, false, change)
+    }
+
+    /// [`Engine::file_as`], also for a TV rip held because its episodes
+    /// clashed with the library's when `clash` is set. Of such a rip, the
+    /// titles already filed before the clash (no file left, a target) are
+    /// kept as the record of where they went.
+    fn file_in_review(
+        &self,
+        job_id: &str,
+        library_root: &Path,
+        targets: &[(u32, PathBuf)],
+        clash: bool,
+        change: impl FnOnce(&mut Job),
+    ) -> bool {
         let mut leftovers = Vec::new();
         let mut applied = false;
         self.update_job(job_id, |job| {
-            if job.state != JobState::NeedsReview || job.review == Some(ReviewReason::Conflict) {
+            if job.state != JobState::NeedsReview
+                || (job.review == Some(ReviewReason::Conflict) && !(clash && is_tv_clash(job)))
+            {
                 return;
             }
             applied = true;
             for title in &mut job.titles {
+                if clash && title.file.is_none() && title.target.is_some() {
+                    continue;
+                }
                 title.target = targets
                     .iter()
                     .find(|(id, _)| *id == title.title_id)
@@ -4138,6 +4196,7 @@ impl Engine {
         let result = self
             .rip_disc(host, makemkv, settings, drive, &id, cancel)
             .await;
+        self.lock().keep_copied.remove(&id);
         self.note_key_expiry();
 
         let closing = self.inner.shutdown.is_cancelled();
@@ -4734,12 +4793,19 @@ impl Engine {
             failed,
             mut read_errors,
             mut hard_to_read,
+            stopped,
         } = pipeline
             .rip(drive, &prepared, &staging, cancel, &mut |event| {
                 watch.event(event);
             })
             .await
             .map_err(|error| Stop::from_pipeline(error, settings))?;
+        // Stopped part-way. Only a TV disc a person asked to keep what was
+        // copied of carries on, with what was copied: anything else stopped
+        // is deleted, as when stopped before a title was copied.
+        if !stopped.is_empty() && !(kind == JobKind::Tv && self.lock().keep_copied.contains(id)) {
+            return Err(Stop::Cancelled);
+        }
         // A film to be filed unseen is its main title: bonus features
         // without the film are not worth keeping. It is looked for by its
         // title, as a disc whose film is already filed is ripped for its
@@ -4798,20 +4864,33 @@ impl Engine {
                 });
             });
         }
-        if !failed.is_empty() {
-            // Say which, by the name each would have been filed under.
-            let names: Vec<String> = failed
-                .iter()
-                .map(|f| {
-                    self.job(id)
+        // Each title by the name it would have been filed under.
+        let names = |titles: &mut dyn Iterator<Item = u32>| -> Vec<String> {
+            let job = self.job(id);
+            titles
+                .map(|wanted| {
+                    job.as_ref()
                         .and_then(|job| {
-                            let title = job.titles.iter().find(|t| t.title_id == f.title)?;
+                            let title = job.titles.iter().find(|t| t.title_id == wanted)?;
                             let name = title.target.as_ref()?.file_stem()?;
                             Some(name.to_string_lossy().into_owned())
                         })
-                        .unwrap_or_else(|| format!("title {}", f.title))
+                        .unwrap_or_else(|| format!("title {wanted}"))
                 })
-                .collect();
+                .collect()
+        };
+        if !stopped.is_empty() {
+            let copied = prepared.titles.len() - stopped.len() - failed.len();
+            let missing = format!(
+                "You stopped the copy after {copied} of {} episodes. Not copied: {}.",
+                prepared.titles.len(),
+                names(&mut stopped.iter().copied()).join(", ")
+            );
+            self.update_job(id, |job| job.missing = Some(missing));
+        }
+        if !failed.is_empty() {
+            // Say which.
+            let names = names(&mut failed.iter().map(|f| f.title));
             let missing = format!(
                 "{} of {} titles could not be read from the disc and {} missing: {}.",
                 failed.len(),
@@ -4819,7 +4898,12 @@ impl Engine {
                 if failed.len() == 1 { "is" } else { "are" },
                 names.join(", ")
             );
-            self.update_job(id, |job| job.missing = Some(missing.clone()));
+            self.update_job(id, |job| {
+                job.missing = Some(match job.missing.take() {
+                    Some(stopped) => format!("{stopped} {missing}"),
+                    None => missing.clone(),
+                });
+            });
             if let Some(job) = self.job(id) {
                 self.notify(Notice {
                     kind: NoticeKind::Failed,
@@ -5269,6 +5353,7 @@ impl Engine {
                 bytes_done: Some(done),
                 bytes_total: (expected > 0).then_some(expected),
                 setup_secs: None,
+                titles_copied: 0,
             }));
             tokio::select! {
                 () = self.inner.shutdown.cancelled() => return false,
@@ -6347,6 +6432,19 @@ fn series_of(job: &Job) -> Option<u64> {
         .or_else(|| guessed_series(job))
 }
 
+/// True for a rip that keeps what it copied when stopped part-way, if asked
+/// to: a TV disc, unless a person said while it copied that it is a film.
+fn keeps_episodes_when_stopped(job: &Job) -> bool {
+    job.kind == Some(JobKind::Tv) && job.choice.is_none() && !job.chosen_during_rip
+}
+
+/// True for a TV rip held in review because some of its episodes clashed
+/// with different files already in the library. It is still episodes, and
+/// a person can number them again or say which copies to keep.
+fn is_tv_clash(job: &Job) -> bool {
+    job.review == Some(ReviewReason::Conflict) && job.kind == Some(JobKind::Tv)
+}
+
 /// True for a TV rip waiting in review whose series is known, so it can be
 /// placed together with the series' other discs.
 fn in_a_set(job: &Job) -> bool {
@@ -6484,6 +6582,8 @@ impl<'a> Watch<'a> {
             PipelineEvent::Progress { current, total } => {
                 self.meter.event(ProgressEvent::Progress { current, total });
             }
+            // Told with the next figures, which follow within moments.
+            PipelineEvent::TitleCopied { .. } => self.meter.titles_copied += 1,
             PipelineEvent::Identified { .. } | PipelineEvent::IdentifiedTv { .. } => {}
         }
     }
@@ -6518,6 +6618,8 @@ struct Meter<'a> {
     task: String,
     phase_fraction: Option<f32>,
     last_sent: Option<Instant>,
+    /// Titles copied and checked so far in this stage.
+    titles_copied: u32,
 }
 
 impl<'a> Meter<'a> {
@@ -6542,6 +6644,7 @@ impl<'a> Meter<'a> {
             task: String::new(),
             phase_fraction: None,
             last_sent: None,
+            titles_copied: 0,
         }
     }
 
@@ -6732,6 +6835,7 @@ impl<'a> Meter<'a> {
             setup_secs: self
                 .setup
                 .map(|setup| setup.as_secs().try_into().unwrap_or(u32::MAX)),
+            titles_copied: self.titles_copied,
         }));
     }
 }
@@ -8866,6 +8970,89 @@ fi
                     (3, "3-again title 2".to_owned()),
                 ]
             );
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn a_tv_rip_that_clashed_with_the_library_is_filed_as_episodes_when_told() {
+            let season = |shows: &Path| shows.join("Mr. Robot (2015) [tmdbid-62560]/Season 01");
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |movies, staging| {
+                    let shows = movies.with_file_name("Shows");
+                    let shows = shows.as_path();
+                    let first = mr_robot_disc(staging, "1-first", 1, &ROBOT_ONE);
+                    // Filing went as far as its pilot, then found a
+                    // different file where episode 2 goes.
+                    let mut clash = mr_robot_disc(staging, "2-clash", 2, &ROBOT_ONE);
+                    clash.review = Some(ReviewReason::Conflict);
+                    let pilot = season(shows).join("Mr. Robot (2015) S01E01.mkv");
+                    fs::create_dir_all(pilot.parent().unwrap()).unwrap();
+                    fs::write(&pilot, "2-clash title 0").unwrap();
+                    let _ = fs::remove_file(clash.titles[0].file.take().unwrap());
+                    clash.titles[0].target = Some(pilot);
+                    clash.target = Some(season(shows).join("Mr. Robot (2015) S01E02.mkv"));
+                    // A film held by its own clash is not episodes.
+                    let mut film = mr_robot_disc(staging, "3-film", 3, &ROBOT_ONE[..1]);
+                    film.review = Some(ReviewReason::Conflict);
+                    film.kind = Some(JobKind::Movie);
+                    vec![first, clash, film]
+                },
+                |tools| fs::write(tools.join("drives.txt"), DRIVES_TRAY_OPEN).unwrap(),
+            );
+            let host = mr_robot_host();
+            let answer = |(title_id, episode)| EpisodeAnswer {
+                title_id,
+                episode,
+                last_episode: None,
+            };
+            let rest = [(1, 2), (2, 3)].map(answer);
+
+            // Another rip of the disc puts episodes 2 and 3 in the way.
+            bench
+                .engine
+                .resolve_review_tv(&host, "1-first", 62560, 1, &rest, None)
+                .await
+                .unwrap();
+            mr_robot_season_one(&bench, &["2-clash", "3-film"]).await;
+
+            // Unasked, nothing in the library is replaced.
+            let refused = bench
+                .engine
+                .resolve_review_tv(&host, "2-clash", 62560, 1, &rest, None)
+                .await;
+            assert!(matches!(refused, Err(CommandError::EpisodeFiled(2, _))));
+            assert_eq!(
+                bench.engine.job("2-clash").unwrap().review,
+                Some(ReviewReason::Conflict)
+            );
+
+            // Told to, this rip's copies take their place, and the pilot
+            // it filed before the clash stays where it went.
+            bench
+                .engine
+                .resolve_review_tv(&host, "2-clash", 62560, 1, &rest, Some(IfFiled::Replace))
+                .await
+                .unwrap();
+            assert_eq!(
+                mr_robot_season_one(&bench, &["3-film"]).await,
+                [
+                    (1, "2-clash title 0".to_owned()),
+                    (2, "2-clash title 1".to_owned()),
+                    (3, "2-clash title 2".to_owned()),
+                ]
+            );
+            let filed = bench.engine.job("2-clash").unwrap();
+            assert_eq!(filed.review, None);
+            assert!(filed.titles.iter().any(|t| t.title_id == 0));
+
+            let film = bench
+                .engine
+                .resolve_review_tv(&host, "3-film", 62560, 1, &[answer((0, 4))], None)
+                .await;
+            assert!(matches!(film, Err(CommandError::WrongState)));
             bench.engine.shutdown();
         }
 
@@ -13080,6 +13267,120 @@ fi
                 bench.engine.also_copy(&cancelled.id, &[5]),
                 Err(CommandError::WrongState)
             ));
+            bench.engine.shutdown();
+        }
+
+        /// A disc of three Blackadder episodes and the title that plays
+        /// them all, which the fake MakeMKV copies one by one, each as
+        /// itself.
+        fn disc_of_episodes(tools: &Path) {
+            let episodes = [
+                (0, "0:34:02", 2042),
+                (1, "0:33:41", 2021),
+                (2, "0:33:05", 1985),
+            ];
+            let all_secs: u32 = episodes.iter().map(|(_, _, secs)| secs).sum();
+            let mut scan: String = SCAN
+                .lines()
+                .filter(|line| !line.starts_with("TINFO:") && !line.starts_with("SINFO:"))
+                .map(|line| {
+                    line.replace("TCOUNT:5", "TCOUNT:4")
+                        .replace("The Fisher King", "Blackadder")
+                        + "\n"
+                })
+                .collect();
+            let of_the_film: Vec<&str> = SCAN
+                .lines()
+                .filter(|line| line.starts_with("TINFO:0,") || line.starts_with("SINFO:0,"))
+                .collect();
+            let all = (3, "1:40:48", all_secs);
+            for (title, length, secs) in episodes.into_iter().chain([all]) {
+                let bytes = u64::from(secs) * 650_000;
+                for line in &of_the_film {
+                    scan.push_str(
+                        &line
+                            .replacen("INFO:0,", &format!("INFO:{title},"), 1)
+                            .replace("2:11:49", length)
+                            .replace("\"7051618304\"", &format!("\"{bytes}\""))
+                            .replace("The Fisher King-A5_t00", &format!("Blackadder_t{title:02}"))
+                            .replace("The Fisher King", "Blackadder"),
+                    );
+                    scan.push('\n');
+                }
+                fs::write(tools.join(format!("title-{title}.mkv")), mkv_claiming(secs)).unwrap();
+            }
+            fs::write(tools.join("scan.txt"), scan).unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_tv_disc_stopped_part_way_keeps_the_episodes_copied_when_asked() {
+            let bench = Bench::start_in(
+                &[],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| {
+                    disc_of_episodes(tools);
+                    fs::write(tools.join("hold-title-2"), "").unwrap();
+                },
+            );
+            let ripping = bench.job_in(JobState::Ripping).await;
+            assert_eq!(ripping.kind, Some(JobKind::Tv));
+            bench.copying(&["0", "1", "2"]).await;
+
+            bench.engine.stop_and_keep(&ripping.id).unwrap();
+
+            let kept = bench
+                .job_when("left ripping", |job| {
+                    !matches!(
+                        job.state,
+                        JobState::Scanning | JobState::Identifying | JobState::Ripping
+                    )
+                })
+                .await;
+            // Its season was not known, so it waits in review as any
+            // such disc would, with the two episodes copied.
+            assert_eq!(
+                (kept.state, kept.review),
+                (JobState::NeedsReview, Some(ReviewReason::Tv))
+            );
+            assert_eq!(
+                bench.copied(),
+                ["0", "1", "2"],
+                "nothing more was asked for"
+            );
+            let copied: Vec<u32> = kept
+                .titles
+                .iter()
+                .filter(|t| t.file.as_ref().is_some_and(|f| f.is_file()))
+                .map(|t| t.title_id)
+                .collect();
+            assert_eq!(copied, [0, 1], "the episode being copied is not kept");
+            assert!(!kept.staging_dir.join("t02").exists());
+            let missing = kept.missing.unwrap_or_default();
+            assert!(
+                missing.starts_with("You stopped the copy after 2 of 3 episodes."),
+                "{missing}"
+            );
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn only_a_tv_disc_can_be_stopped_keeping_what_is_copied() {
+            let bench = Bench::start_in(
+                &[FISHER_KING],
+                true,
+                false,
+                |_, _| Vec::new(),
+                |tools| fs::write(tools.join("hold-title-0"), "").unwrap(),
+            );
+            let ripping = bench.job_in(JobState::Ripping).await;
+            assert!(matches!(
+                bench.engine.stop_and_keep(&ripping.id),
+                Err(CommandError::WrongState)
+            ));
+            bench.engine.cancel_rip(Some(&ripping.id));
+            bench.job_in(JobState::Cancelled).await;
             bench.engine.shutdown();
         }
 

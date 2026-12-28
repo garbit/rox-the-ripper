@@ -59,7 +59,9 @@ export function reviewExplanation(job: Job): string {
     case "conflict":
       return job.kind === "movie"
         ? "The library already has a file under this film's name, and it isn't the same as this rip. Nothing was replaced. If this is a better copy of the same film, put it in the other's place or keep both below. If it's the next disc of a film that came on several, join it on. Otherwise change the film, or discard this rip."
-        : "The library already has a file under this name, and it isn't the same as this rip. Nothing was replaced. Change what it is, or discard this rip.";
+        : job.kind === "tv"
+          ? "Your library already has a different file for at least one of these episodes, so filing stopped there. Nothing was replaced. Check the episode numbers below, then keep the library's copies and file only the new episodes, or put this rip's copies in their place. Or discard this rip."
+          : "The library already has a file under this name, and it isn't the same as this rip. Nothing was replaced. Change what it is, or discard this rip.";
     default:
       return "This rip needs you to say what it is.";
   }

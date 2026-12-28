@@ -400,6 +400,11 @@ pub enum PipelineEvent {
     IdentifiedTv {
         identification: TvIdentification,
     },
+    /// A title is copied and checked: it is whole, and would be kept if the
+    /// rip were stopped now.
+    TitleCopied {
+        title: u32,
+    },
 }
 
 /// Why a rip was left in staging instead of being filed.
@@ -673,6 +678,11 @@ pub struct Ripped {
     pub read_errors: u32,
     /// The ripped titles from those runs: their files may be damaged.
     pub hard_to_read: Vec<u32>,
+    /// The titles not copied because a person stopped the rip once others
+    /// were. Empty unless the rip was stopped part-way: a rip stopped
+    /// before any title was copied is an error instead. It is for the
+    /// caller to say whether what was copied is kept.
+    pub stopped: Vec<u32>,
 }
 
 type Events<'a> = &'a mut (dyn FnMut(PipelineEvent) + Send);
@@ -716,8 +726,17 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
             files,
             failed: failed_titles,
             read_errors,
+            stopped,
             ..
         } = ripped?;
+        // Stopped part-way: nothing is kept, as when stopped before a title
+        // was copied.
+        if let Some(title) = stopped.first() {
+            return Err(PipelineError::Rip {
+                title: *title,
+                source: makemkv::Error::Cancelled,
+            });
+        }
         let outcome = self.file(&prepared, files, on_event).await?;
 
         let Prepared {
@@ -1265,6 +1284,8 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
         let mut read_errors = 0;
         let mut hard_to_read: Vec<u32> = Vec::new();
         let costs = self.reader.run_costs().after_scan(prepared.scan_secs);
+        // Set when a person stopped the one run that copies every title.
+        let mut stopped_all = false;
         if room_for_all && rip_in_one_run(&prepared.scan, &prepared.titles, costs) {
             on_event(PipelineEvent::RipPlan { runs: vec![all] });
             on_event(PipelineEvent::Stage(Stage::RippingAll {
@@ -1285,6 +1306,9 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
             let mut troubled = 0;
             match ripped {
                 Ok(summary) => troubled = summary.read_errors,
+                // Stopped: the titles that run finished are sorted out
+                // below, and the rest are not tried.
+                Err(makemkv::Error::Cancelled) => stopped_all = true,
                 // Some titles failed, or the drive stuck on one: whatever
                 // was saved is still sorted below, and the rest are tried
                 // one by one.
@@ -1311,6 +1335,12 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                 if slot.is_some() && troubled > 0 {
                     hard_to_read.push(title.id);
                 }
+                if slot.is_some() {
+                    on_event(PipelineEvent::TitleCopied { title: title.id });
+                } else if stopped_all {
+                    // Nothing half-written is left to be mistaken for a rip.
+                    let _ = std::fs::remove_dir_all(job_dir.join(format!("t{:02}", title.id)));
+                }
             }
             if !hard_to_read.is_empty() {
                 read_errors += troubled;
@@ -1320,6 +1350,10 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
         }
 
         let left: Vec<usize> = (0..titles.len()).filter(|&i| done[i].is_none()).collect();
+        if stopped_all {
+            let first = titles.first().map_or(0, |t| t.id);
+            return stopped_part_way(first, &titles, done, Vec::new(), read_errors, hard_to_read);
+        }
         if !left.is_empty() {
             on_event(PipelineEvent::RipPlan {
                 runs: left.iter().map(|&i| titles[i].size_bytes).collect(),
@@ -1375,10 +1409,23 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
                                 read_errors += summary.read_errors;
                                 hard_to_read.push(title.id);
                             }
+                            on_event(PipelineEvent::TitleCopied { title: title.id });
                             continue;
                         }
                         Err(error) => error,
                     }
+                }
+                Err(makemkv::Error::Cancelled) => {
+                    // Nothing half-written is left to be mistaken for a rip.
+                    let _ = std::fs::remove_dir_all(&out_dir);
+                    return stopped_part_way(
+                        title.id,
+                        &titles,
+                        done,
+                        failed,
+                        read_errors,
+                        hard_to_read,
+                    );
                 }
                 Err(source) if ends_the_disc(&source) => {
                     return Err(PipelineError::Rip {
@@ -1419,6 +1466,7 @@ impl<R: DiscReader, M: Metadata + TvMetadata, T: Tray, P: MediaProbe, D: DiscDat
             failed,
             read_errors,
             hard_to_read,
+            stopped: Vec::new(),
         })
     }
 
@@ -1781,6 +1829,38 @@ fn free_in(dir: &Path) -> Option<u64> {
     dir.ancestors()
         .find(|dir| dir.is_dir())
         .and_then(crate::fsutil::free_bytes)
+}
+
+/// What a rip a person stopped comes to: the titles copied before it was
+/// stopped, with the rest listed as stopped, or the stop itself (as an
+/// error about title `at`) when none was copied.
+fn stopped_part_way(
+    at: u32,
+    titles: &[&Title],
+    files: Vec<Option<PathBuf>>,
+    failed: Vec<FailedTitle>,
+    read_errors: u32,
+    hard_to_read: Vec<u32>,
+) -> Result<Ripped, PipelineError> {
+    if files.iter().all(Option::is_none) {
+        return Err(PipelineError::Rip {
+            title: at,
+            source: makemkv::Error::Cancelled,
+        });
+    }
+    let stopped = titles
+        .iter()
+        .zip(&files)
+        .filter(|(title, file)| file.is_none() && failed.iter().all(|f| f.title != title.id))
+        .map(|(title, _)| title.id)
+        .collect();
+    Ok(Ripped {
+        files,
+        failed,
+        read_errors,
+        hard_to_read,
+        stopped,
+    })
 }
 
 /// True for a failure that is about the title being ripped and says nothing
@@ -2985,6 +3065,41 @@ mod tests {
         let mut no_size = extra.clone();
         no_size.titles[3].size_bytes = None;
         assert!(!rip_in_one_run(&no_size, &[0, 1, 2], slow), "unknown cost");
+    }
+
+    #[test]
+    fn a_rip_stopped_part_way_keeps_what_was_copied_and_lists_the_rest() {
+        let scan = disc("FRIENDS_S2_D1", "FRIENDS_S2_D1", &[22.0, 21.5, 22.4, 21.9]);
+        let titles: Vec<&Title> = scan.titles.iter().collect();
+        let file = |n: u32| Some(PathBuf::from(format!("t0{n}/title.mkv")));
+
+        // Stopped before anything was copied: the stop itself.
+        let nothing = stopped_part_way(0, &titles, vec![None; 4], Vec::new(), 0, Vec::new());
+        assert!(matches!(
+            nothing,
+            Err(PipelineError::Rip {
+                title: 0,
+                source: makemkv::Error::Cancelled
+            })
+        ));
+
+        // Two copied, one that would not copy, and the one being copied.
+        let failed = vec![FailedTitle {
+            title: 1,
+            detail: "could not be read".into(),
+        }];
+        let kept = stopped_part_way(
+            3,
+            &titles,
+            vec![file(0), None, file(2), None],
+            failed,
+            0,
+            Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(kept.files.iter().flatten().count(), 2);
+        assert_eq!(kept.stopped, [3], "a title that failed is not one stopped");
+        assert_eq!(kept.failed.len(), 1);
     }
 
     #[tokio::test]

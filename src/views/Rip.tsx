@@ -778,6 +778,8 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
             : filmInRip(current)
               ? "Stop and file the film"
               : "Stop and file what is copied";
+      // A TV disc with episodes copied can be stopped and those kept.
+      const episodes = current ? episodesKept(current, progress[current.id]) : 0;
       return working(current, current ? progress[current.id] : undefined, now, (
         <>
           {kept ? (
@@ -789,6 +791,13 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
               confirmLabel={kept}
               cancelLabel="Carry on"
               onConfirm={run(() => backend.cancelRip(activity.job_id))}
+            />
+          ) : episodes > 0 ? (
+            <StopKeeping
+              key="episodes"
+              copied={episodes}
+              onKeep={run(() => backend.stopAndKeep(activity.job_id))}
+              onDelete={run(() => backend.cancelRip(activity.job_id))}
             />
           ) : (
             <ConfirmButton
@@ -879,6 +888,53 @@ function preparing(progress: Progress | undefined): string {
 }
 
 /** How sure the app is of the film it is copying, in a sentence. */
+/**
+ * How many episodes stopping a TV disc now would keep: those copied and checked so far. None for
+ * a film, or a disc you named as a film while it copied: stopping those deletes the rip.
+ */
+function episodesKept(job: Job, progress: Progress | undefined): number {
+  if (job.state !== "ripping" || job.kind !== "tv" || job.choice != null || job.chosen_during_rip) return 0;
+  return progress?.stage === "rip" ? (progress.titles_copied ?? 0) : 0;
+}
+
+/**
+ * Stop for a TV disc with episodes copied: asked twice, like every stop, and then with the
+ * choice of keeping what is copied or deleting the rip. Carrying on has focus.
+ */
+function StopKeeping({ copied, onKeep, onDelete }: { copied: number; onKeep: () => void; onDelete: () => void }) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const timer = setTimeout(() => setArmed(false), 8000);
+    return () => clearTimeout(timer);
+  }, [armed]);
+  if (!armed) {
+    return (
+      <button type="button" className="btn btn--danger-outline" onClick={() => setArmed(true)}>
+        <Icon name="stop" size={14} />
+        Stop ripping
+      </button>
+    );
+  }
+  const act = (then: () => void) => () => {
+    setArmed(false);
+    then();
+  };
+  return (
+    <span className="confirm">
+      <button type="button" className="btn" autoFocus onClick={() => setArmed(false)}>
+        Carry on
+      </button>
+      <button type="button" className="btn btn--primary" onClick={act(onKeep)}>
+        {copied === 1 ? "Stop and keep the episode copied" : `Stop and keep the ${copied} episodes copied`}
+      </button>
+      <button type="button" className="btn btn--danger" onClick={act(onDelete)}>
+        Stop and delete this rip
+      </button>
+    </span>
+  );
+}
+
 function matchNote(job: Job): string {
   if (canNameNow(job)) {
     return job.choice ? "Named by you." : "Not sure which film this is. Say which below, or leave it for Needs review.";
@@ -978,12 +1034,15 @@ function working(job: Job | undefined, progress: Progress | undefined, now: numb
   const rate = progress?.bytes_per_sec || (read && active && active >= 10 ? read.done / active : null);
   // The film is copied, and something else from its disc is being copied after it.
   const after = copyingAfterFilm(job);
+  const episodes = episodesKept(job, progress);
   const note =
     after.length > 0 && !job.doubted
       ? filmInRip(job)
         ? "The film is copied. Stopping now keeps it."
         : "The film is already filed. Stopping now keeps what is copied."
-      : matchNote(job);
+      : episodes > 0
+        ? `${plural(episodes, "episode")} copied so far. You can stop now and keep ${episodes === 1 ? "it" : "them"}.`
+        : matchNote(job);
   const finish = fraction != null ? finishTime(now, progress?.eta_secs) : null;
   // Before the first figure arrives MakeMKV is opening (and maybe unlocking) the disc again.
   const before = fraction == null ? `${preparing(progress)}.` : null;

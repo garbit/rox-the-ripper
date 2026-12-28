@@ -328,6 +328,8 @@ export interface Progress {
   bytes_total?: number | null;
   /** How long the latest run took to start copying: MakeMKV reads the disc afresh for every run. */
   setup_secs?: number | null;
+  /** How many of the rip's titles are copied and checked so far: what stopping a TV disc and keeping its episodes keeps. */
+  titles_copied?: number;
   /** When the window received this (milliseconds), set by the window itself. */
   received_at?: number;
 }

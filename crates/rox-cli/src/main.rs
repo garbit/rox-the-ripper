@@ -672,7 +672,8 @@ impl<'a> Ripper<'a> {
                 // The disc's name and MakeMKV's phases are not shown here.
                 PipelineEvent::Scanned { .. }
                 | PipelineEvent::Phase { .. }
-                | PipelineEvent::RipPlan { .. } => {}
+                | PipelineEvent::RipPlan { .. }
+                | PipelineEvent::TitleCopied { .. } => {}
             })
             .await;
         status.finish();
