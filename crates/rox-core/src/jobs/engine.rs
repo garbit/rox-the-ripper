@@ -828,15 +828,48 @@ impl Stop {
                 settings.staging_dir.display(),
                 volume.display(),
             )),
-            PipelineError::File(error) => Self::Failed(
-                "The rip could not be filed.".to_owned(),
-                Some(error.to_string()),
-            ),
+            PipelineError::File(error) => {
+                let (message, detail) = filing_failed(&error);
+                Self::Failed(message, detail)
+            }
             PipelineError::Io(error) => Self::Failed(
                 "The staging folder could not be read or written.".to_owned(),
                 Some(error.to_string()),
             ),
         }
+    }
+}
+
+/// Why a rip could not be filed, in a sentence, and what the system said
+/// about it where the sentence leaves that out.
+fn filing_failed(error: &MoveError) -> (String, Option<String>) {
+    let because = |why: String| (format!("The rip could not be filed, because {why}."), None);
+    match error {
+        MoveError::LibraryUnavailable(root) => because(format!(
+            "the library folder ({}) is not available",
+            root.display()
+        )),
+        MoveError::OutsideLibrary(path) => because(format!(
+            "where it would go ({}) is not inside the library folder",
+            path.display()
+        )),
+        MoveError::SourceMissing(path) => because(format!(
+            "its file is no longer in the staging folder ({})",
+            path.display()
+        )),
+        MoveError::Conflict(path) => because(format!(
+            "a different file is already in the library at {}",
+            path.display()
+        )),
+        MoveError::VerifyFailed(path) => because(format!(
+            "the copy in the library ({}) did not match the rip, so it was removed",
+            path.display()
+        )),
+        MoveError::Stopped => because("filing it was stopped".to_owned()),
+        MoveError::Io(error) => (
+            "The rip could not be filed.".to_owned(),
+            Some(error.to_string()),
+        ),
     }
 }
 
@@ -5098,8 +5131,15 @@ impl Engine {
                         .await;
                 }
                 // The copy went wrong but the disc may rip directly.
-                Err(error @ (makemkv::Error::RipFailed { .. } | makemkv::Error::Io(_))) => {
-                    eprintln!("rox: copying the whole disc failed ({error}); ripping it directly");
+                Err(
+                    error @ (makemkv::Error::RipFailed { .. }
+                    | makemkv::Error::Io(_)
+                    | makemkv::Error::Folder(_)),
+                ) => {
+                    eprintln!(
+                        "rox: copying the whole disc failed, so it is ripped directly. {}",
+                        error.in_full()
+                    );
                 }
                 Err(error) => return Err(error.into()),
             }
@@ -5506,8 +5546,8 @@ impl Engine {
                     kind: NoticeKind::Failed,
                     title: format!("Part of {} could not be ripped", job.display_name()),
                     body: format!(
-                        "{missing} The rest was kept. The disc may be scratched or dirty: clean it and rip it again for the missing part. ({})",
-                        failed[0].detail
+                        "{missing} The rest was kept. The disc may be scratched or dirty: clean it and rip it again for the missing part. {}",
+                        failed[0].in_full()
                     ),
                     job_id: Some(id.to_owned()),
                 });
@@ -5543,7 +5583,7 @@ impl Engine {
                 Ok(ripped) => {
                     read_errors += ripped.read_errors;
                     hard_to_read.extend(ripped.hard_to_read);
-                    details.extend(ripped.failed.into_iter().map(|f| (f.title, f.detail)));
+                    details.extend(ripped.failed.iter().map(|f| (f.title, f.in_full())));
                     ripped.files
                 }
                 Err(error) => {
@@ -5556,7 +5596,10 @@ impl Engine {
                     carry_on = error.concerns_one_title();
                     let _ = fs::remove_dir_all(staging.join(pipeline::ALL_TITLES_DIR));
                     let detail = match Stop::from_pipeline(error, settings) {
-                        Stop::Failed(detail, _) | Stop::NoRoom(detail) => detail,
+                        Stop::Failed(detail, said) => {
+                            makemkv::with_detail(&detail, said.as_deref())
+                        }
+                        Stop::NoRoom(detail) => detail,
                         Stop::Refused(blocker) => refusal_text(blocker).to_owned(),
                         Stop::Cancelled => String::new(),
                     };
@@ -5657,7 +5700,7 @@ impl Engine {
                         if why_not.is_empty() {
                             String::new()
                         } else {
-                            format!(" ({why_not})")
+                            format!(" {why_not}")
                         }
                     ),
                     job_id: Some(id.to_owned()),
@@ -6684,10 +6727,11 @@ impl Engine {
                     })
                 }
                 Err(error) => {
-                    let message = error.to_string();
+                    let (message, detail) = filing_failed(&error);
                     self.update_job(id, |job| {
                         job.state = JobState::Failed;
                         job.error = Some(message.clone());
+                        job.error_detail = detail;
                         job.finished_at = Some(unix_now());
                     });
                     Some(Notice {
@@ -9110,13 +9154,20 @@ fi
             }
 
             fn notices(&mut self) -> Vec<NoticeKind> {
-                let mut kinds = Vec::new();
+                self.notices_in_full()
+                    .into_iter()
+                    .map(|notice| notice.kind)
+                    .collect()
+            }
+
+            fn notices_in_full(&mut self) -> Vec<Notice> {
+                let mut notices = Vec::new();
                 while let Ok(event) = self.events.try_recv() {
                     if let Event::Notice(notice) = event {
-                        kinds.push(notice.kind);
+                        notices.push(notice);
                     }
                 }
-                kinds
+                notices
             }
         }
 
@@ -12855,6 +12906,19 @@ fi
         }
 
         #[test]
+        fn a_rip_that_could_not_be_filed_says_why_in_a_sentence() {
+            let (text, detail) = filing_failed(&MoveError::VerifyFailed("/films/F.mkv".into()));
+            assert_eq!(
+                text,
+                "The rip could not be filed, because the copy in the library (/films/F.mkv) did not match the rip, so it was removed."
+            );
+            assert_eq!(detail, None);
+            let (text, detail) = filing_failed(&MoveError::Io(std::io::Error::other("disk full")));
+            assert_eq!(text, "The rip could not be filed.");
+            assert_eq!(detail.as_deref(), Some("disk full"));
+        }
+
+        #[test]
         fn whether_makemkv_has_a_key_is_read_from_its_settings_on_start_and_on_check_again() {
             let dir = TempDir::new().unwrap();
             let makemkv_settings = dir.path().join("settings.conf");
@@ -15073,7 +15137,15 @@ fi
             assert!(!missing.contains("Extra 1"), "{missing}");
             assert!(!done.staging_dir.exists(), "nothing is left in staging");
             assert_eq!(bench.ejects.load(Ordering::SeqCst), 1);
-            assert_eq!(bench.notices(), vec![NoticeKind::Failed, NoticeKind::Done]);
+            let notices = bench.notices_in_full();
+            let kinds: Vec<_> = notices.iter().map(|notice| notice.kind).collect();
+            assert_eq!(kinds, vec![NoticeKind::Failed, NoticeKind::Done]);
+            // The notice, and so the webhook, says what MakeMKV said.
+            let body = &notices[0].body;
+            assert!(
+                body.contains("MakeMKV could not copy this title. (Failed to save title to file)"),
+                "{body}"
+            );
             bench.engine.shutdown();
         }
 

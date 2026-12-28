@@ -200,9 +200,10 @@ failed with their files still in staging, to file again or throw away. A rip
 that failed with nothing left in staging is listed under Everything only. **Open in Library** on a filed rip shows its film
 or show in the Library screen.
 
-A rip that failed says why in a sentence. Where MakeMKV said more than that,
-**What MakeMKV said** under it shows MakeMKV's own words, as written: useful
-when reporting a problem.
+A rip that failed says why in a sentence. Where MakeMKV, or the system, said
+more than that, **More detail** under it shows those words as written: useful
+when reporting a problem. `rox-cli` prints them after the sentence, and so do
+the notices for a disc that was only partly ripped.
 
 ## Files you ripped earlier
 

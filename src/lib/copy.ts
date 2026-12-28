@@ -3,6 +3,12 @@
 import { plural, size } from "./format";
 import type { Blocker, DiscItem, Job, ReviewReason, Room, TvDoubt } from "./types";
 
+/** `text` ending in one full stop: the app's errors come as sentences, some others don't. */
+export function sentence(text: string): string {
+  const trimmed = text.trim();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
 export const MAKEMKV_DOWNLOAD = "https://www.makemkv.com/download/";
 export const TMDB_KEY_PAGE = "https://www.themoviedb.org/settings/api";
 export const TMDB_SIGNUP = "https://www.themoviedb.org/signup";

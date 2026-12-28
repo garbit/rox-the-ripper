@@ -690,6 +690,12 @@ impl FailedTitle {
             said,
         }
     }
+
+    /// The sentence with what MakeMKV said after it, for a notice, a log or
+    /// a terminal, where nothing else shows what it said.
+    pub fn in_full(&self) -> String {
+        makemkv::with_detail(&self.detail, self.said.as_deref())
+    }
 }
 
 /// What a rip produced.

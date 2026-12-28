@@ -41,7 +41,14 @@ pub enum Error {
     #[error("MakeMKV could not be started.")]
     Spawn(#[source] std::io::Error),
     #[error("The app lost touch with MakeMKV while it was working.")]
-    Io(#[from] std::io::Error),
+    Io(#[source] std::io::Error),
+    /// The folder MakeMKV was to copy into, inside the staging folder, could
+    /// not be made or looked in: the system's own words are the source.
+    #[error("The staging folder could not be read or written.")]
+    Folder(#[source] std::io::Error),
+    /// MakeMKV's settings file could not be changed to pick the tracks.
+    #[error("MakeMKV's settings could not be changed to pick the tracks to copy.")]
+    Settings(#[source] std::io::Error),
     #[error("MakeMKV's trial has run out. Give MakeMKV a key, or install the current version.")]
     EvaluationExpired,
     #[error("MakeMKV's key has expired. Give MakeMKV a new key.")]
@@ -55,7 +62,7 @@ pub enum Error {
     )]
     DiscLocked,
     #[error(
-        "Another program is using the drive (another copy of Rox the Ripper, or MakeMKV itself). Close it and try again."
+        "Another program is using the drive (another copy of RoxTheRipper, or MakeMKV itself). Close it and try again."
     )]
     DriveBusy,
     /// `detail` is the last thing MakeMKV said about it.
@@ -81,10 +88,27 @@ impl Error {
     /// report.
     pub fn detail(&self) -> Option<String> {
         match self {
-            Self::Spawn(error) | Self::Io(error) => Some(error.to_string()),
+            Self::Spawn(error) | Self::Io(error) | Self::Folder(error) | Self::Settings(error) => {
+                Some(error.to_string())
+            }
             Self::RipFailed { detail, .. } | Self::Stalled(_, detail) => detail.clone(),
             _ => None,
         }
+    }
+
+    /// The sentence with [`Error::detail`] after it, for a log or a
+    /// terminal, where nothing else shows the detail.
+    pub fn in_full(&self) -> String {
+        with_detail(&self.to_string(), self.detail().as_deref())
+    }
+}
+
+/// `sentence`, then `detail` in brackets if there is any: what MakeMKV or
+/// the system said, as written, for a log, a terminal or a notice.
+pub fn with_detail(sentence: &str, detail: Option<&str>) -> String {
+    match detail.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(detail) => format!("{sentence} ({})", detail.trim_end_matches('.')),
+        None => sentence.to_owned(),
     }
 }
 
@@ -447,7 +471,7 @@ impl MakeMkv {
             // A drive now and then fails to open a disc it opens a moment
             // later: one more go before saying so.
             Err(error) if matches!(source, Source::Disc(_)) && worth_opening_again(&error) => {
-                eprintln!("rox: {error}; trying the disc once more");
+                eprintln!("rox: {} Trying the disc once more.", error.in_full());
                 wait_to_open_again(cancel).await?;
                 self.scan_once(source, cancel, &mut on_event).await
             }
@@ -520,7 +544,7 @@ impl MakeMkv {
             // Every rip opens the disc afresh, so one that scanned a minute
             // ago can still fail here. Nothing has been written yet.
             Err(error) if matches!(source, Source::Disc(_)) && worth_opening_again(&error) => {
-                eprintln!("rox: {error}; trying the disc once more");
+                eprintln!("rox: {} Trying the disc once more.", error.in_full());
                 wait_to_open_again(cancel).await?;
                 match self
                     .rip_once(
@@ -553,7 +577,9 @@ impl MakeMkv {
         cancel: &CancellationToken,
         on_event: &mut impl FnMut(ProgressEvent),
     ) -> Result<RipSummary, Error> {
-        tokio::fs::create_dir_all(out_dir).await?;
+        tokio::fs::create_dir_all(out_dir)
+            .await
+            .map_err(Error::Folder)?;
 
         // One rip starts at a time, so each `makemkvcon` reads its own track
         // rule: released once it prints anything, by which time it has read
@@ -561,7 +587,9 @@ impl MakeMkv {
         let mut starting = Some(STARTING.lock().await);
         // Held until the rip ends, then MakeMKV's previous setting is restored.
         let track_override = match (selection_rule, &self.settings_file) {
-            (Some(rule), Some(path)) => Some(SelectionOverride::apply(path, rule)?),
+            (Some(rule), Some(path)) => {
+                Some(SelectionOverride::apply(path, rule).map_err(Error::Settings)?)
+            }
             _ => None,
         };
 
@@ -631,7 +659,7 @@ impl MakeMkv {
         {
             // As for a scan: one more go at a disc the drive would not open.
             Err(error) if worth_opening_again(&error) => {
-                eprintln!("rox: {error}; trying the disc once more");
+                eprintln!("rox: {} Trying the disc once more.", error.in_full());
                 wait_to_open_again(cancel).await?;
                 self.backup_once(drive, out_dir, cancel, &mut on_event)
                     .await
@@ -649,10 +677,12 @@ impl MakeMkv {
     ) -> Result<PathBuf, Error> {
         // MakeMKV refuses a folder that already holds a backup.
         match tokio::fs::remove_dir_all(out_dir).await {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Error::Folder(e)),
             _ => {}
         }
-        tokio::fs::create_dir_all(out_dir).await?;
+        tokio::fs::create_dir_all(out_dir)
+            .await
+            .map_err(Error::Folder)?;
         let args = vec![
             "--progress=-same".into(),
             "backup".into(),
@@ -912,13 +942,13 @@ fn fraction(value: u32, max: u32) -> f32 {
 
 async fn mkv_files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut files = Vec::new();
-    let mut entries = tokio::fs::read_dir(dir).await?;
-    while let Some(entry) = entries.next_entry().await? {
+    let mut entries = tokio::fs::read_dir(dir).await.map_err(Error::Folder)?;
+    while let Some(entry) = entries.next_entry().await.map_err(Error::Folder)? {
         let path = entry.path();
         let is_mkv = path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("mkv"));
-        if is_mkv && entry.file_type().await?.is_file() {
+        if is_mkv && entry.file_type().await.map_err(Error::Folder)?.is_file() {
             files.push(path);
         }
     }
@@ -1137,6 +1167,8 @@ mod tests {
             Error::Cancelled,
             Error::Registration(None),
             Error::Registration(Some("Key is invalid".into())),
+            Error::Folder(io()),
+            Error::Settings(io()),
         ];
         for error in &errors {
             let text = error.to_string();
@@ -1165,6 +1197,19 @@ mod tests {
             "MakeMKV could not read this disc. It may be dirty, scratched or upside down. MakeMKV said: Failed to open disc."
         );
         assert_eq!(errors[2].detail().as_deref(), Some("broken pipe"));
+        // A staging folder that can't be written to is not put down to
+        // MakeMKV, and the system's words are kept.
+        assert_eq!(
+            errors[20].to_string(),
+            "The staging folder could not be read or written."
+        );
+        assert_eq!(errors[20].detail().as_deref(), Some("broken pipe"));
+        // Logs and the terminal get both.
+        assert_eq!(
+            errors[14].in_full(),
+            "MakeMKV made no progress for 10 minutes, so it was stopped. (during \"Saving\")"
+        );
+        assert_eq!(errors[9].in_full(), errors[9].to_string());
     }
 
     #[test]
@@ -1250,6 +1295,35 @@ echo 'MSG:5036,0,1,"Copy complete. 1 titles saved.","Copy complete. %1 titles sa
 
         assert_eq!(summary.saved, 1);
         assert_eq!(summary.files, [out.join("title_t00.mkv")]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_made_is_blamed_on_staging_and_makemkv_never_runs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        // A file where the folder to copy into should go.
+        let blocked = dir.path().join("staging");
+        std::fs::write(&blocked, "").unwrap();
+        let body = format!(r#"touch "{}/ran""#, dir.path().display());
+        let makemkv = fake_makemkvcon(dir.path(), &body).with_disc_files(false);
+
+        let result = makemkv
+            .rip(
+                &Source::Disc(0),
+                TitleSelection::One(0),
+                &blocked.join("job"),
+                None,
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .await;
+
+        let Err(error @ Error::Folder(_)) = result else {
+            panic!("{result:?}");
+        };
+        assert!(!error.to_string().contains("MakeMKV"), "{error}");
+        assert!(error.detail().is_some());
+        assert!(!dir.path().join("ran").exists());
     }
 
     #[cfg(unix)]

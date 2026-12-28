@@ -1522,7 +1522,8 @@ export function mockBackend(): Backend {
     case "trouble":
       status.activity = {
         kind: "trouble",
-        message: "makemkvcon produced no output for 60 seconds and was stopped",
+        // As the app words it now: a sentence, ending in a full stop.
+        message: "MakeMKV made no progress for 1 minute, so it was stopped.",
       };
       status.drive = null;
       break;

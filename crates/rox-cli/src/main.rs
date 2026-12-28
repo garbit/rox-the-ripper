@@ -228,9 +228,26 @@ async fn main() -> std::process::ExitCode {
         Err(error) if error.is::<Incomplete>() => std::process::ExitCode::from(2),
         Err(error) => {
             eprintln!("Error: {error:?}");
+            if let Some(said) = makemkv_said(&error) {
+                eprintln!("\nMore detail: {said}");
+            }
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// What MakeMKV said about a failed or stalled copy, which its error's
+/// sentence leaves out. (The system's own words, for MakeMKV that would
+/// not start, say, are already in the error's chain of causes.)
+fn makemkv_said(error: &anyhow::Error) -> Option<String> {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<rox_core::makemkv::Error>())
+        .and_then(|error| match error {
+            rox_core::makemkv::Error::RipFailed { detail, .. }
+            | rox_core::makemkv::Error::Stalled(_, detail) => detail.clone(),
+            _ => None,
+        })
 }
 
 async fn run() -> Result<()> {
@@ -749,7 +766,12 @@ async fn watch(
                 }
             }
             Err(_) if cancel.is_cancelled() => break,
-            Err(error) => eprintln!("This disc could not be processed: {error:#}"),
+            Err(error) => {
+                eprintln!("This disc could not be processed: {error:#}");
+                if let Some(said) = makemkv_said(&error) {
+                    eprintln!("More detail: {said}");
+                }
+            }
         }
         finished_disc = Some(drive.disc_name);
     }
@@ -853,7 +875,8 @@ fn print_report(report: &DiscReport) {
     for failed in &report.failed_titles {
         println!(
             "Title {} could not be ripped and is missing. {}",
-            failed.title, failed.detail
+            failed.title,
+            failed.in_full()
         );
     }
     if report.read_errors > 0 {
@@ -1697,6 +1720,21 @@ fn format_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_makemkv_said_about_a_stalled_title_is_found_under_the_pipeline_error() {
+        let stalled = rox_core::makemkv::Error::Stalled(
+            Duration::from_secs(600),
+            Some("during \"Saving\"".into()),
+        );
+        let error = anyhow::Error::new(rox_core::jobs::pipeline::PipelineError::Rip {
+            title: 3,
+            source: stalled,
+        })
+        .context("Could not rip the disc");
+        assert_eq!(makemkv_said(&error).as_deref(), Some("during \"Saving\""));
+        assert_eq!(makemkv_said(&anyhow!("something else")), None);
+    }
 
     /// Where a disk that is not plugged in would be mounted.
     #[cfg(any(target_os = "macos", target_os = "linux"))]

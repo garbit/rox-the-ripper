@@ -196,7 +196,7 @@ export function JobRow({
         )}
         {showTiming && job.state === "failed" && job.error_detail && (
           <details className="jobrow__said">
-            <summary>What MakeMKV said</summary>
+            <summary>More detail</summary>
             <p>{job.error_detail}</p>
           </details>
         )}

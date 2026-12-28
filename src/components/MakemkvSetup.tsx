@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { onMac } from "../lib/backend";
-import { MAKEMKV_BETA_KEY, MAKEMKV_BUY, MAKEMKV_DOWNLOAD } from "../lib/copy";
+import { MAKEMKV_BETA_KEY, MAKEMKV_BUY, MAKEMKV_DOWNLOAD, sentence } from "../lib/copy";
 import { size } from "../lib/format";
 import { useApp } from "../lib/store";
 import type { InstallStep } from "../lib/types";
@@ -182,10 +182,7 @@ export function MakemkvKeyForm({ lead = "Or enter a key.", onDone }: { lead?: st
           {action.busy ? "Registering…" : "Register"}
         </button>
       </div>
-      {action.error && (
-        // MakeMKV's own refusals come as sentences; some of the app's don't.
-        <p className="keyform__error">{/[.!?]$/.test(action.error) ? action.error : `${action.error}.`}</p>
-      )}
+      {action.error && <p className="keyform__error">{sentence(action.error)}</p>}
       {saved && <p className="keyform__ok">MakeMKV accepted the key.</p>}
     </form>
   );

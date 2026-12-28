@@ -163,7 +163,7 @@ export interface Job {
   choice: MovieChoice | null;
   review: ReviewReason | null;
   error: string | null;
-  /** What MakeMKV said about `error`, as written, where the sentence leaves it out. */
+  /** What MakeMKV or the system said about `error`, as written, where the sentence leaves it out. */
   error_detail?: string | null;
   /** This job's own folder inside the staging folder. */
   staging_dir: string;

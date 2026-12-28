@@ -9,7 +9,7 @@ import { canFileAgain, JobRow, jobStatus } from "../components/JobRow";
 import { CopyWhileRipping, passedOver } from "../components/WhichCopy";
 import { Banner, Chip, ConfirmButton, Page, Poster, ProgressBar, RevealButton, useAction } from "../components/ui";
 import { demo, type Backend } from "../lib/backend";
-import { blockerCopy, MAKEMKV_KEY_EXPIRED, MAKEMKV_KEY_EXPIRED_STILL_RIPPING } from "../lib/copy";
+import { blockerCopy, MAKEMKV_KEY_EXPIRED, MAKEMKV_KEY_EXPIRED_STILL_RIPPING, sentence } from "../lib/copy";
 import {
   clockTime,
   dayLabel,
@@ -801,7 +801,7 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
         wantsYou: true,
         detail: (
           <>
-            {activity.message}. RoxTheRipper keeps trying. If MakeMKV's own window is open, close it: only one program
+            {sentence(activity.message)} RoxTheRipper keeps trying. If MakeMKV's own window is open, close it: only one program
             can use the drive at a time.
           </>
         ),
