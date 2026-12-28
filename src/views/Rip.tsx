@@ -610,7 +610,7 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
           actions: (
             <>
               {tray}
-              {fileAgain("Try filing now")}
+              {finished && canFileAgain(finished) && fileAgain("Try filing now")}
             </>
           ),
         };
@@ -626,7 +626,7 @@ function sceneFor(activity: Activity, context: SceneContext): Scene {
           actions: (
             <>
               {tray}
-              {fileAgain("File now")}
+              {finished && canFileAgain(finished) && fileAgain("File now")}
             </>
           ),
         };

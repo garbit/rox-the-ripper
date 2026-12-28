@@ -24,7 +24,8 @@
 //   website's demo: a disc goes in by itself and is filed in about half a minute),
 //   filingdisc, waitingdisc, stoppeddisc, filefailed (a film copied but not
 //   filed, still in the drive: being filed, waiting for the library, filing
-//   stopped, or filing failed with the copy safe in staging), tvclash (a TV disc
+//   stopped, or filing failed with the copy safe in staging; add `&unnamed` for
+//   one with nothing to file it as, which offers no filing button), tvclash (a TV disc
 //   in review because two of its episodes are in the library as different files),
 //   tvstop (a TV disc copying, four of its six episodes done, to stop and keep them;
 //   `&onerun` copies them all in one run, so no count is known),
@@ -1313,11 +1314,14 @@ export function mockBackend(): Backend {
       // A disc copied but not filed, still in the drive: being filed, waiting
       // for the library, filing stopped, or filing failed with the copy safe.
       const state = ({ filingdisc: "moving", waitingdisc: "waiting_for_library", stoppeddisc: "filing_stopped", filefailed: "failed" } as const)[scene];
+      // `&unnamed`: its film was never named, so there is nothing to file it as yet.
+      const unnamed = new URLSearchParams(window.location.search).has("unnamed");
       jobs = jobs.map((j) =>
         j.id === "w-goldrush"
           ? {
               ...j,
               state,
+              choice: unnamed ? null : j.choice,
               created_at: NOW - 30 * 60,
               note: state === "waiting_for_library" ? j.note : null,
               error: state === "failed" ? `Couldn't copy into ${MOVIES}: there isn't enough free space on that disk.` : null,
