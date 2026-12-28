@@ -244,6 +244,8 @@ export interface Backend {
   libraryRemembered(): Promise<CatalogueView | null>;
   /** Look up a batch of missing details. Resolves to all details and how many are still missing. */
   libraryFillDetails(): Promise<[Record<string, Details>, number]>;
+  /** Look up one title's details again now (key `movie:<id>` or `tv:<id>`). Resolves as libraryFillDetails does. */
+  libraryRefreshDetails(key: string): Promise<[Record<string, Details>, number]>;
 
   pickFolder(title: string, startAt?: string): Promise<string | null>;
   pickFile(title: string): Promise<string | null>;
@@ -373,6 +375,7 @@ async function tauriBackend(): Promise<Backend> {
     libraryCatalogue: () => invoke("library_catalogue"),
     libraryRemembered: () => invoke("library_remembered"),
     libraryFillDetails: () => invoke("library_fill_details"),
+    libraryRefreshDetails: (key) => invoke("library_refresh_details", { key }),
     async pickFolder(title, startAt) {
       const picked = await dialog.open({
         title,

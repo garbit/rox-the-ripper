@@ -2546,6 +2546,21 @@
   line-height: 1.25;
 }
 
+.libdetail__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.libdetail__links .link:disabled {
+  color: var(--text-3);
+  cursor: default;
+}
+
+.libdetail__links + .libdetail__note:not(:empty) {
+  margin-top: 4px;
+}
+
 .overview {
   display: grid;
   gap: 16px;

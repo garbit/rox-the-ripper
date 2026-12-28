@@ -675,6 +675,34 @@ pub struct Details {
     /// Series: episodes per season, as `(season, count)`.
     #[serde(default)]
     pub season_sizes: Vec<(u32, u32)>,
+    /// Seconds since the Unix epoch these were fetched; 0 in entries kept
+    /// from before this was noted, which are as good as never fetched.
+    #[serde(default)]
+    pub fetched_unix: u64,
+}
+
+/// How old a show's details may get before they are fetched again: a show
+/// still being made gains episodes, and the library counts what is missing
+/// against them. Films don't change, so theirs are kept.
+pub const SHOW_DETAILS_KEPT_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// A show's details that TMDB listed no seasons in are asked for again after
+/// a day rather than a month: a show announced but not yet listed in full.
+const EMPTY_SHOW_DETAILS_KEPT_SECS: u64 = 24 * 60 * 60;
+
+impl Details {
+    /// Whether these are a show's details old enough to fetch again at `now`.
+    fn stale(&self, key: &str, now: u64) -> bool {
+        if !key.starts_with("tv:") {
+            return false;
+        }
+        let kept = if self.season_sizes.is_empty() {
+            EMPTY_SHOW_DETAILS_KEPT_SECS
+        } else {
+            SHOW_DETAILS_KEPT_SECS
+        };
+        self.fetched_unix == 0 || now.saturating_sub(self.fetched_unix) >= kept
+    }
 }
 
 /// Details by key: `movie:634`, `tv:1668`.
@@ -700,8 +728,10 @@ pub fn save_cache(path: &Path, cache: &DetailsCache) -> std::io::Result<()> {
     crate::fsutil::write_atomic(path, json.as_bytes(), crate::fsutil::Access::Normal)
 }
 
-/// Keys in the catalogue that the cache has no details for.
-pub fn missing_details(catalogue: &Catalogue, cache: &DetailsCache) -> Vec<String> {
+/// Keys in the catalogue that the cache has no details for, then those whose
+/// details are due to be fetched again at `now` (see [`SHOW_DETAILS_KEPT_SECS`]),
+/// so what has no poster yet comes first.
+pub fn missing_details(catalogue: &Catalogue, cache: &DetailsCache, now: u64) -> Vec<String> {
     let films = catalogue
         .films
         .iter()
@@ -712,12 +742,15 @@ pub fn missing_details(catalogue: &Catalogue, cache: &DetailsCache) -> Vec<Strin
         .iter()
         .filter_map(|s| s.name.tmdb_id)
         .map(tv_key);
-    let mut keys: Vec<String> = films
-        .chain(shows)
-        .filter(|k| !cache.contains_key(k))
-        .collect();
+    let mut keys: Vec<String> = films.chain(shows).collect();
+    keys.sort();
     keys.dedup();
-    keys
+    let (mut absent, stale): (Vec<String>, Vec<String>) = keys
+        .into_iter()
+        .filter(|k| cache.get(k).is_none_or(|d| d.stale(k, now)))
+        .partition(|k| !cache.contains_key(k));
+    absent.extend(stale);
+    absent
 }
 
 /// Look up `keys` on TMDB and add what is found to `cache`. Stops at the
@@ -725,11 +758,14 @@ pub fn missing_details(catalogue: &Catalogue, cache: &DetailsCache) -> Vec<Strin
 ///
 /// Returns how many were added, and the keys TMDB has nothing under (a folder
 /// tagged with a wrong id), which the caller should stop asking about. Any
-/// other failure (no network, a refused key) ends the batch.
+/// other failure (no network, a refused key) ends the batch. Details already
+/// in the cache are replaced only by ones fetched, never lost to a failure.
+/// What is added is marked as fetched at `now`.
 pub async fn fetch_details(
     meta: &(impl crate::identify::Metadata + crate::identify::TvMetadata),
     keys: &[String],
     cache: &mut DetailsCache,
+    now: u64,
 ) -> Result<(usize, Vec<String>), crate::identify::MetadataError> {
     use crate::identify::MetadataError;
     let mut added = 0;
@@ -757,6 +793,7 @@ pub async fn fetch_details(
                     overview: film.overview,
                     runtime_mins: film.runtime_mins,
                     season_sizes: Vec::new(),
+                    fetched_unix: now,
                 }
             }
             "tv" => {
@@ -778,6 +815,7 @@ pub async fn fetch_details(
                         .iter()
                         .map(|s| (s.number, s.episode_count))
                         .collect(),
+                    fetched_unix: now,
                 }
             }
             _ => continue,
@@ -1178,19 +1216,131 @@ mod tests {
         };
 
         let mut cache = DetailsCache::new();
-        let missing = missing_details(&catalogue, &cache);
+        let missing = missing_details(&catalogue, &cache, NOW);
         assert_eq!(missing, ["movie:949", "tv:100"]);
         assert_eq!(
-            fetch_details(&meta, &missing, &mut cache).await.unwrap(),
+            fetch_details(&meta, &missing, &mut cache, NOW)
+                .await
+                .unwrap(),
             (2, Vec::new())
         );
         assert_eq!(cache["movie:949"].runtime_mins, Some(170));
         assert_eq!(cache["tv:100"].season_sizes, [(1, 24)]);
-        assert!(missing_details(&catalogue, &cache).is_empty());
+        assert_eq!(cache["tv:100"].fetched_unix, NOW);
+        assert!(missing_details(&catalogue, &cache, NOW).is_empty());
 
         let path = dir.path().join("cache.json");
         save_cache(&path, &cache).unwrap();
         assert_eq!(load_cache(&path), cache);
         assert!(load_cache(&dir.path().join("none.json")).is_empty());
+    }
+
+    const NOW: u64 = 1_800_000_000;
+    const DAY: u64 = 24 * 60 * 60;
+
+    fn shows_and_a_film() -> Catalogue {
+        let dir = TempDir::new().unwrap();
+        let movies = dir.path().join("Movies");
+        touch(
+            &movies,
+            "Heat (1995) [tmdbid-949]/Heat (1995) [tmdbid-949].mkv",
+        );
+        let shows = dir.path().join("Shows");
+        touch(
+            &shows,
+            "Friends (1994) [tmdbid-100]/Season 01/Friends (1994) S01E01.mkv",
+        );
+        touch(
+            &shows,
+            "Severance (2022) [tmdbid-200]/Season 01/Severance (2022) S01E01.mkv",
+        );
+        scan_catalogue(&movies, &shows)
+    }
+
+    fn details(fetched_unix: u64, season_sizes: &[(u32, u32)]) -> Details {
+        Details {
+            title: "Something".into(),
+            year: None,
+            poster_path: None,
+            overview: None,
+            runtime_mins: None,
+            season_sizes: season_sizes.to_vec(),
+            fetched_unix,
+        }
+    }
+
+    #[test]
+    fn a_shows_details_are_fetched_again_after_thirty_days_and_a_films_are_kept() {
+        let catalogue = shows_and_a_film();
+        let mut cache = DetailsCache::new();
+        cache.insert("movie:949".into(), details(NOW - 400 * DAY, &[]));
+        cache.insert("tv:100".into(), details(NOW - 29 * DAY, &[(1, 24)]));
+        cache.insert("tv:200".into(), details(NOW - 30 * DAY, &[(1, 9)]));
+        assert_eq!(missing_details(&catalogue, &cache, NOW), ["tv:200"]);
+        assert_eq!(
+            missing_details(&catalogue, &cache, NOW + DAY),
+            ["tv:100", "tv:200"]
+        );
+    }
+
+    #[test]
+    fn a_shows_details_kept_from_before_with_no_season_sizes_are_fetched_again() {
+        let catalogue = shows_and_a_film();
+        let mut cache = DetailsCache::new();
+        cache.insert("movie:949".into(), details(0, &[]));
+        // Kept from before the time was noted: no time, no sizes.
+        cache.insert("tv:100".into(), details(0, &[]));
+        // TMDB listed no seasons a day ago: asked again, but not sooner.
+        cache.insert("tv:200".into(), details(NOW - DAY + 1, &[]));
+        assert_eq!(missing_details(&catalogue, &cache, NOW), ["tv:100"]);
+        assert_eq!(
+            missing_details(&catalogue, &cache, NOW + 1),
+            ["tv:100", "tv:200"]
+        );
+        // An old cache file, with neither field, still loads.
+        let old: DetailsCache = serde_json::from_str(
+            r#"{"tv:100":{"title":"Friends","year":1994,"poster_path":null,"overview":null,"runtime_mins":null}}"#,
+        )
+        .unwrap();
+        assert_eq!(old["tv:100"].fetched_unix, 0);
+        assert!(old["tv:100"].season_sizes.is_empty());
+    }
+
+    #[test]
+    fn what_has_no_details_comes_before_what_is_being_refreshed() {
+        let catalogue = shows_and_a_film();
+        let mut cache = DetailsCache::new();
+        cache.insert("tv:100".into(), details(1, &[(1, 24)]));
+        assert_eq!(
+            missing_details(&catalogue, &cache, NOW),
+            ["movie:949", "tv:200", "tv:100"]
+        );
+    }
+
+    #[tokio::test]
+    async fn details_refreshed_replace_the_old_ones_and_a_failure_keeps_them() {
+        use crate::identify::testing::{Fake, FakeBoth, FakeTv};
+
+        let meta = FakeBoth {
+            films: Fake::new(&[]),
+            tv: FakeTv::default()
+                .series(100, "Friends", 1994)
+                .season(100, 1, &[Some(22); 24])
+                .season(100, 2, &[Some(22); 3]),
+        };
+        let mut cache = DetailsCache::new();
+        cache.insert("tv:100".into(), details(1, &[(1, 24)]));
+        cache.insert("tv:300".into(), details(1, &[(1, 6)]));
+        fetch_details(&meta, &["tv:100".into()], &mut cache, NOW)
+            .await
+            .unwrap();
+        assert_eq!(cache["tv:100"].season_sizes, [(1, 24), (2, 3)]);
+        assert_eq!(cache["tv:100"].fetched_unix, NOW);
+        // TMDB has nothing under 300 now: what was known is kept.
+        let (_, gone) = fetch_details(&meta, &["tv:300".into()], &mut cache, NOW)
+            .await
+            .unwrap();
+        assert_eq!(gone, ["tv:300"]);
+        assert_eq!(cache["tv:300"].season_sizes, [(1, 6)]);
     }
 }

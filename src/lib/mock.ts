@@ -2594,6 +2594,12 @@ export function mockBackend(): Backend {
       };
       return later([libraryDetails, 0] as [Record<string, Details>, number], 1500);
     },
+    libraryRefreshDetails(key) {
+      const known = libraryDetails[key];
+      if (!known) return Promise.reject("TMDB no longer lists this title under its id, so its details can't be refreshed.");
+      libraryDetails = { ...libraryDetails, [key]: { ...known, fetched_unix: Math.floor(Date.now() / 1000) } };
+      return later([libraryDetails, 0] as [Record<string, Details>, number], 900);
+    },
     pickFolder: (title) => later(`${HOME}/${title.includes("rips") ? "Old rips" : "Films"}`),
     pickFile: () => later("/opt/makemkv/bin/makemkvcon"),
     reveal: (path) => later(console.info("reveal", path)),

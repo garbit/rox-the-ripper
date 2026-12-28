@@ -259,6 +259,15 @@ export function Library() {
 
   const current = all.find((item) => item.key === selected);
 
+  // One title's details fetched again: the rest of the page keeps up.
+  const gotDetails = (details: Record<string, Details>, missing: number) =>
+    setView((was) => {
+      if (!was) return was;
+      const next = { ...was, details, missing };
+      remembered = next;
+      return next;
+    });
+
   // A rip opened from History: select its title once the list has it, or say
   // why not once the list is as fresh as it will get. A reading that failed
   // ends the search too, so a later one doesn't jump to the title unasked.
@@ -365,9 +374,21 @@ export function Library() {
               <Icon name="x" size={14} />
             </button>
             {current.kind === "film" ? (
-              <FilmDetail key={current.key} item={current} film={current.film} onChanged={changed} />
+              <FilmDetail
+                key={current.key}
+                item={current}
+                film={current.film}
+                onChanged={changed}
+                onDetails={gotDetails}
+              />
             ) : (
-              <ShowDetail key={current.key} item={current} show={current.show} onChanged={changed} />
+              <ShowDetail
+                key={current.key}
+                item={current}
+                show={current.show}
+                onChanged={changed}
+                onDetails={gotDetails}
+              />
             )}
           </>
         ) : (
@@ -628,7 +649,7 @@ function Overview({
         <dt>Size</dt>
         <dd>{size(all.reduce((n, i) => n + i.bytes, 0))}</dd>
       </dl>
-      {filling && <p className="muted overview__note">Fetching posters: {missing} to go…</p>}
+      {filling && <p className="muted overview__note">Fetching posters and details: {missing} to go…</p>}
 
       {recent.length > 0 && (
         <section>
@@ -651,8 +672,31 @@ function Overview({
   );
 }
 
-function DetailHead({ item, tmdbUrl }: { item: Item; tmdbUrl: string | null }) {
+type OnDetails = (details: Record<string, Details>, missing: number) => void;
+
+function DetailHead({
+  item,
+  tmdbUrl,
+  detailsKey,
+  onDetails,
+}: {
+  item: Item;
+  tmdbUrl: string | null;
+  /** Where TMDB keeps this title's details (`movie:<id>`, `tv:<id>`); null when it isn't identified. */
+  detailsKey: string | null;
+  onDetails: OnDetails;
+}) {
   const { backend } = useApp();
+  const refreshing = useAction();
+  const [refreshed, setRefreshed] = useState(false);
+  const refresh = () =>
+    void refreshing.run(async () => {
+      if (!detailsKey) return;
+      setRefreshed(false);
+      const [details, missing] = await backend.libraryRefreshDetails(detailsKey);
+      onDetails(details, missing);
+      setRefreshed(true);
+    });
   return (
     <header className="inspector__head">
       <Poster path={item.details?.poster_path ?? null} title={item.title} size="lg" />
@@ -662,23 +706,49 @@ function DetailHead({ item, tmdbUrl }: { item: Item; tmdbUrl: string | null }) {
           {item.title}
           {item.year ? <span className="muted"> ({item.year})</span> : null}
         </h2>
-        {tmdbUrl && (
-          <button type="button" className="link" onClick={() => void backend.openUrl(tmdbUrl)}>
-            On TMDB
-            <Icon name="external" size={12} />
-          </button>
-        )}
+        <div className="libdetail__links">
+          {tmdbUrl && (
+            <button type="button" className="link" onClick={() => void backend.openUrl(tmdbUrl)}>
+              On TMDB
+              <Icon name="external" size={12} />
+            </button>
+          )}
+          {detailsKey && (
+            <button type="button" className="link" disabled={refreshing.busy} onClick={refresh}>
+              {refreshing.busy ? "Refreshing…" : "Refresh details"}
+            </button>
+          )}
+        </div>
+        <p className="muted libdetail__note" role="status">
+          {refreshed ? "Details refreshed from TMDB." : ""}
+        </p>
+        {refreshing.error && <p className="review__error">{refreshing.error}</p>}
       </div>
     </header>
   );
 }
 
-function FilmDetail({ item, film, onChanged }: { item: Item; film: FilmEntry; onChanged: (message: string) => void }) {
+function FilmDetail({
+  item,
+  film,
+  onChanged,
+  onDetails,
+}: {
+  item: Item;
+  film: FilmEntry;
+  onChanged: (message: string) => void;
+  onDetails: OnDetails;
+}) {
   const main = film.files[0];
   const listed = item.details?.runtime_mins;
   return (
     <div className="inspector__body">
-      <DetailHead item={item} tmdbUrl={film.tmdb_id ? `${TMDB}/movie/${film.tmdb_id}` : null} />
+      <DetailHead
+        item={item}
+        tmdbUrl={film.tmdb_id ? `${TMDB}/movie/${film.tmdb_id}` : null}
+        detailsKey={film.tmdb_id != null ? `movie:${film.tmdb_id}` : null}
+        onDetails={onDetails}
+      />
       {item.details?.overview && <p className="libdetail__overview">{item.details.overview}</p>}
       {!item.identified && <Banner tone="warn">Not identified. Use Organise a folder on it to name it.</Banner>}
       <dl className="facts">
@@ -734,7 +804,17 @@ function absentSeasons(show: ShowEntry, sizes: Map<number, number>): number[] {
   return Array.from({ length: last - first + 1 }, (_, i) => first + i).filter((n) => !held.has(n));
 }
 
-function ShowDetail({ item, show, onChanged }: { item: Item; show: ShowEntry; onChanged: (message: string) => void }) {
+function ShowDetail({
+  item,
+  show,
+  onChanged,
+  onDetails,
+}: {
+  item: Item;
+  show: ShowEntry;
+  onChanged: (message: string) => void;
+  onDetails: OnDetails;
+}) {
   const sizes = new Map(item.details?.season_sizes ?? []);
   const absent = absentSeasons(show, sizes);
   const listed = [
@@ -744,7 +824,12 @@ function ShowDetail({ item, show, onChanged }: { item: Item; show: ShowEntry; on
   const doubled = show.seasons.reduce((n, s) => n + s.episodes.filter((e) => e.copies?.length).length, 0);
   return (
     <div className="inspector__body">
-      <DetailHead item={item} tmdbUrl={show.tmdb_id ? `${TMDB}/tv/${show.tmdb_id}` : null} />
+      <DetailHead
+        item={item}
+        tmdbUrl={show.tmdb_id ? `${TMDB}/tv/${show.tmdb_id}` : null}
+        detailsKey={show.tmdb_id != null ? `tv:${show.tmdb_id}` : null}
+        onDetails={onDetails}
+      />
       {item.details?.overview && <p className="libdetail__overview">{item.details.overview}</p>}
       {show.folders.length > 1 && (
         <Banner tone="warn">

@@ -211,14 +211,15 @@ impl App {
 }
 
 impl App {
-    /// Details still to look up, leaving out ids TMDB does not know.
+    /// Details still to look up, or due to be looked up again, leaving out
+    /// ids TMDB does not know.
     fn missing(&self, catalogue: &Catalogue, cache: &DetailsCache) -> Vec<String> {
         let unfindable = self
             .unfindable
             .lock()
             .map(|s| s.clone())
             .unwrap_or_default();
-        missing_details(catalogue, cache)
+        missing_details(catalogue, cache, updates::unix_now())
             .into_iter()
             .filter(|key| !unfindable.contains(key))
             .collect()
@@ -1623,13 +1624,52 @@ async fn library_fill_details(app: State<'_, App>) -> CommandResult<(DetailsCach
     let missing = app.missing(&catalogue, &cache);
     let batch: Vec<String> = missing.iter().take(FILL_BATCH).cloned().collect();
     let tmdb = app.engine.tmdb(&app.host, &settings).map_err(text)?;
-    let result = fetch_details(&tmdb, &batch, &mut cache).await;
+    let result = fetch_details(&tmdb, &batch, &mut cache, updates::unix_now()).await;
     catalogue::save_cache(&cache_path, &cache).map_err(text)?;
     let (_, not_found) = result.map_err(text)?;
     if let Ok(mut unfindable) = app.unfindable.lock() {
         unfindable.extend(not_found);
     }
     let left = app.missing(&catalogue, &cache).len();
+    Ok((cache, left))
+}
+
+/// Look up one film's or show's details again now (`movie:634`, `tv:1668`),
+/// however recently they were fetched, and return the whole cache with how
+/// many are still missing. What was known is kept if the lookup fails.
+#[tauri::command]
+async fn library_refresh_details(
+    app: State<'_, App>,
+    key: String,
+) -> CommandResult<(DetailsCache, usize)> {
+    let _one_at_a_time = app.filling.lock().await;
+    let settings = app.engine.settings();
+    let cache_path = catalogue_cache(app.engine.paths());
+    let path = cache_path.clone();
+    let mut cache = tauri::async_runtime::spawn_blocking(move || catalogue::load_cache(&path))
+        .await
+        .map_err(text)?;
+    let tmdb = app.engine.tmdb(&app.host, &settings).map_err(text)?;
+    let (_, not_found) = fetch_details(
+        &tmdb,
+        std::slice::from_ref(&key),
+        &mut cache,
+        updates::unix_now(),
+    )
+    .await
+    .map_err(text)?;
+    if !not_found.is_empty() {
+        return Err(
+            "TMDB no longer lists this title under its id, so its details can't be refreshed."
+                .into(),
+        );
+    }
+    catalogue::save_cache(&cache_path, &cache).map_err(text)?;
+    if let Ok(mut unfindable) = app.unfindable.lock() {
+        unfindable.remove(&key);
+    }
+    let known = app.catalogue.lock().ok().and_then(|c| c.clone());
+    let left = known.map_or(0, |catalogue| app.missing(&catalogue, &cache).len());
     Ok((cache, left))
 }
 
@@ -2018,6 +2058,7 @@ pub fn run() {
             library_catalogue,
             library_remembered,
             library_fill_details,
+            library_refresh_details,
             app_version,
             subscribe_updates,
             check_for_updates,

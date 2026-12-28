@@ -205,6 +205,15 @@ more than that, **More detail** under it shows those words as written: useful
 when reporting a problem. `rox-cli` prints them after the sentence, and so do
 the notices for a disc that was only partly ripped.
 
+## The Library
+
+The **Library** screen shows the films and shows in your library folders, with
+posters and details from TMDB when you have a TMDB key. A show's details,
+which say how many episodes each season has, are fetched again once they are
+30 days old, so a show still being made learns about its new episodes. A
+film's are kept. **Refresh details** beside a title fetches its details again
+straight away.
+
 ## Files you ripped earlier
 
 **Organise a folder** files a folder of existing rips. It shows a preview

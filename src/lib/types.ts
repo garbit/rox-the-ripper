@@ -694,6 +694,8 @@ export interface Details {
   runtime_mins: number | null;
   /** Series: [season, episode count]. */
   season_sizes: [number, number][];
+  /** Seconds since the Unix epoch these were fetched; 0 when not known. A show's are fetched again after 30 days. */
+  fetched_unix?: number;
 }
 
 export interface CatalogueView {
@@ -702,7 +704,7 @@ export interface CatalogueView {
   /** Library folders that could not be read. */
   unavailable: string[];
   details: Record<string, Details>;
-  /** How many items still have no details. */
+  /** How many items still have no details, or have a show's that are due to be fetched again. */
   missing: number;
   /** True when this is the library as last read, not as it is now. */
   behind?: boolean;

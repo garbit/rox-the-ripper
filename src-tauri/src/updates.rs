@@ -493,7 +493,7 @@ fn newest(releases: &[Release], current: &Version, prereleases: bool) -> Option<
         .max_by(|a, b| a.version.cmp(&b.version))
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
