@@ -27,6 +27,10 @@
 //   stopped, or filing failed with the copy safe in staging; add `&unnamed` for
 //   one with nothing to file it as, which offers no filing button), tvclash (a TV disc
 //   in review because two of its episodes are in the library as different files),
+//   filmclash (a film's rip in review because the library has a different file
+//   under its name; the disc's other cut was set aside when it was named, so
+//   Use a different title offers it, and filing it finds it is the library's
+//   own file),
 //   tvunclear (a TV disc in review whose name fits two series, Blackadder and
 //   Black Books, both listed to choose from; each title's episode name and
 //   whether its length fits follow the series, season and numbers given),
@@ -570,6 +574,25 @@ export function mockBackend(): Backend {
         ],
       }),
       ...jobs.filter((j) => j.id !== "r-ranger"),
+    ];
+  }
+  if (scene === "filmclash") {
+    // The Phantom of the Opera named as its 1h 58 cut; the library's file is the 1h 53 one, kept aside here.
+    const [cut, other] = ripped("c-phantom", [117.6, 112.9]);
+    jobs = [
+      job("c-phantom", 25 * 60, {
+        state: "needs_review",
+        review: "conflict",
+        kind: "movie",
+        label: "PHANTOM_OPERA",
+        disc_name: "The Phantom of the Opera",
+        choice: choice(FILMS.phantom),
+        main_title: 0,
+        target: filedAt(FILMS.phantom),
+        titles: cut ? [cut] : [],
+        set_aside: other ? [other] : [],
+      }),
+      ...jobs.filter((j) => j.id !== "r-phantom"),
     ];
   }
   if (scene === "tvunclear") {
@@ -2142,13 +2165,16 @@ export function mockBackend(): Backend {
     resolveReview(jobId, titleId, picked) {
       const current = jobs.find((j) => j.id === jobId);
       if (!current) return Promise.reject("that disc is no longer in the list");
+      // As the app does: the titles not chosen are set aside until the film is filed.
+      const all = [...current.titles, ...(current.set_aside ?? [])].filter((t) => t.file != null);
       patchJob(jobId, {
         state: "moving",
         review: null,
         kind: "movie",
         choice: picked,
         main_title: titleId,
-        titles: current.titles.filter((t) => t.title_id === titleId),
+        titles: all.filter((t) => t.title_id === titleId),
+        set_aside: all.filter((t) => t.title_id !== titleId),
       });
       setTimeout(() => {
         const name = `${picked.title}${picked.year ? ` (${picked.year})` : ""} [tmdbid-${picked.tmdb_id}]`;
@@ -2157,6 +2183,9 @@ export function mockBackend(): Backend {
           target: `${settings.movies_dir}/${name}/${name}.mkv`,
           finished_at: NOW,
           titles: [],
+          set_aside: [],
+          // The cut the library had all along.
+          ...(scene === "filmclash" && titleId === 1 ? { note: "An identical file was already in the library." } : {}),
         });
       }, 2000);
       return later(undefined);
@@ -2213,6 +2242,7 @@ export function mockBackend(): Backend {
         choice: picked,
         main_title: titleId,
         titles: current.titles.filter((t) => t.title_id === titleId),
+        set_aside: current.titles.filter((t) => t.title_id !== titleId && t.file != null),
       });
       return later(undefined);
     },
@@ -2341,13 +2371,14 @@ export function mockBackend(): Backend {
           finished_at: NOW,
           target: filed.target,
           titles: was.titles.map((t) => ({ ...t, file: null })),
+          set_aside: [],
           note: film
             ? "The film is filed. What else was copied from its disc was discarded."
             : "What was filed stays in your library. The rest of what was copied was discarded.",
         });
         return later(undefined);
       }
-      patchJob(jobId, { state: "discarded", review: null, finished_at: NOW, titles: [] });
+      patchJob(jobId, { state: "discarded", review: null, finished_at: NOW, titles: [], set_aside: [] });
       return later(undefined);
     },
     retryJob(jobId) {

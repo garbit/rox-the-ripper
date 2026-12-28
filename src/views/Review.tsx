@@ -4,7 +4,9 @@ import { SeriesPicker, type SeriesPick } from "../components/SeriesPicker";
 import { Icon } from "../components/Icon";
 import { WhichCopy, likelyAnotherPart, useInTheWay } from "../components/WhichCopy";
 import { Banner, ConfirmButton, Empty, Page, PathText, ProgressBar, RevealButton, useAction } from "../components/ui";
+import { stagedTitles } from "../components/JobRow";
 import {
+  canUseAnotherTitle,
   filedAlreadyCopy,
   reviewExplanation,
   reviewHeadline,
@@ -338,7 +340,9 @@ function ReviewDetail({ job, onSettled }: { job: Job; onSettled: (settled: Settl
   }, []);
 
   const ripped = job.titles.filter((t) => t.file != null);
-  const totalBytes = ripped.reduce((sum, t) => sum + (t.size_bytes ?? 0), 0);
+  // Counted with the titles set aside when it was named: they are in staging until it is filed.
+  const staged = stagedTitles(job);
+  const totalBytes = staged.reduce((sum, t) => sum + (t.size_bytes ?? 0), 0);
   const [mode, setMode] = useState<Mode>(job.kind === "tv" || job.review === "tv" ? "tv" : "film");
   // Any disc can have been read as the wrong kind: a series' first disc with
   // two long episodes looks like a film in two cuts. Only a rip held by a
@@ -368,7 +372,7 @@ function ReviewDetail({ job, onSettled }: { job: Job; onSettled: (settled: Settl
           <h2>{jobName(job)}</h2>
           <p className="muted">
             Disc label {job.label || "(none)"} · ripped {dayLabel(job.created_at).toLowerCase()} at{" "}
-            {timeOfDay(job.created_at)} · {plural(ripped.length, "file")}, {size(totalBytes)}
+            {timeOfDay(job.created_at)} · {plural(staged.length, "file")}, {size(totalBytes)}
           </p>
           {stillUnsure && <p className="muted">Looked it up again: still not sure, so it stays here.</p>}
           {looking.error && <p className="review__error">{looking.error}</p>}
@@ -463,7 +467,11 @@ function FilmForm({
   const { backend, state } = useApp();
   const filing = useAction();
 
-  const ripped = job.titles.filter((t) => t.file != null);
+  // After a clash in the library, the titles passed over when it was named can be chosen again.
+  const switching = canUseAnotherTitle(job);
+  const ripped = (switching ? stagedTitles(job) : job.titles.filter((t) => t.file != null)).sort(
+    (a, b) => a.title_id - b.title_id,
+  );
   // With several titles, only suggest one when the disc was read as a film.
   const [titleId, setTitleId] = useState<number | null>(
     ripped.length === 1 ? (ripped[0]?.title_id ?? null) : job.main_title,
@@ -496,8 +504,13 @@ function FilmForm({
   }, [backend, picked]);
 
   const others = ripped.length - 1;
-  // Filing it under the film that is already there would only be refused again.
-  const inTheWay = job.review === "conflict" && picked != null && picked.tmdb_id === job.choice?.tmdb_id;
+  // Filing the same title under the film that is already there would only be refused again.
+  // Another title may be the very file the library has, or a better copy to choose what to do with.
+  const inTheWay =
+    job.review === "conflict" &&
+    picked != null &&
+    picked.tmdb_id === job.choice?.tmdb_id &&
+    titleId === job.main_title;
   const canFile = picked != null && titleId != null && !filing.busy && !inTheWay;
   const settle = (how: Settled["how"], act: () => Promise<unknown>) =>
     void filing.run(act).then((ok) => {
@@ -538,7 +551,12 @@ function FilmForm({
 
       {ripped.length > 1 && (
         <section className="review__block">
-          <h3>Which title is the film?</h3>
+          <h3>{switching ? "Use a different title" : "Which title is the film?"}</h3>
+          {switching && (
+            <p className="muted">
+              The title you chose clashed with the library's file. If it was the wrong one, choose another.
+            </p>
+          )}
           <ul className="choices">
             {ripped.map((title, index) => (
               <li key={title.title_id} className="choice-row">
@@ -558,7 +576,7 @@ function FilmForm({
           </ul>
           <p className="muted">
             “Show” finds a title's file so you can play it and see which it is. The ones you don't choose are
-            deleted when you file.
+            kept until the film is filed, then deleted.
           </p>
         </section>
       )}
@@ -592,7 +610,8 @@ function FilmForm({
           {inTheWay ? (
             <span className="muted">
               This film is already in your library. Choose which copy to keep above, or join this one on if
-              it's the film's next disc. Otherwise change the film, or discard this rip.
+              it's the film's next disc.{switching ? " Or use a different title." : ""} Otherwise change the
+              film, or discard this rip.
             </span>
           ) : picked ? (
             <>
@@ -601,7 +620,9 @@ function FilmForm({
               {titleId == null && <span className="muted">Choose which title is the film.</span>}
               {deleting && (
                 <span className="review__warning">
-                  {others === 1 ? "The other ripped title will be deleted." : `The other ${others} ripped titles will be deleted.`}
+                  {others === 1
+                    ? "The other ripped title will be deleted once this one is filed."
+                    : `The other ${others} ripped titles will be deleted once this one is filed.`}
                 </span>
               )}
             </>
@@ -621,7 +642,7 @@ function FilmForm({
           <ConfirmButton
             label="Discard rip"
             icon="trash"
-            confirmLabel={`Delete ${plural(ripped.length, "file")}`}
+            confirmLabel={`Delete ${plural(stagedTitles(job).length, "file")}`}
             disabled={filing.busy}
             onConfirm={() => settle("discarded", () => backend.discardJob(job.id))}
           />
@@ -629,7 +650,7 @@ function FilmForm({
             (deleting ? (
               <ConfirmButton
                 label="Keep for the next disc"
-                confirmLabel={`Keep it, delete ${deleting}`}
+                confirmLabel={`Keep it, delete ${deleting} once filed`}
                 cancelLabel="Not yet"
                 outlined={!partial}
                 danger={!partial}
@@ -645,7 +666,7 @@ function FilmForm({
           {deleting ? (
             <ConfirmButton
               label={filing.busy ? "Working…" : "File it…"}
-              confirmLabel={`File it, delete ${deleting}`}
+              confirmLabel={`File it, then delete ${deleting}`}
               cancelLabel="Not yet"
               primary={!partial}
               outlined
@@ -1074,7 +1095,7 @@ function EpisodesForm({
         </ul>
         <p className="muted">
           “Show” finds a title's file so you can play it. Leave the number empty for a title that isn't an
-          episode: it is deleted when you file.
+          episode: it is kept until the episodes are filed, then deleted.
         </p>
       </section>
 
@@ -1108,8 +1129,8 @@ function EpisodesForm({
               {skipped > 0 && (
                 <span className="review__warning">
                   {skipped === 1
-                    ? "The title without a number will be deleted."
-                    : `The ${skipped} titles without a number will be deleted.`}
+                    ? "The title without a number will be deleted once the episodes are filed."
+                    : `The ${skipped} titles without a number will be deleted once the episodes are filed.`}
                 </span>
               )}
             </>
@@ -1120,7 +1141,7 @@ function EpisodesForm({
           <ConfirmButton
             label="Discard rip"
             icon="trash"
-            confirmLabel={`Delete ${plural(ripped.length, "file")}`}
+            confirmLabel={`Delete ${plural(stagedTitles(job).length, "file")}`}
             disabled={busy}
             onConfirm={() => settle("discarded", () => backend.discardJob(job.id))}
           />
@@ -1146,7 +1167,7 @@ function EpisodesForm({
           ) : skipped > 0 ? (
             <ConfirmButton
               label={busy ? "Working…" : `File ${plural(episodes.length, "episode")}…`}
-              confirmLabel={`File them, delete ${plural(skipped, "title")}`}
+              confirmLabel={`File them, then delete ${plural(skipped, "title")}`}
               cancelLabel="Not yet"
               primary
               disabled={!canFile}

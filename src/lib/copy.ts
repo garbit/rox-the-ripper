@@ -80,7 +80,7 @@ export function reviewExplanation(job: Job): string {
     case "not_confident":
       return "TMDB had films with a similar name, but none matched closely enough on name and running time to file without asking. Pick the right one.";
     case "several_features":
-      return `This disc has ${count} feature-length titles. Usually they're two cuts of the film, or widescreen and fullscreen copies. All were ripped. Choose the one to keep; the other${count > 2 ? "s are" : " is"} deleted when you file it. If they're episodes of a series, switch to “TV episodes”.`;
+      return `This disc has ${count} feature-length titles. Usually they're two cuts of the film, or widescreen and fullscreen copies. All were ripped. Choose the one to keep; the other${count > 2 ? "s are" : " is"} kept until the one you choose is filed, then deleted. If they're episodes of a series, switch to “TV episodes”.`;
     case "tv":
       return `This is a TV disc (${plural(count, "title")} of similar length), but RoxTheRipper couldn't be sure of the series, the season or which episodes these are, so nothing was filed. Check its best guess below, put right what's wrong, and file them. If it's really a film, switch to “A film”.`;
     case "unknown_kind":
@@ -93,7 +93,7 @@ export function reviewExplanation(job: Job): string {
       return "This disc was named as a film whose earlier disc is waiting here for its next one, so it wasn't filed as a film of its own. Join it on below. If it's really something else, pick the film it is.";
     case "conflict":
       return job.kind === "movie"
-        ? "The library already has a file under this film's name, and it isn't the same as this rip. Nothing was replaced. If this is a better copy of the same film, put it in the other's place or keep both below. If it's the next disc of a film that came on several, join it on. Otherwise change the film, or discard this rip."
+        ? `The library already has a file under this film's name, and it isn't the same as this rip. Nothing was replaced. If this is a better copy of the same film, put it in the other's place or keep both below. If it's the next disc of a film that came on several, join it on.${canUseAnotherTitle(job) ? " If you chose the wrong title on the disc, use a different one below." : ""} Otherwise change the film, or discard this rip.`
         : job.kind === "tv"
           ? "Your library already has a different file for at least one of these episodes, so the episodes below weren't filed. Nothing was replaced. Check the episode numbers below, then keep the library's copies and file only the new episodes, or put this rip's copies in their place. Or discard this rip."
           : "The library already has a file under this name, and it isn't the same as this rip. Nothing was replaced. Change what it is, or discard this rip.";
@@ -176,6 +176,19 @@ export function blockerCopy(blocker: Blocker): BlockerCopy {
 }
 
 /** Why a TV disc could not be placed, one doubt at a time. */
+/**
+ * A film rip held by a clash in the library that can be filed from another of its disc's titles:
+ * one set aside when it was named. Not a film joined from several discs, whose file is the join.
+ */
+export function canUseAnotherTitle(job: Job): boolean {
+  return (
+    job.review === "conflict" &&
+    job.kind === "movie" &&
+    (job.discs ?? 0) <= 1 &&
+    (job.set_aside ?? []).some((t) => t.file != null)
+  );
+}
+
 export function tvDoubtCopy(doubt: TvDoubt): string {
   switch (doubt) {
     case "no_series":

@@ -105,6 +105,17 @@ To find a film, type its title, with the year after it to narrow it down
 Typos are allowed for. The first films found show their running times, to
 match against the disc.
 
+Titles you don't choose (another cut of the film, say, or a title left without
+an episode number) stay in the staging folder until what you chose is filed,
+and are deleted then, or with the rest of the rip if you discard it, also
+after a restart. So if the film you chose meets a different file under its
+name in the library, **Use a different title** in Needs review lets you file
+another of the disc's titles instead; one that is the very file the library
+has is simply marked as filed. That isn't offered for a film joined from
+several discs. Until then they count towards the rip's size when you discard
+it, and a disc refused for lack of room in staging says how much of it they
+take up.
+
 A disc read as a film that is really TV, or the other way round, can be
 switched in Needs review or while it copies.
 

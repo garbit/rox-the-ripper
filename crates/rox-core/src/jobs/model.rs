@@ -412,6 +412,12 @@ pub struct Job {
     /// filed. Only for a film that is filed unseen.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also_on_disc: Vec<DiscItem>,
+    /// Ripped titles a person (or the app) left out when the rip was named,
+    /// still in staging. Kept until what was chosen is filed, so that after
+    /// a clash in the library another of them can be chosen instead; then
+    /// deleted, or with the rest of the rip when it is discarded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set_aside: Vec<RippedTitle>,
 }
 
 impl Job {
@@ -458,6 +464,7 @@ impl Job {
             in_the_way: None,
             if_filed: None,
             also_on_disc: Vec::new(),
+            set_aside: Vec::new(),
         }
     }
 

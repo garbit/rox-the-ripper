@@ -121,8 +121,16 @@ export function discardable(job: Job): boolean {
       job.state === "waiting_for_library" ||
       job.state === "filing_stopped" ||
       job.state === "awaiting_part") &&
-    job.titles.some((t) => t.file != null)
+    stagedTitles(job).length > 0
   );
+}
+
+/**
+ * A rip's titles still in staging: those waiting to be filed, and those set aside when it was named,
+ * which are kept until it is filed. Discarding it deletes them all.
+ */
+export function stagedTitles(job: Job): Job["titles"] {
+  return [...job.titles, ...(job.set_aside ?? [])].filter((t) => t.file != null);
 }
 
 /**
@@ -130,12 +138,12 @@ export function discardable(job: Job): boolean {
  * cut, say, or some episodes): discarding it then deletes only what is still in staging.
  */
 export function partlyFiled(job: Job): boolean {
-  return job.titles.some((t) => t.file == null && t.target != null) && job.titles.some((t) => t.file != null);
+  return job.titles.some((t) => t.file == null && t.target != null) && stagedTitles(job).length > 0;
 }
 
 /** What a rip's files still in staging take up, `6.5 GB`, or "" when that wasn't recorded. */
 export function stagedSize(job: Job): string {
-  const staged = job.titles.filter((t) => t.file != null);
+  const staged = stagedTitles(job);
   if (staged.length === 0 || staged.some((t) => t.size_bytes == null)) return "";
   return size(staged.reduce((sum, t) => sum + (t.size_bytes ?? 0), 0));
 }

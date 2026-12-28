@@ -156,6 +156,11 @@ export interface Job {
   disc_name: string | null;
   kind: JobKind | null;
   titles: RippedTitle[];
+  /**
+   * Ripped titles left out when the rip was named, still in staging: kept until what was chosen
+   * is filed, so another can be chosen after a clash, then deleted. Absent when there are none.
+   */
+  set_aside?: RippedTitle[];
   /** The title that holds the film, among `titles`. */
   main_title: number | null;
   /** Film candidates, best first. */

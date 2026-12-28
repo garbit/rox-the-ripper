@@ -1462,8 +1462,8 @@ function NameWhileRipping({
       )}
       {onTv && leftBehind == null && job.titles.length > 1 && (
         <p className="namenow__note">
-          {plural(job.titles.length, "title")} are being copied. The longest is filed as the film and the rest are
-          deleted.
+          {plural(job.titles.length, "title")} are being copied. The longest is filed as the film, and the rest are
+          deleted once it is.
         </p>
       )}
       {picked && waiting && leftBehind == null && (
