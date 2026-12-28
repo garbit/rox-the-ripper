@@ -15,7 +15,7 @@ export function Starting() {
     return () => clearTimeout(timer);
   }, []);
   return (
-    <div className="boot" data-tauri-drag-region>
+    <main className="boot" data-tauri-drag-region>
       <div className="boot__card boot__card--starting" role="status">
         <span className="brand__mark brand__mark--lg boot__mark" aria-hidden="true" />
         <h1>Starting RoxTheRipper</h1>
@@ -32,14 +32,14 @@ export function Starting() {
           </div>
         )}
       </div>
-    </div>
+    </main>
   );
 }
 
 /** Starting failed: what went wrong, and Retry or Quit. */
 export function StartFailed({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
-    <div className="boot" data-tauri-drag-region>
+    <main className="boot" data-tauri-drag-region>
       <div className="boot__card" role="alert">
         <h1>RoxTheRipper couldn't start</h1>
         <p className="boot__error">{message}</p>
@@ -53,6 +53,6 @@ export function StartFailed({ message, onRetry }: { message: string; onRetry: ()
           </button>
         </div>
       </div>
-    </div>
+    </main>
   );
 }
