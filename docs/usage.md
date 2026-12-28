@@ -270,9 +270,9 @@ RoxTheRipper finds MakeMKV in the usual places by itself. To use another
 copy, click **Locate…** under MakeMKV in Settings and choose MakeMKV.app (the
 program inside it is used), or the `makemkvcon` program itself; anything
 that isn't a MakeMKV your computer can run is refused. If the copy you chose
-is later moved, deleted or broken by an update, ripping waits and says "The
-MakeMKV you chose can't be used": **Find it for me** goes back to the copy in
-the usual places. Another copy is never used in its place without asking.
+is later moved, deleted or broken by an update, ripping waits and the Rip
+screen, Setup and Settings all say "The MakeMKV you chose can't be used":
+**Find it for me** goes back to the copy in the usual places. Another copy is never used in its place without asking.
 
 **MakeMKV key** in Settings says whether MakeMKV has a key (given here or in
 MakeMKV's own window), and whether MakeMKV has said it expired. **Enter a

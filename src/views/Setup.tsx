@@ -174,7 +174,14 @@ export function Setup() {
     await refreshPreflight();
   });
 
-  const makemkv = check("makemkv");
+  // The copy chosen in Settings is there but won't start (broken by an update, say): only trying it shows that,
+  // and the drive loop has, so this says what the Rip screen says.
+  const wontStart =
+    settings.makemkvcon_path != null &&
+    status.activity.kind === "blocked" &&
+    status.activity.blocker === "makemkv_chosen_unusable";
+  const checked = check("makemkv");
+  const makemkv = checked && wontStart ? { ...checked, status: "action" as const } : checked;
   // The copy chosen in Settings has gone or won't run; no other is used in its place unasked.
   const chosenUnusable = makemkv != null && makemkv.status !== "ok" && settings.makemkvcon_path != null;
   const tmdb = check("tmdb");
@@ -235,7 +242,7 @@ export function Setup() {
     if (picked) await saveSettings({ staging_dir: picked });
   });
 
-  const ready = preflight?.ready ?? false;
+  const ready = (preflight?.ready ?? false) && !wontStart;
   const finish = run(async () => {
     await saveSettings({ setup_done: true });
     go("rip");

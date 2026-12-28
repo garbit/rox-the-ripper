@@ -120,9 +120,14 @@ export function Settings() {
     });
   const findMakemkv = () => void action.run(() => useMakemkv(null));
 
-  const found = preflight?.checks.find((c) => c.id === "makemkv");
-  // MakeMKV won't read discs until it has a key: its trial is over, or its key ran out and it refused one.
   const activity = state.status.activity;
+  const check = preflight?.checks.find((c) => c.id === "makemkv");
+  // The copy chosen is there but won't start (broken by an update, say): only trying it shows that, and the
+  // drive loop has, so this says what the Rip screen says.
+  const wontStart =
+    !!settings.makemkvcon_path && activity.kind === "blocked" && activity.blocker === "makemkv_chosen_unusable";
+  const found = check && wontStart ? { ...check, status: "action" as const } : check;
+  // MakeMKV won't read discs until it has a key: its trial is over, or its key ran out and it refused one.
   const keyRefusal =
     activity.kind === "blocked" && (activity.blocker === "makemkv_expired" || activity.blocker === "makemkv_key_expired")
       ? blockerCopy(activity.blocker)

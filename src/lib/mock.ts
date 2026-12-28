@@ -1383,6 +1383,13 @@ export function mockBackend(): Backend {
       status.activity = { kind: "blocked", blocker: "makemkv_chosen_unusable" };
       status.drive = null;
       break;
+    case "chosenmakemkvbroken":
+      // The copy chosen in Settings is still there, but an update broke it and it won't start:
+      // only the drive loop's try finds that out. Setup and Settings say what the Rip screen says.
+      settings = { ...settings, makemkvcon_path: "/Applications/MakeMKV.app/Contents/MacOS/makemkvcon" };
+      status.activity = { kind: "blocked", blocker: "makemkv_chosen_unusable" };
+      status.drive = null;
+      break;
     case "nomakemkv":
       makemkvFound = false;
       settings = { ...settings, setup_done: false, tmdb_credential: null };
