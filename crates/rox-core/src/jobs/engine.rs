@@ -45,9 +45,9 @@ use crate::library::catalogue::parse_name;
 use crate::library::join;
 use crate::library::refile::RefileReport;
 use crate::library::{
-    LIBRARY_MARKER, MoveError, MoveOutcome, MovieName, SeriesName, already_filed,
+    Halt, LIBRARY_MARKER, MoveError, MoveOutcome, MovieName, SeriesName, already_filed,
     check_library_root, filed_episodes, find_episode_code, last_filed_episode, mark_library_root,
-    move_into_library_unless,
+    move_into_library_unless, partial_copy,
 };
 use crate::makemkv::{self, Drive, DriveState, MakeMkv, ProgressEvent, codes, config_file};
 use crate::media::read_text::{SpokenError, spoken_lines};
@@ -576,6 +576,10 @@ struct Shared {
     /// more will be copied from the disc. Not kept between sessions, as the
     /// disc's task is not either.
     offers: BTreeSet<String>,
+    /// Rips being copied into the library that a person asked to let the
+    /// next one go first: each copy gives up for now, keeping what it
+    /// copied, and is queued again behind the rest.
+    yielding: BTreeSet<String>,
 }
 
 /// The drives as the system's records and MakeMKV's listing both had them.
@@ -870,6 +874,7 @@ fn filing_failed(error: &MoveError) -> (String, Option<String>) {
             path.display()
         )),
         MoveError::Stopped => because("filing it was stopped".to_owned()),
+        MoveError::Paused => because("filing it was paused".to_owned()),
         MoveError::Io(error) => (
             "The rip could not be filed.".to_owned(),
             Some(error.to_string()),
@@ -1091,6 +1096,7 @@ impl Engine {
         let recovered = interrupt_scans(&mut jobs, unix_now());
         mark_old_joins(&mut jobs);
         let mut status = start_status(&settings, &jobs, saved.tmdb_key_unchecked);
+        status.filing_paused = saved.filing_paused;
         status.makemkv_has_key = makemkv_key_saved(options.makemkv_settings_file.as_deref());
 
         let (events, _) = broadcast::channel(256);
@@ -1126,6 +1132,7 @@ impl Engine {
                     shares_noted: None,
                     joining: BTreeSet::new(),
                     offers: BTreeSet::new(),
+                    yielding: BTreeSet::new(),
                 }),
                 save_lock: Mutex::new(()),
                 settings_lock: Mutex::new(()),
@@ -3414,13 +3421,22 @@ impl Engine {
         !shared.joining.is_empty() || shared.jobs.iter().any(|job| job.state == JobState::Moving)
     }
 
+    /// [`Engine::is_filing`], leaving out rips a person paused: they wait
+    /// for that person, and lose nothing if the app closes meanwhile.
+    pub fn is_filing_unheld(&self) -> bool {
+        let shared = self.lock();
+        !shared.joining.is_empty()
+            || (!shared.status.filing_paused
+                && shared
+                    .jobs
+                    .iter()
+                    .any(|job| job.state == JobState::Moving && !job.filing_paused))
+    }
+
     /// True while a rip's files are being moved into the library: on a
     /// network share, a copy that keeps everything else asked of it waiting.
     pub fn is_moving(&self) -> bool {
-        self.lock()
-            .jobs
-            .iter()
-            .any(|job| job.state == JobState::Moving)
+        !self.lock().status.filing_now.is_empty()
     }
 
     /// How much of the staging folder the titles set aside take: those
@@ -4065,11 +4081,16 @@ impl Engine {
             .save_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let (jobs, unchecked) = {
+        let (jobs, unchecked, filing_paused) = {
             let shared = self.lock();
-            (shared.jobs.clone(), shared.status.tmdb_key_unchecked)
+            (
+                shared.jobs.clone(),
+                shared.status.tmdb_key_unchecked,
+                shared.status.filing_paused,
+            )
         };
-        if let Err(error) = store::save_all(&self.inner.paths.jobs, &jobs, unchecked) {
+        if let Err(error) = store::save_all(&self.inner.paths.jobs, &jobs, unchecked, filing_paused)
+        {
             eprintln!("rox: {error}");
         }
     }
@@ -6305,30 +6326,196 @@ impl Engine {
         });
     }
 
-    /// Stop a job's move into the library, whether it is under way or still
-    /// queued. The rip stays in staging until [`Engine::retry_job`]; a copy
-    /// that had started is thrown away and begins again from the start.
+    /// Stop a job's move into the library, whether it is under way, still
+    /// queued or paused. The rip stays in staging until
+    /// [`Engine::retry_job`]; a copy that had started, or was paused, is
+    /// thrown away and begins again from the start.
     pub fn stop_filing(&self, job_id: &str) -> Result<(), CommandError> {
-        let job = {
+        let (job, leftover) = {
             let mut shared = self.lock();
+            let copying = shared.status.filing_now.iter().any(|id| id == job_id);
             let job = find_job(&mut shared.jobs, job_id)?;
             if job.state != JobState::Moving {
                 return Err(CommandError::WrongState);
             }
-            // The copy watches for this and gives up within a moment.
+            // The copy watches for this and gives up within a moment,
+            // removing what it had copied. One paused or cut short earlier
+            // is removed here; one still being copied, once it gives up
+            // (see [`Engine::filing_ended`]).
             job.state = JobState::FilingStopped;
-            job.clone()
+            let leftover = if copying {
+                None
+            } else {
+                leave_filing_queue(job)
+            };
+            (job.clone(), leftover)
         };
         self.persist();
         self.emit(Event::Job(Box::new(job)));
+        if let Some(part) = leftover {
+            let _ = fs::remove_file(part);
+        }
         Ok(())
     }
 
-    /// True while a job is still wanted in the library; false once it has
-    /// been stopped.
-    fn still_filing(&self, id: &str) -> bool {
-        self.job(id)
-            .is_some_and(|job| job.state == JobState::Moving)
+    /// Hold one rip's filing: a copy under way gives up for now, keeping
+    /// what it copied, and the rip is not started again until
+    /// [`Engine::resume_filing`]. Lasts when the app is closed.
+    pub fn pause_filing(&self, job_id: &str) -> Result<(), CommandError> {
+        self.queue_change(job_id, |job, _, _| {
+            if job.filing_paused {
+                return Err(CommandError::WrongState);
+            }
+            job.filing_paused = true;
+            Ok(false)
+        })
+    }
+
+    /// Let a paused rip be filed again, carrying on where its copy stopped.
+    /// It keeps its place in the queue.
+    pub fn resume_filing(&self, job_id: &str) -> Result<(), CommandError> {
+        self.queue_change(job_id, |job, _, _| {
+            if !job.filing_paused {
+                return Err(CommandError::WrongState);
+            }
+            job.filing_paused = false;
+            Ok(false)
+        })
+    }
+
+    /// Let the next rip go first. One being copied gives up for now,
+    /// keeping what it copied, and carries on once the rips waiting ahead
+    /// of it have had their turn; one waiting goes to the back of the queue.
+    pub fn skip_filing(&self, job_id: &str) -> Result<(), CommandError> {
+        self.queue_change(job_id, |job, (_, last), copying| {
+            if job.filing_paused {
+                return Err(CommandError::WrongState);
+            }
+            job.filing_order = last.saturating_add(1);
+            Ok(copying)
+        })
+    }
+
+    /// Put a waiting rip at the front of the queue. It starts as soon as a
+    /// copy under way finishes; none is cut short for it.
+    pub fn file_next(&self, job_id: &str) -> Result<(), CommandError> {
+        self.queue_change(job_id, |job, (first, _), copying| {
+            if copying {
+                return Err(CommandError::WrongState);
+            }
+            job.filing_order = first.saturating_sub(1);
+            Ok(false)
+        })
+    }
+
+    /// Hold all filing, or let it carry on. Held, the copies under way give
+    /// up for now, keeping what they copied, and none starts; let go, each
+    /// carries on where it stopped. Lasts when the app is closed.
+    pub fn set_filing_paused(&self, paused: bool) {
+        self.set_status(|status| status.filing_paused = paused);
+        self.persist();
+        self.inner.filing.notify_one();
+    }
+
+    /// Change a queued job by `change`, which is given the lowest and
+    /// highest places in the queue and whether the job is being copied now,
+    /// and answers whether that copy is to give up for now. Then save, tell
+    /// the windows and wake the queue so a freed place is filled at once.
+    fn queue_change(
+        &self,
+        job_id: &str,
+        change: impl FnOnce(&mut Job, (i64, i64), bool) -> Result<bool, CommandError>,
+    ) -> Result<(), CommandError> {
+        let job = {
+            let mut shared = self.lock();
+            let copying = shared.status.filing_now.iter().any(|id| id == job_id);
+            let places = shared
+                .jobs
+                .iter()
+                .filter(|job| job.state == JobState::Moving)
+                .map(|job| job.filing_order);
+            let ends = (places.clone().min().unwrap_or(0), places.max().unwrap_or(0));
+            let job = find_job(&mut shared.jobs, job_id)?;
+            if job.state != JobState::Moving {
+                return Err(CommandError::WrongState);
+            }
+            let give_way = change(job, ends, copying)?;
+            let job = job.clone();
+            if give_way {
+                shared.yielding.insert(job_id.to_owned());
+            }
+            job
+        };
+        self.persist();
+        self.emit(Event::Job(Box::new(job)));
+        self.inner.filing.notify_one();
+        Ok(())
+    }
+
+    /// What a job's copy into the library is to do now: stop once the job
+    /// is no longer wanted there, pause while it or all filing is paused or
+    /// it is letting the next one go first.
+    fn filing_halt(&self, id: &str) -> Halt {
+        let shared = self.lock();
+        match shared.jobs.iter().find(|job| job.id == id) {
+            Some(job) if job.state == JobState::Moving => {
+                if job.filing_paused || shared.status.filing_paused || shared.yielding.contains(id)
+                {
+                    Halt::Pause
+                } else {
+                    Halt::Go
+                }
+            }
+            _ => Halt::Stop,
+        }
+    }
+
+    /// The next job to start filing beside the ones `under_way`, noted as
+    /// being copied now; none while all filing is paused.
+    fn claim_next_to_file(&self, under_way: &[String]) -> Option<String> {
+        let (status, id) = {
+            let mut shared = self.lock();
+            if shared.status.filing_paused {
+                return None;
+            }
+            let id = next_to_file(&shared.jobs, under_way)?;
+            shared.status.filing_now.push(id.clone());
+            (shared.status.clone(), id)
+        };
+        self.emit(Event::Status(status));
+        Some(id)
+    }
+
+    /// A job's turn in the filing queue is over. Unless it is still queued
+    /// (paused, or letting the next one go first), it leaves the queue, and
+    /// a half-made copy kept for it is removed.
+    fn filing_ended(&self, id: &str) {
+        let (status, job, leftover) = {
+            let mut shared = self.lock();
+            shared.status.filing_now.retain(|other| other != id);
+            shared.yielding.remove(id);
+            let status = shared.status.clone();
+            let (job, leftover) = match shared.jobs.iter_mut().find(|job| job.id == id) {
+                Some(job) if job.state != JobState::Moving => {
+                    let changed =
+                        job.filing_paused || job.filing_order != 0 || job.filing_into.is_some();
+                    let leftover = leave_filing_queue(job);
+                    (changed.then(|| job.clone()), leftover)
+                }
+                _ => (None, None),
+            };
+            (status, job, leftover)
+        };
+        self.emit(Event::Status(status));
+        if let Some(job) = job {
+            self.persist();
+            self.emit(Event::Job(Box::new(job)));
+        }
+        // Filed, the copy is in its place; otherwise it was removed when the
+        // move gave up, unless it was paused just before being stopped.
+        if let Some(part) = leftover {
+            let _ = fs::remove_file(part);
+        }
     }
 
     // ---- filing queue ----------------------------------------------------
@@ -6352,7 +6539,7 @@ impl Engine {
             let mut under_way: Vec<String> = Vec::new();
             loop {
                 while under_way.len() < FILING_AT_ONCE && !shutdown.is_cancelled() {
-                    let Some(id) = self.next_to_file(&under_way) else {
+                    let Some(id) = self.claim_next_to_file(&under_way) else {
                         break;
                     };
                     if awake.is_none() && self.inner.options.keep_awake {
@@ -6362,12 +6549,22 @@ impl Engine {
                     let engine = self.clone();
                     moving.spawn(async move {
                         engine.file_job(&id).await;
+                        engine.filing_ended(&id);
                         id
                     });
                 }
+                if moving.is_empty() {
+                    break;
+                }
                 // Moves under way are seen through, shutdown or not: each
-                // gives up by itself when its job is stopped.
-                let Some(ended) = moving.join_next().await else {
+                // gives up by itself when its job is stopped or paused. A
+                // change to the queue meanwhile (a rip resumed, or put
+                // first) may let another start beside them.
+                let ended = tokio::select! {
+                    ended = moving.join_next() => ended,
+                    () = self.inner.filing.notified(), if !shutdown.is_cancelled() => continue,
+                };
+                let Some(ended) = ended else {
                     break;
                 };
                 match ended {
@@ -6380,6 +6577,13 @@ impl Engine {
                     Err(_) => {
                         while moving.join_next().await.is_some() {}
                         under_way.clear();
+                        let status = {
+                            let mut shared = self.lock();
+                            shared.status.filing_now.clear();
+                            shared.yielding.clear();
+                            shared.status.clone()
+                        };
+                        self.emit(Event::Status(status));
                         break;
                     }
                 }
@@ -6398,14 +6602,6 @@ impl Engine {
                 () = tokio::time::sleep(self.inner.options.library_retry) => {}
             }
         }
-    }
-
-    /// Oldest job that is queued for the move and can start beside the
-    /// ones `under_way`: not one of them, and not bound for the same place
-    /// as one of them (two discs of one film, or of one season), which take
-    /// their turns so that which file is in the other's way stays certain.
-    fn next_to_file(&self, under_way: &[String]) -> Option<String> {
-        next_to_file(&self.lock().jobs, under_way)
     }
 
     /// Where the network shares the libraries live on are written down, so
@@ -6715,9 +6911,11 @@ impl Engine {
             .map(rebase)
             .filter(|_| !into_shows && job.titles.iter().any(|t| t.file.is_some()));
         for (index, (title_id, source, target)) in moves.into_iter().enumerate() {
-            if !self.still_filing(id) {
+            // Stopped, or paused between one file and the next.
+            if self.filing_halt(id) != Halt::Go {
                 return;
             }
+            self.update_job(id, |job| job.filing_into = Some(target.clone()));
             // The file this one replaces is put aside first, under a name
             // media servers pass over, so that it can be put back if the
             // new one does not arrive whole.
@@ -6747,7 +6945,7 @@ impl Engine {
                         &root,
                         &target,
                         &mut |done, total| meter.copied(done, total),
-                        &|| !stopper.still_filing(&id),
+                        &|| stopper.filing_halt(&id),
                     )
                 }
             })
@@ -6776,8 +6974,10 @@ impl Engine {
             };
 
             let notice = match moved {
-                // Stopped by the user, who has been shown as much already.
-                Err(MoveError::Stopped) => return,
+                // Stopped or paused by the user, who has been shown as much
+                // already. Paused, the job stays queued and the half-made
+                // copy is kept for next time.
+                Err(MoveError::Stopped | MoveError::Paused) => return,
                 Ok(outcome) => {
                     if outcome == MoveOutcome::AlreadyThere {
                         // The library already holds this exact file; the copy
@@ -6794,6 +6994,7 @@ impl Engine {
                         {
                             title.file = None;
                         }
+                        job.filing_into = None;
                     });
                     continue;
                 }
@@ -6904,8 +7105,12 @@ enum FilingPlace {
     Film(u64),
 }
 
-/// Of `jobs`, newest first: the oldest queued for the move that can start
-/// beside the ones `under_way`.
+/// Of `jobs`, newest first: the first in the filing queue (by
+/// [`Job::filing_order`], then oldest first) that is queued for the move,
+/// not paused, and can start beside the ones `under_way`: not one of them,
+/// and not bound for the same place as one of them (two discs of one film,
+/// or of one season), which take their turns so that which file is in the
+/// other's way stays certain.
 fn next_to_file(jobs: &[Job], under_way: &[String]) -> Option<String> {
     let busy: Vec<FilingPlace> = jobs
         .iter()
@@ -6914,12 +7119,26 @@ fn next_to_file(jobs: &[Job], under_way: &[String]) -> Option<String> {
         .collect();
     jobs.iter()
         .rev()
-        .find(|job| {
+        .filter(|job| {
             job.state == JobState::Moving
+                && !job.filing_paused
                 && !under_way.contains(&job.id)
                 && filing_place(job).is_none_or(|place| !busy.contains(&place))
         })
+        .min_by_key(|job| job.filing_order)
         .map(|job| job.id.clone())
+}
+
+/// Take a job that is no longer queued for the move out of the filing
+/// queue: not paused, no place in it. Says where the half-made copy kept
+/// for it would be, to be removed.
+fn leave_filing_queue(job: &mut Job) -> Option<PathBuf> {
+    job.filing_paused = false;
+    job.filing_order = 0;
+    job.filing_into
+        .take()
+        .map(|dest| partial_copy(&dest))
+        .filter(|part| part.is_file())
 }
 
 fn filing_place(job: &Job) -> Option<FilingPlace> {
@@ -8445,6 +8664,212 @@ mod tests {
         let job = Job::new("7-disc".into(), "DISC".into(), elsewhere, 7);
         remove_job_files(&job);
         assert!(film.exists());
+    }
+
+    /// Films queued to be filed, newest first, as the engine keeps them.
+    fn queued_films(ids: &[&str]) -> Vec<Job> {
+        ids.iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let mut job = Job::new((*id).into(), "DVD".into(), format!("/s/{id}").into(), 0);
+                job.state = JobState::Moving;
+                job.choice = Some(MovieChoice {
+                    tmdb_id: 100 + i as u64,
+                    title: (*id).into(),
+                    year: None,
+                    poster_path: None,
+                });
+                job
+            })
+            .collect()
+    }
+
+    /// An engine whose job list is `jobs`, as if saved last time.
+    fn engine_with(dir: &Path, jobs: &[Job]) -> Engine {
+        store::save(&dir.join("jobs.json"), jobs).unwrap();
+        Engine::open(AppPaths::in_dir(dir), Options::default())
+    }
+
+    #[test]
+    fn the_filing_queue_goes_in_its_own_order_and_passes_over_paused_rips() {
+        let mut jobs = queued_films(&["3-c", "2-b", "1-a"]);
+        assert_eq!(next_to_file(&jobs, &[]).as_deref(), Some("1-a"));
+        // Paused, a rip is passed over.
+        jobs[2].filing_paused = true;
+        assert_eq!(next_to_file(&jobs, &[]).as_deref(), Some("2-b"));
+        // Put first, a newer rip goes before the older ones.
+        jobs[2].filing_paused = false;
+        jobs[0].filing_order = -1;
+        assert_eq!(next_to_file(&jobs, &[]).as_deref(), Some("3-c"));
+        // Sent to the back, it goes last.
+        jobs[0].filing_order = 1;
+        assert_eq!(next_to_file(&jobs, &[]).as_deref(), Some("1-a"));
+        assert_eq!(
+            next_to_file(&jobs, &["1-a".into(), "2-b".into()]).as_deref(),
+            Some("3-c")
+        );
+        // Still never two bound for the same place at once.
+        jobs[0].choice.as_mut().unwrap().tmdb_id = 102;
+        jobs[0].filing_order = -1;
+        assert_eq!(next_to_file(&jobs, &["1-a".into()]).as_deref(), Some("2-b"));
+    }
+
+    #[tokio::test]
+    async fn file_next_and_skip_move_a_rip_in_the_queue() {
+        let dir = TempDir::new().unwrap();
+        let engine = engine_with(dir.path(), &queued_films(&["3-c", "2-b", "1-a"]));
+        let next = |under_way: &[&str]| {
+            let under_way: Vec<String> = under_way.iter().map(|id| (*id).to_owned()).collect();
+            next_to_file(&engine.lock().jobs, &under_way)
+        };
+
+        engine.file_next("3-c").unwrap();
+        assert_eq!(next(&[]).as_deref(), Some("3-c"));
+        engine.skip_filing("3-c").unwrap();
+        assert_eq!(next(&[]).as_deref(), Some("1-a"));
+        assert_eq!(next(&["1-a", "2-b"]).as_deref(), Some("3-c"));
+        engine.skip_filing("1-a").unwrap();
+        assert_eq!(next(&[]).as_deref(), Some("2-b"));
+
+        // A rip being copied lets the next go first: its copy gives up for
+        // now, keeping what it copied, and it is not left paused.
+        assert_eq!(engine.claim_next_to_file(&[]).as_deref(), Some("2-b"));
+        assert_eq!(engine.filing_halt("2-b"), Halt::Go);
+        assert!(matches!(
+            engine.file_next("2-b"),
+            Err(CommandError::WrongState)
+        ));
+        engine.skip_filing("2-b").unwrap();
+        assert_eq!(engine.filing_halt("2-b"), Halt::Pause);
+        engine.filing_ended("2-b");
+        assert_eq!(engine.filing_halt("2-b"), Halt::Go);
+        assert!(!engine.job("2-b").unwrap().filing_paused);
+        assert_eq!(next(&[]).as_deref(), Some("3-c"));
+
+        // Only rips queued for the move.
+        engine.update_job("1-a", |job| job.state = JobState::Done);
+        for command in [
+            Engine::file_next,
+            Engine::skip_filing,
+            Engine::pause_filing,
+            Engine::resume_filing,
+        ] {
+            assert!(matches!(
+                command(&engine, "1-a"),
+                Err(CommandError::WrongState)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_paused_rip_waits_until_resumed_and_keeps_its_place() {
+        let dir = TempDir::new().unwrap();
+        let engine = engine_with(dir.path(), &queued_films(&["2-b", "1-a"]));
+
+        engine.pause_filing("1-a").unwrap();
+        assert!(matches!(
+            engine.pause_filing("1-a"),
+            Err(CommandError::WrongState)
+        ));
+        assert!(matches!(
+            engine.skip_filing("1-a"),
+            Err(CommandError::WrongState)
+        ));
+        assert!(matches!(
+            engine.resume_filing("2-b"),
+            Err(CommandError::WrongState)
+        ));
+        assert_eq!(engine.filing_halt("1-a"), Halt::Pause);
+        assert_eq!(engine.claim_next_to_file(&[]).as_deref(), Some("2-b"));
+        assert_eq!(engine.claim_next_to_file(&["2-b".into()]), None);
+        assert_eq!(engine.snapshot().status.filing_now, ["2-b"]);
+        assert!(engine.is_moving());
+
+        engine.resume_filing("1-a").unwrap();
+        assert_eq!(engine.filing_halt("1-a"), Halt::Go);
+        assert_eq!(
+            engine.claim_next_to_file(&["2-b".into()]).as_deref(),
+            Some("1-a")
+        );
+    }
+
+    #[tokio::test]
+    async fn pausing_all_filing_holds_copies_and_starts_none() {
+        let dir = TempDir::new().unwrap();
+        let engine = engine_with(dir.path(), &queued_films(&["2-b", "1-a"]));
+        assert_eq!(engine.claim_next_to_file(&[]).as_deref(), Some("1-a"));
+
+        engine.set_filing_paused(true);
+        assert!(engine.snapshot().status.filing_paused);
+        assert_eq!(engine.filing_halt("1-a"), Halt::Pause);
+        assert_eq!(engine.claim_next_to_file(&["1-a".into()]), None);
+        engine.filing_ended("1-a");
+        assert_eq!(engine.claim_next_to_file(&[]), None);
+        assert!(engine.is_filing());
+        assert!(!engine.is_filing_unheld(), "nothing files until resumed");
+        // Not left paused one by one.
+        assert!(!engine.job("1-a").unwrap().filing_paused);
+
+        engine.set_filing_paused(false);
+        assert_eq!(engine.filing_halt("1-a"), Halt::Go);
+        assert_eq!(engine.claim_next_to_file(&[]).as_deref(), Some("1-a"));
+    }
+
+    #[tokio::test]
+    async fn pauses_and_the_queue_order_last_when_the_app_is_closed() {
+        let dir = TempDir::new().unwrap();
+        {
+            let engine = engine_with(dir.path(), &queued_films(&["3-c", "2-b", "1-a"]));
+            engine.pause_filing("1-a").unwrap();
+            engine.file_next("3-c").unwrap();
+            engine.set_filing_paused(true);
+        }
+        let engine = Engine::open(AppPaths::in_dir(dir.path()), Options::default());
+        let status = engine.snapshot().status;
+        assert!(status.filing_paused);
+        assert!(status.filing_now.is_empty());
+        assert!(engine.job("1-a").unwrap().filing_paused);
+        assert_eq!(engine.claim_next_to_file(&[]), None);
+        engine.set_filing_paused(false);
+        assert_eq!(engine.claim_next_to_file(&[]).as_deref(), Some("3-c"));
+        assert_eq!(
+            engine.claim_next_to_file(&["3-c".into()]).as_deref(),
+            Some("2-b")
+        );
+    }
+
+    #[tokio::test]
+    async fn stopping_a_paused_rip_removes_its_half_made_copy() {
+        let dir = TempDir::new().unwrap();
+        let library = dir.path().join("Films");
+        fs::create_dir_all(&library).unwrap();
+        let dest = library.join("A (2000).mkv");
+        let part = partial_copy(&dest);
+        let mut jobs = queued_films(&["2-b", "1-a"]);
+        for job in &mut jobs {
+            job.filing_into = Some(dest.clone());
+        }
+        jobs[1].filing_paused = true;
+        let engine = engine_with(dir.path(), &jobs);
+
+        // Paused with nothing copying it: removed at once.
+        fs::write(&part, b"half").unwrap();
+        engine.stop_filing("1-a").unwrap();
+        assert!(!part.exists());
+        let stopped = engine.job("1-a").unwrap();
+        assert_eq!(stopped.state, JobState::FilingStopped);
+        assert!(!stopped.filing_paused && stopped.filing_into.is_none());
+
+        // Being copied: the copy removes it as it gives up, and whatever a
+        // pause just before kept is removed once its turn is over.
+        fs::write(&part, b"half").unwrap();
+        assert_eq!(engine.claim_next_to_file(&[]).as_deref(), Some("2-b"));
+        engine.stop_filing("2-b").unwrap();
+        assert_eq!(engine.filing_halt("2-b"), Halt::Stop);
+        assert!(part.exists(), "not pulled from under the copy");
+        engine.filing_ended("2-b");
+        assert!(!part.exists());
+        assert!(engine.snapshot().status.filing_now.is_empty());
     }
 
     #[test]
@@ -14967,6 +15392,35 @@ fi
             bench.engine.retry_job(&job.id).unwrap();
             bench.job_in(JobState::Done).await;
             assert!(bench.movies.join(FILED_AS).is_file());
+            bench.engine.shutdown();
+        }
+
+        #[tokio::test]
+        async fn paused_filing_waits_until_resumed() {
+            let bench = Bench::start(&[FISHER_KING], false);
+            let job = bench.job_in(JobState::WaitingForLibrary).await;
+
+            bench.engine.set_filing_paused(true);
+            bench.engine.retry_job(&job.id).unwrap();
+            bench
+                .engine
+                .use_movies_folder(&bench.movies, false)
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(bench.engine.job(&job.id).unwrap().state, JobState::Moving);
+            assert!(!bench.movies.join(FILED_AS).exists());
+
+            // Paused by itself as well: resuming all filing is not enough.
+            bench.engine.pause_filing(&job.id).unwrap();
+            bench.engine.set_filing_paused(false);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(bench.engine.job(&job.id).unwrap().state, JobState::Moving);
+
+            bench.engine.resume_filing(&job.id).unwrap();
+            bench.job_in(JobState::Done).await;
+            assert!(bench.movies.join(FILED_AS).is_file());
+            let filed = bench.engine.job(&job.id).unwrap();
+            assert!(!filed.filing_paused && filed.filing_into.is_none());
             bench.engine.shutdown();
         }
 

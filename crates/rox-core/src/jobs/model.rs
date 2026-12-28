@@ -419,6 +419,24 @@ pub struct Job {
     /// deleted, or with the rest of the rip when it is discarded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set_aside: Vec<RippedTitle>,
+    /// A person paused filing this rip. It stays queued (`Moving`) but is
+    /// not started until resumed; a copy under way gives up for now and
+    /// keeps what it copied, to carry on from.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub filing_paused: bool,
+    /// Its place in the filing queue: lowest goes first, and rips with the
+    /// same number go oldest first. Moved by File next and Skip.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub filing_order: i64,
+    /// The file in the library a copy across disks was last being made for,
+    /// so the half-made copy beside it can be removed if filing is stopped
+    /// while nothing is copying it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filing_into: Option<PathBuf>,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 impl Job {
@@ -466,6 +484,9 @@ impl Job {
             if_filed: None,
             also_on_disc: Vec::new(),
             set_aside: Vec::new(),
+            filing_paused: false,
+            filing_order: 0,
+            filing_into: None,
         }
     }
 
@@ -659,6 +680,15 @@ pub struct Status {
     /// the old key was refused for are still waiting.
     #[serde(default)]
     pub tmdb_key_unchecked: bool,
+    /// A person paused all filing: copies under way have given up for now,
+    /// keeping what they copied, and nothing new starts until resumed.
+    /// Kept with the jobs, so it lasts when the app is closed.
+    #[serde(default)]
+    pub filing_paused: bool,
+    /// The rips being copied into the library right now, in the order they
+    /// started. Others moving are waiting their turn.
+    #[serde(default)]
+    pub filing_now: Vec<String>,
 }
 
 /// One drive and what it is doing.
@@ -679,6 +709,8 @@ impl Default for Status {
             makemkv_has_key: None,
             tmdb_key_refused: false,
             tmdb_key_unchecked: false,
+            filing_paused: false,
+            filing_now: Vec::new(),
         }
     }
 }

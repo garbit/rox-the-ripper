@@ -298,7 +298,9 @@ pub async fn install(app: &AppHandle) {
     state.engine.set_paused(true);
     let busy = || {
         waiting_for(
-            state.engine.is_busy() || state.engine.is_filing(),
+            // Paused filing waits for a person: it carries on after the
+            // restart, where it was.
+            state.engine.is_busy() || state.engine.is_filing_unheld(),
             state.is_organising(),
         )
     };

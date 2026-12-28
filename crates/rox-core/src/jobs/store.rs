@@ -18,6 +18,9 @@ struct JobsFile {
     /// See [`Saved::tmdb_key_unchecked`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     tmdb_key_unchecked: bool,
+    /// See [`Saved::filing_paused`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    filing_paused: bool,
 }
 
 /// The job list, and what is kept with it about the rips in it.
@@ -29,6 +32,8 @@ pub struct Saved {
     /// the new one since. Kept so a restart does not say the new key was
     /// refused.
     pub tmdb_key_unchecked: bool,
+    /// A person paused all filing, and has not resumed it.
+    pub filing_paused: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -78,22 +83,29 @@ pub fn load_all(path: &Path) -> Result<Saved, StoreError> {
     Ok(Saved {
         jobs: file.jobs,
         tmdb_key_unchecked: file.tmdb_key_unchecked,
+        filing_paused: file.filing_paused,
     })
 }
 
 /// Save the job list, replacing the file in one step.
 pub fn save(path: &Path, jobs: &[Job]) -> Result<(), StoreError> {
-    save_all(path, jobs, false)
+    save_all(path, jobs, false, false)
 }
 
 /// Save the job list and what is kept with it (see [`Saved`]), replacing
 /// the file in one step.
-pub fn save_all(path: &Path, jobs: &[Job], tmdb_key_unchecked: bool) -> Result<(), StoreError> {
+pub fn save_all(
+    path: &Path,
+    jobs: &[Job],
+    tmdb_key_unchecked: bool,
+    filing_paused: bool,
+) -> Result<(), StoreError> {
     let write = || -> io::Result<()> {
         let file = JobsFile {
             version: VERSION,
             jobs: jobs.to_vec(),
             tmdb_key_unchecked,
+            filing_paused,
         };
         let json = serde_json::to_string_pretty(&file).map_err(io::Error::other)?;
         // A torn job list would forget every rip waiting in staging.
@@ -151,13 +163,33 @@ mod tests {
     fn a_new_tmdb_key_not_yet_checked_is_kept_with_the_jobs() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("jobs.json");
-        save_all(&path, &[], true).unwrap();
+        save_all(&path, &[], true, false).unwrap();
         assert!(load_all(&path).unwrap().tmdb_key_unchecked);
         // Not written at all when there is nothing to say, so the file
         // reads as it always did.
         save(&path, &[]).unwrap();
         assert!(!fs::read_to_string(&path).unwrap().contains("tmdb"));
         assert!(!load_all(&path).unwrap().tmdb_key_unchecked);
+    }
+
+    #[test]
+    fn filing_paused_is_kept_with_the_jobs() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("jobs.json");
+        let mut job = Job::new("1-disc".into(), "DISC".into(), "/staging/1-disc".into(), 42);
+        job.state = JobState::Moving;
+        job.filing_paused = true;
+        job.filing_order = -2;
+        job.filing_into = Some("/films/F (2000)/F (2000).mkv".into());
+        save_all(&path, std::slice::from_ref(&job), false, true).unwrap();
+        let saved = load_all(&path).unwrap();
+        assert!(saved.filing_paused);
+        assert_eq!(saved.jobs, vec![job]);
+        // Not written when there is nothing to say.
+        let plain = Job::new("2-disc".into(), "DISC".into(), "/staging/2-disc".into(), 42);
+        save(&path, &[plain]).unwrap();
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("filing_"), "{written}");
     }
 
     #[test]

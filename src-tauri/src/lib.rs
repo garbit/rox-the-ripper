@@ -212,7 +212,9 @@ impl App {
     fn quit_question(&self) -> Option<(&'static str, &'static str, &'static str)> {
         quit_question(
             self.engine.is_busy(),
-            self.engine.is_filing(),
+            // A paused rip waits for a person, and carries on where it was
+            // after a restart.
+            self.engine.is_filing_unheld(),
             self.organising.under_way(),
         )
     }
@@ -1085,6 +1087,34 @@ async fn reconnect_libraries(app: State<'_, App>) -> CommandResult<LibrariesReac
 #[tauri::command]
 fn stop_filing(app: State<'_, App>, job_id: String) -> CommandResult<()> {
     app.engine.stop_filing(&job_id).map_err(text)
+}
+
+#[tauri::command]
+fn pause_filing(app: State<'_, App>, job_id: String) -> CommandResult<()> {
+    app.engine.pause_filing(&job_id).map_err(text)
+}
+
+#[tauri::command]
+fn resume_filing(app: State<'_, App>, job_id: String) -> CommandResult<()> {
+    app.engine.resume_filing(&job_id).map_err(text)
+}
+
+/// Let the next rip waiting to be filed go before this one.
+#[tauri::command]
+fn skip_filing(app: State<'_, App>, job_id: String) -> CommandResult<()> {
+    app.engine.skip_filing(&job_id).map_err(text)
+}
+
+/// Put a rip waiting to be filed at the front of the queue.
+#[tauri::command]
+fn file_next(app: State<'_, App>, job_id: String) -> CommandResult<()> {
+    app.engine.file_next(&job_id).map_err(text)
+}
+
+/// Hold all filing into the library, or let it carry on.
+#[tauri::command]
+fn set_filing_paused(app: State<'_, App>, paused: bool) {
+    app.engine.set_filing_paused(paused);
 }
 
 #[tauri::command]
@@ -2125,6 +2155,11 @@ pub fn run() {
             discard_job,
             retry_job,
             stop_filing,
+            pause_filing,
+            resume_filing,
+            skip_filing,
+            file_next,
+            set_filing_paused,
             reconnect_libraries,
             search_movies,
             search_series,

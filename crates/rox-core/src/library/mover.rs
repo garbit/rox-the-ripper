@@ -8,7 +8,7 @@
 //!   source is deleted.
 
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -34,6 +34,11 @@ pub enum MoveError {
     /// half-made copy was removed.
     #[error("the move was stopped")]
     Stopped,
+    /// The caller asked for the move to wait. Nothing was moved, and the
+    /// half-made copy is kept: the next move to the same place carries on
+    /// from where it got to.
+    #[error("the move was paused")]
+    Paused,
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -47,6 +52,20 @@ pub enum MoveOutcome {
     /// An identical file was already at the destination. The source is left
     /// where it is for the caller to deal with.
     AlreadyThere,
+}
+
+/// What a move under way is told to do, each time it asks (see
+/// [`move_into_library_unless`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Halt {
+    /// Carry on.
+    Go,
+    /// Give up for now, keeping what has been copied so far, to carry on
+    /// from next time: [`MoveError::Paused`].
+    Pause,
+    /// Give up, and remove what has been copied so far:
+    /// [`MoveError::Stopped`].
+    Stop,
 }
 
 /// Mark `root` as a library folder. The folder must already exist.
@@ -86,18 +105,20 @@ pub fn move_into_library(
     dest: &Path,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<MoveOutcome, MoveError> {
-    move_into_library_unless(source, library_root, dest, on_progress, &|| false)
+    move_into_library_unless(source, library_root, dest, on_progress, &|| Halt::Go)
 }
 
-/// [`move_into_library`], given up as soon as `stop` answers true: checked
-/// throughout a copy across volumes, which is the part that takes minutes.
-/// A stopped move leaves the source where it was and no copy behind.
+/// [`move_into_library`], given up as soon as `halt` answers other than
+/// [`Halt::Go`]: asked throughout a copy across volumes, which is the part
+/// that takes minutes. A stopped move leaves the source where it was and no
+/// copy behind; a paused one leaves the source and the half-made copy (see
+/// [`partial_copy`]), which the next attempt carries on from.
 pub fn move_into_library_unless(
     source: &Path,
     library_root: &Path,
     dest: &Path,
     on_progress: &mut dyn FnMut(u64, u64),
-    stop: &dyn Fn() -> bool,
+    stop: &dyn Fn() -> Halt,
 ) -> Result<MoveOutcome, MoveError> {
     check_library_root(library_root)?;
     let inside = dest.starts_with(library_root)
@@ -117,14 +138,14 @@ pub fn move_without_replacing(
     dest: &Path,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<MoveOutcome, MoveError> {
-    move_unless(source, dest, on_progress, &|| false)
+    move_unless(source, dest, on_progress, &|| Halt::Go)
 }
 
 fn move_unless(
     source: &Path,
     dest: &Path,
     on_progress: &mut dyn FnMut(u64, u64),
-    stop: &dyn Fn() -> bool,
+    stop: &dyn Fn() -> Halt,
 ) -> Result<MoveOutcome, MoveError> {
     if !source.is_file() {
         return Err(MoveError::SourceMissing(source.to_owned()));
@@ -243,43 +264,89 @@ fn copy_verify_place(
     source: &Path,
     dest: &Path,
     on_progress: &mut dyn FnMut(u64, u64),
-    stop: &dyn Fn() -> bool,
+    stop: &dyn Fn() -> Halt,
 ) -> Result<(), MoveError> {
     let part = part_path(dest);
-    // A leftover from an interrupted earlier attempt is ours to replace.
-    let _ = fs::remove_file(&part);
-
-    let result = (|| -> Result<(), MoveError> {
-        // The copy is half the work: reading it back to check it takes as
-        // long again, and over a network that is many minutes. Reported as
-        // one run, so nothing sits at 100% looking stuck (2026-12-18).
-        let source_hash = copy_hashing(
-            source,
-            &part,
-            &mut |done, total| on_progress(done / 2, total),
-            stop,
-        )?;
-        let total = fs::metadata(source)?.len();
-        let copy_hash = hash_file(&part, stop, &mut |read| {
-            on_progress((total / 2 + read / 2).min(total), total);
-        })?;
-        on_progress(total, total);
-        if copy_hash != source_hash {
-            return Err(MoveError::VerifyFailed(dest.to_owned()));
+    let total = fs::metadata(source)?.len();
+    // A half-made copy left by a pause, or by the app closing part-way, is
+    // carried on from. The copy is still read back whole and compared with
+    // the whole source, so a join that went wrong is caught; then it is
+    // copied once more from the start before the move is given up.
+    let mut from_scratch = false;
+    loop {
+        let kept = if from_scratch {
+            let _ = fs::remove_file(&part);
+            0
+        } else {
+            kept_bytes(&part, total)
+        };
+        let result = copy_check_place(source, &part, dest, kept, total, on_progress, stop);
+        match result {
+            Ok(()) | Err(MoveError::Paused) => return result,
+            Err(MoveError::VerifyFailed(_)) if kept > 0 && !from_scratch => from_scratch = true,
+            Err(_) => {
+                let _ = fs::remove_file(&part);
+                return result;
+            }
         }
-        match place_without_replacing(&part, dest)? {
-            Placed::Linked => fs::remove_file(&part)?,
-            Placed::Moved => {}
-            // The rename failed; ask again so its reason is reported.
-            Placed::No => fs::rename(&part, dest)?,
-        }
-        Ok(())
-    })();
-
-    if result.is_err() {
-        let _ = fs::remove_file(&part);
     }
-    result
+}
+
+/// How much of the copy at `part` can be carried on from: all of it, or
+/// none when there is none or it is longer than the file it is a copy of
+/// (then it is removed).
+fn kept_bytes(part: &Path, total: u64) -> u64 {
+    match fs::symlink_metadata(part) {
+        Ok(meta) if meta.is_file() && meta.len() <= total => meta.len(),
+        Ok(_) => {
+            let _ = fs::remove_file(part);
+            0
+        }
+        Err(_) => 0,
+    }
+}
+
+/// Copy `source` to `part` from byte `kept` on, read the whole copy back,
+/// and put it at `dest` if it matches.
+fn copy_check_place(
+    source: &Path,
+    part: &Path,
+    dest: &Path,
+    kept: u64,
+    total: u64,
+    on_progress: &mut dyn FnMut(u64, u64),
+    stop: &dyn Fn() -> Halt,
+) -> Result<(), MoveError> {
+    // The copy is half the work: reading it back to check it takes as
+    // long again, and over a network that is many minutes. Reported as
+    // one run, so nothing sits at 100% looking stuck (2026-12-18).
+    let source_hash = copy_hashing(
+        source,
+        part,
+        kept,
+        &mut |done, total| on_progress(done / 2, total),
+        stop,
+    )?;
+    let copy_hash = hash_file(part, stop, &mut |read| {
+        on_progress((total / 2 + read / 2).min(total), total);
+    })?;
+    on_progress(total, total);
+    if copy_hash != source_hash {
+        return Err(MoveError::VerifyFailed(dest.to_owned()));
+    }
+    match place_without_replacing(part, dest)? {
+        Placed::Linked => fs::remove_file(part)?,
+        Placed::Moved => {}
+        // The rename failed; ask again so its reason is reported.
+        Placed::No => fs::rename(part, dest)?,
+    }
+    Ok(())
+}
+
+/// Where a copy to `dest` across volumes is made before it is checked: a
+/// hidden file beside it. One left by a paused move is carried on from.
+pub fn partial_copy(dest: &Path) -> PathBuf {
+    part_path(dest)
 }
 
 fn part_path(dest: &Path) -> PathBuf {
@@ -289,24 +356,53 @@ fn part_path(dest: &Path) -> PathBuf {
     dest.with_file_name(format!(".{name}.part"))
 }
 
+fn halted(stop: &dyn Fn() -> Halt) -> Result<(), MoveError> {
+    match stop() {
+        Halt::Go => Ok(()),
+        Halt::Pause => Err(MoveError::Paused),
+        Halt::Stop => Err(MoveError::Stopped),
+    }
+}
+
 type Hash = [u8; 32];
 
+/// Copy `source` to `dest`, the first `kept` bytes of which are there
+/// already, and say what the whole of `source` hashes to.
 fn copy_hashing(
     source: &Path,
     dest: &Path,
+    kept: u64,
     on_progress: &mut dyn FnMut(u64, u64),
-    stop: &dyn Fn() -> bool,
+    stop: &dyn Fn() -> Halt,
 ) -> Result<Hash, MoveError> {
     let mut input = File::open(source)?;
     let total = input.metadata()?.len();
-    let mut output = File::create_new(dest)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; COPY_BUFFER];
     let mut done = 0u64;
-    loop {
-        if stop() {
-            return Err(MoveError::Stopped);
+    // What was copied before is read from the source, not the copy: the
+    // copy is checked against this hash once it is whole.
+    while done < kept {
+        halted(stop)?;
+        let want = COPY_BUFFER.min((kept - done) as usize);
+        let n = input.read(&mut buffer[..want])?;
+        if n == 0 {
+            break;
         }
+        hasher.update(&buffer[..n]);
+        done += n as u64;
+    }
+    let mut output = if kept > 0 {
+        let mut output = fs::OpenOptions::new().write(true).open(dest)?;
+        output.set_len(done)?;
+        output.seek(SeekFrom::Start(done))?;
+        on_progress(done, total);
+        output
+    } else {
+        File::create_new(dest)?
+    };
+    loop {
+        halted(stop)?;
         let n = input.read(&mut buffer)?;
         if n == 0 {
             break;
@@ -322,7 +418,7 @@ fn copy_hashing(
 
 fn hash_file(
     path: &Path,
-    stop: &dyn Fn() -> bool,
+    stop: &dyn Fn() -> Halt,
     on_read: &mut dyn FnMut(u64),
 ) -> Result<Hash, MoveError> {
     let mut input = File::open(path)?;
@@ -330,9 +426,7 @@ fn hash_file(
     let mut buffer = vec![0u8; COPY_BUFFER];
     let mut read = 0u64;
     loop {
-        if stop() {
-            return Err(MoveError::Stopped);
-        }
+        halted(stop)?;
         let n = input.read(&mut buffer)?;
         if n == 0 {
             break;
@@ -364,7 +458,7 @@ pub fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
     }
 }
 
-fn same_contents(a: &Path, b: &Path, stop: &dyn Fn() -> bool) -> Result<bool, MoveError> {
+fn same_contents(a: &Path, b: &Path, stop: &dyn Fn() -> Halt) -> Result<bool, MoveError> {
     if fs::metadata(a)?.len() != fs::metadata(b)?.len() {
         return Ok(false);
     }
@@ -570,7 +664,7 @@ mod tests {
             &source,
             &dest,
             &mut |done, total| reports.push((done, total)),
-            &|| false,
+            &|| Halt::Go,
         )
         .unwrap();
 
@@ -607,7 +701,7 @@ mod tests {
             &source,
             &dest,
             &mut |done, total| half.set(done * 2 >= total),
-            &|| half.get(),
+            &|| if half.get() { Halt::Stop } else { Halt::Go },
         );
 
         assert!(matches!(result, Err(MoveError::Stopped)), "{result:?}");
@@ -616,13 +710,164 @@ mod tests {
         assert!(!part_path(&dest).exists());
     }
 
+    /// Copies `source` to `dest` until half is done, then answers `how`.
+    fn copy_until_half(source: &Path, dest: &Path, how: Halt) -> Result<(), MoveError> {
+        use std::cell::Cell;
+        let half = Cell::new(false);
+        copy_verify_place(
+            source,
+            dest,
+            &mut |done, total| half.set(half.get() || done * 4 >= total),
+            &|| if half.get() { how } else { Halt::Go },
+        )
+    }
+
+    fn film_bytes(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8).collect()
+    }
+
+    #[test]
+    fn a_paused_copy_keeps_what_it_copied_and_carries_on_from_there() {
+        let s = setup();
+        let contents = film_bytes(6 * COPY_BUFFER + 123);
+        let source = file(&s.staging, "big.mkv", &contents);
+        let dest = s.library.join("Big.mkv");
+
+        let result = copy_until_half(&source, &dest, Halt::Pause);
+        assert!(matches!(result, Err(MoveError::Paused)), "{result:?}");
+        assert!(!dest.exists());
+        let kept = fs::metadata(part_path(&dest)).unwrap().len();
+        assert!(kept > 0 && kept < contents.len() as u64, "kept {kept}");
+        assert_eq!(fs::read(&source).unwrap(), contents);
+
+        // Carried on: the copy only sends what was not there yet.
+        let mut first = None;
+        copy_verify_place(
+            &source,
+            &dest,
+            &mut |done, _| {
+                first.get_or_insert(done);
+            },
+            &|| Halt::Go,
+        )
+        .unwrap();
+        assert_eq!(first, Some(kept / 2), "it starts where it stopped");
+        assert_eq!(fs::read(&dest).unwrap(), contents);
+        assert!(!part_path(&dest).exists());
+    }
+
+    #[test]
+    fn a_kept_copy_that_does_not_match_is_copied_again_from_the_start() {
+        let s = setup();
+        let contents = film_bytes(3 * COPY_BUFFER + 9);
+        let source = file(&s.staging, "big.mkv", &contents);
+        let dest = s.library.join("Big.mkv");
+        // As if left by another file bound for the same name.
+        file(&s.library, ".Big.mkv.part", &vec![7u8; COPY_BUFFER + 1]);
+
+        copy_verify_place(&source, &dest, &mut no_progress(), &|| Halt::Go).unwrap();
+
+        assert_eq!(fs::read(&dest).unwrap(), contents);
+        assert!(!part_path(&dest).exists());
+    }
+
+    #[test]
+    fn a_whole_kept_copy_with_a_wrong_byte_is_caught() {
+        let s = setup();
+        let contents = film_bytes(2 * COPY_BUFFER + 9);
+        let source = file(&s.staging, "big.mkv", &contents);
+        let dest = s.library.join("Big.mkv");
+        let mut wrong = contents.clone();
+        wrong[5] ^= 1;
+        file(&s.library, ".Big.mkv.part", &wrong);
+
+        copy_verify_place(&source, &dest, &mut no_progress(), &|| Halt::Go).unwrap();
+
+        assert_eq!(fs::read(&dest).unwrap(), contents);
+    }
+
+    #[test]
+    fn a_kept_copy_longer_than_the_file_is_thrown_away() {
+        let s = setup();
+        let contents = film_bytes(COPY_BUFFER + 9);
+        let source = file(&s.staging, "big.mkv", &contents);
+        let dest = s.library.join("Big.mkv");
+        let mut longer = contents.clone();
+        longer.extend_from_slice(b"more");
+        file(&s.library, ".Big.mkv.part", &longer);
+
+        let mut first = None;
+        copy_verify_place(
+            &source,
+            &dest,
+            &mut |done, _| {
+                first.get_or_insert(done);
+            },
+            &|| Halt::Go,
+        )
+        .unwrap();
+
+        assert!(first.unwrap() < COPY_BUFFER as u64, "copied from the start");
+        assert_eq!(fs::read(&dest).unwrap(), contents);
+    }
+
+    #[test]
+    fn stopping_a_carried_on_copy_removes_what_was_kept() {
+        let s = setup();
+        let contents = film_bytes(6 * COPY_BUFFER);
+        let source = file(&s.staging, "big.mkv", &contents);
+        let dest = s.library.join("Big.mkv");
+        assert!(matches!(
+            copy_until_half(&source, &dest, Halt::Pause),
+            Err(MoveError::Paused)
+        ));
+        assert!(part_path(&dest).exists());
+
+        let result = copy_verify_place(&source, &dest, &mut no_progress(), &|| Halt::Stop);
+
+        assert!(matches!(result, Err(MoveError::Stopped)), "{result:?}");
+        assert!(!part_path(&dest).exists());
+        assert!(!dest.exists());
+        assert_eq!(fs::read(&source).unwrap(), contents);
+    }
+
+    #[test]
+    fn a_copy_that_fails_its_check_once_more_from_the_start_is_given_up() {
+        let s = setup();
+        let source = file(&s.staging, "a.mkv", b"filmfilm");
+        let dest = s.library.join("Film.mkv");
+        let part = part_path(&dest);
+        file(&s.library, ".Film.mkv.part", b"fi");
+        // Every copy is spoilt once it is made, before it is read back.
+        let mut spoilt = 0;
+        let result = copy_verify_place(
+            &source,
+            &dest,
+            &mut |done, total| {
+                if done * 2 == total {
+                    spoilt += 1;
+                    fs::write(&part, b"spoiled!").unwrap();
+                }
+            },
+            &|| Halt::Go,
+        );
+        assert!(
+            matches!(result, Err(MoveError::VerifyFailed(_))),
+            "{result:?}"
+        );
+        assert_eq!(spoilt, 2, "carried on, then once from the start, no more");
+        assert!(!part.exists());
+        assert!(!dest.exists());
+        assert!(source.exists());
+    }
+
     #[test]
     fn copy_path_refuses_to_replace_and_cleans_up() {
         let s = setup();
         let source = file(&s.staging, "a.mkv", b"new rip");
         let dest = file(&s.library, "Film.mkv", b"existing");
 
-        let result = copy_verify_place(&source, &dest, &mut no_progress(), &|| false);
+        let result = copy_verify_place(&source, &dest, &mut no_progress(), &|| Halt::Go);
 
         assert!(matches!(result, Err(MoveError::Conflict(_))));
         assert_eq!(fs::read(&dest).unwrap(), b"existing");
