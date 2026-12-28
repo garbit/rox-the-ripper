@@ -20,4 +20,7 @@ pub use model::{
     Event, IfFilmFiled, InTheWay, Job, JobKind, JobState, JoinOffer, MovieChoice, Notice,
     NoticeKind, OnTheBox, Progress, ReviewReason, RippedTitle, Snapshot, Stage, Status,
 };
-pub use preflight::{Check, CheckId, CheckStatus, Preflight, ignore_dvd_autoplay, preflight};
+pub use preflight::{
+    BLURAY_RIP_BYTES, Check, CheckId, CheckStatus, DVD_RIP_BYTES, Preflight, Room,
+    ignore_dvd_autoplay, preflight,
+};

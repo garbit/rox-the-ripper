@@ -45,6 +45,38 @@ pub struct Check {
     pub path: Option<PathBuf>,
     /// True when ripping cannot start until this passes.
     pub required: bool,
+    /// For the staging folder: how much room its disk has, when that could
+    /// be measured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<Room>,
+}
+
+/// About as much as a DVD's film takes once ripped: a dual-layer disc holds
+/// up to 8.5 GB, and most films come in under this.
+pub const DVD_RIP_BYTES: u64 = 8_000_000_000;
+/// About as much as a Blu-ray's film takes once ripped.
+pub const BLURAY_RIP_BYTES: u64 = 40_000_000_000;
+
+/// The room in the staging folder, and roughly how many discs' films fit.
+/// A rip is refused when its film needs more than is free
+/// ([`super::pipeline::PipelineError::NoRoom`]), so with no room for a DVD the
+/// next DVD is likely to be refused, and with none for a Blu-ray the next
+/// Blu-ray.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Room {
+    pub free_bytes: u64,
+    pub dvds: u64,
+    pub blurays: u64,
+}
+
+impl Room {
+    pub fn with_free(free_bytes: u64) -> Self {
+        Self {
+            free_bytes,
+            dvds: free_bytes / DVD_RIP_BYTES,
+            blurays: free_bytes / BLURAY_RIP_BYTES,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -78,6 +110,7 @@ fn makemkv(settings: &Settings) -> Check {
             code: "found",
             path: Some(path),
             required: true,
+            room: None,
         },
         None => Check {
             id: CheckId::Makemkv,
@@ -85,6 +118,7 @@ fn makemkv(settings: &Settings) -> Check {
             code: "not_found",
             path: explicit.map(Path::to_owned),
             required: true,
+            room: None,
         },
     }
 }
@@ -104,6 +138,7 @@ fn tmdb(settings: &Settings) -> Check {
         code: if set { "set" } else { "not_set" },
         path: None,
         required: true,
+        room: None,
     }
 }
 
@@ -123,6 +158,7 @@ fn library(id: CheckId, root: &Path) -> Check {
         code,
         path: Some(root.to_owned()),
         required: true,
+        room: None,
     }
 }
 
@@ -164,6 +200,9 @@ fn staging(settings: &Settings) -> Check {
         code,
         path: Some(dir.clone()),
         required: true,
+        // Nothing when its disk is unplugged: what would be measured is
+        // the system disk.
+        room: fsutil::free_for(dir).map(Room::with_free),
     }
 }
 
@@ -188,6 +227,7 @@ fn autoplay() -> Option<Check> {
         code: if ignored { "ignored" } else { "not_ignored" },
         path: None,
         required: false,
+        room: None,
     })
 }
 
@@ -333,8 +373,26 @@ mod tests {
         assert_eq!(check(&result, CheckId::Staging).code, "ready");
         assert_eq!(check(&result, CheckId::Tmdb).code, "set");
         assert!(result.ready);
+        // How much room staging has is measured, and only for staging.
+        let room = check(&result, CheckId::Staging).room.expect("measured");
+        assert_eq!(room, Room::with_free(room.free_bytes));
+        assert!(
+            result
+                .checks
+                .iter()
+                .all(|c| c.id == CheckId::Staging || c.room.is_none())
+        );
         // The write test cleans up after itself.
         assert_eq!(fs::read_dir(&settings.staging_dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn the_room_in_staging_is_counted_in_discs() {
+        let room = Room::with_free(100_000_000_000);
+        assert_eq!((room.dvds, room.blurays), (12, 2));
+        let room = Room::with_free(DVD_RIP_BYTES - 1);
+        assert_eq!((room.dvds, room.blurays), (0, 0));
+        assert_eq!(Room::with_free(BLURAY_RIP_BYTES).blurays, 1);
     }
 
     #[test]

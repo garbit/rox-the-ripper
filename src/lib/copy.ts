@@ -1,7 +1,7 @@
 // Words for things the Rust side reports as codes.
 
-import { plural } from "./format";
-import type { Blocker, DiscItem, Job, ReviewReason, TvDoubt } from "./types";
+import { plural, size } from "./format";
+import type { Blocker, DiscItem, Job, ReviewReason, Room, TvDoubt } from "./types";
 
 export const MAKEMKV_DOWNLOAD = "https://www.makemkv.com/download/";
 export const TMDB_KEY_PAGE = "https://www.themoviedb.org/settings/api";
@@ -89,6 +89,27 @@ export function reviewExplanation(job: Job): string {
 export const MAKEMKV_CHOSEN_UNUSABLE = "The MakeMKV you chose can't be used";
 export const MAKEMKV_CHOSEN_UNUSABLE_WHY = "It may have been moved, deleted or broken by an update.";
 export const MAKEMKV_CHOSEN_UNUSABLE_DETAIL = `${MAKEMKV_CHOSEN_UNUSABLE_WHY} Find it for me looks for MakeMKV in the usual places, or choose a copy yourself with Locate… in Settings.`;
+
+/** The room in staging, in a sentence, and whether the next rip may be refused for lack of it. */
+export function stagingRoom(room: Room): { text: string; short: boolean } {
+  const free = `${size(room.free_bytes)} free`;
+  if (room.dvds === 0) {
+    return {
+      text: `Only ${free}: the next disc will probably be refused for lack of room. Make some room, or choose a staging folder on a bigger disk.`,
+      short: true,
+    };
+  }
+  if (room.blurays === 0) {
+    return {
+      text: `${free}: room for about ${plural(room.dvds, "DVD")}, but probably not a Blu-ray.`,
+      short: true,
+    };
+  }
+  return {
+    text: `${free}: room for about ${plural(room.dvds, "DVD")} or ${plural(room.blurays, "Blu-ray")}.`,
+    short: false,
+  };
+}
 
 export interface BlockerCopy {
   headline: string;

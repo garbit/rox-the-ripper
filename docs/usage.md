@@ -268,6 +268,14 @@ is later moved, deleted or broken by an update, ripping waits and says "The
 MakeMKV you chose can't be used": **Find it for me** goes back to the copy in
 the usual places. Another copy is never used in its place without asking.
 
+## Room in the staging folder
+
+Setup and Settings show how much room the staging folder's disk has, and
+roughly how many DVDs (about 8 GB each) or Blu-rays (about 40 GB each) fit.
+A rip is refused when the disc's film needs more room than is free, so when
+there isn't room for a DVD they warn you that the next disc will probably be
+refused.
+
 ## If the app can't start, or a screen breaks
 
 While the app starts it shows "Starting RoxTheRipper". If starting fails, the

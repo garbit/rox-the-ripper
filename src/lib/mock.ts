@@ -100,6 +100,7 @@ import type {
   OrganisePlan,
   Preflight,
   Progress,
+  Room,
   Settings,
   Status,
   SubtitleAllowance,
@@ -189,6 +190,15 @@ function settledNote(how: IfFilmFiled): string {
   return how === "replace"
     ? "Put in the place of the copy that was in the library."
     : "Filed beside the copy already in the library.";
+}
+
+/**
+ * The room in staging, as the app counts it (`Room::with_free`): `&room=low` for a disk with no room
+ * for a Blu-ray, `&room=full` for one with none for a DVD either.
+ */
+function stagingRoomFor(asked: string | null): Room {
+  const free = asked === "full" ? 5_200_000_000 : asked === "low" ? 31_000_000_000 : 182_000_000_000;
+  return { free_bytes: free, dvds: Math.floor(free / 8_000_000_000), blurays: Math.floor(free / 40_000_000_000) };
 }
 
 function job(id: string, ago: number, partial: Partial<Job>): Job {
@@ -1590,6 +1600,7 @@ export function mockBackend(): Backend {
         code: "will_create",
         path: settings.staging_dir,
         required: true,
+        room: stagingRoomFor(new URLSearchParams(window.location.search).get("room")),
       },
       {
         id: "autoplay",

@@ -492,6 +492,18 @@ export interface Check {
   path: string | null;
   /** True when ripping cannot start until this is fixed. */
   required: boolean;
+  /** For the staging folder: the room on its disk, when that could be measured. */
+  room?: Room;
+}
+
+/**
+ * The room in the staging folder, and roughly how many discs' films fit in it. A rip is refused
+ * when its film needs more than is free, so with no room for a DVD the next DVD likely is.
+ */
+export interface Room {
+  free_bytes: number;
+  dvds: number;
+  blurays: number;
 }
 
 /**

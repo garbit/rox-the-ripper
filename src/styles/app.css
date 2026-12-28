@@ -1527,6 +1527,10 @@
   line-height: 1.4;
 }
 
+.row__warn {
+  color: var(--warn);
+}
+
 .row__control {
   display: flex;
   flex: 0 1 auto;

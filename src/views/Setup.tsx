@@ -5,6 +5,7 @@ import { CheckSavedKey, TmdbGuide, TmdbKeyForm } from "../components/TmdbKeyForm
 import { Banner, Page, PathText, useAction } from "../components/ui";
 import {
   blockerCopy,
+  stagingRoom,
   MAKEMKV_CHOSEN_UNUSABLE,
   MAKEMKV_CHOSEN_UNUSABLE_DETAIL,
   RECONNECT_FAILED,
@@ -179,6 +180,7 @@ export function Setup() {
   const movies = check("movies");
   const shows = check("shows");
   const staging = check("staging");
+  const room = staging?.room ? stagingRoom(staging.room) : null;
   const autoplay = check("autoplay");
 
   // MakeMKV can be installed and still refuse to work; the drive loop finds that out.
@@ -420,7 +422,7 @@ export function Setup() {
 
         {staging && (
           <Step
-            mark={staging.status === "ok" ? "ok" : "todo"}
+            mark={staging.status === "ok" ? (room?.short ? "warn" : "ok") : "todo"}
             title={staging.status === "ok" ? "Staging folder" : "Choose a staging folder"}
             actions={
               <button type="button" className="btn" disabled={action.busy} onClick={chooseStaging}>
@@ -440,6 +442,7 @@ export function Setup() {
               <br />
               <PathText path={staging.path ?? settings.staging_dir} />
             </p>
+            {staging.status === "ok" && room && (room.short ? <Banner tone="warn">{room.text}</Banner> : <p>{room.text}</p>)}
           </Step>
         )}
 

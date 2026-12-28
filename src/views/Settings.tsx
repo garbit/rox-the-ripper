@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { CheckSavedKey, TmdbKeyForm } from "../components/TmdbKeyForm";
 import { Banner, Page, PathText, Switch, useAction } from "../components/ui";
-import { MAKEMKV_CHOSEN_UNUSABLE, MAKEMKV_CHOSEN_UNUSABLE_WHY, TMDB_REFUSED, TMDB_UNCHECKED } from "../lib/copy";
+import { MAKEMKV_CHOSEN_UNUSABLE, MAKEMKV_CHOSEN_UNUSABLE_WHY, stagingRoom, TMDB_REFUSED, TMDB_UNCHECKED } from "../lib/copy";
 import { languageOptions } from "../lib/languages";
 import { useShowsSuggestion } from "../lib/showsSuggestion";
 import { useApp } from "../lib/store";
@@ -110,6 +110,8 @@ export function Settings() {
   const findMakemkv = () => void action.run(() => useMakemkv(null));
 
   const found = preflight?.checks.find((c) => c.id === "makemkv");
+  const stagingCheck = preflight?.checks.find((c) => c.id === "staging");
+  const room = stagingCheck?.status === "ok" && stagingCheck.room ? stagingRoom(stagingCheck.room) : null;
   const key = settings.tmdb_credential;
   // Refused by TMDB: the form is open, as nothing can be looked up until a key it takes is in.
   const refused = !!key && !!state.status.tmdb_key_refused;
@@ -179,7 +181,16 @@ export function Settings() {
         )}
         <Row
           label="Staging"
-          help="Rips wait here until they're filed. Best on a disk inside this computer."
+          help={
+            room ? (
+              <>
+                Rips wait here until they're filed. Best on a disk inside this computer.{" "}
+                <span className={room.short ? "row__warn" : undefined}>{room.text}</span>
+              </>
+            ) : (
+              "Rips wait here until they're filed. Best on a disk inside this computer."
+            )
+          }
           path={settings.staging_dir}
         >
           <button type="button" className="btn btn--sm" onClick={chooseStaging}>
