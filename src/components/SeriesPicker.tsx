@@ -13,24 +13,29 @@ export interface SeriesPick {
 /**
  * The series a disc's episodes belong to. A known series shows as one
  * "selected" row with a way to change it; otherwise TMDB is searched for
- * what the disc is called.
+ * what the disc is called. When more than one series could be it, every
+ * one of `candidates` is listed to choose from, the picked one marked.
  */
 export function SeriesPicker({
   picked,
   onPick,
   initialQuery,
+  candidates = [],
   disabled,
 }: {
   picked: SeriesPick | null;
   onPick: (series: SeriesPick | null) => void;
   initialQuery: string;
+  /** The series the app found that fit the disc, best first. */
+  candidates?: SeriesPick[];
   disabled?: boolean;
 }) {
   const { backend } = useApp();
   const searching = useAction();
   const [query, setQuery] = useState(picked?.name ?? initialQuery);
   const [results, setResults] = useState<SeriesPick[] | null>(null);
-  const [browsing, setBrowsing] = useState(picked == null);
+  const others = candidates.filter((c) => c.id !== picked?.id);
+  const [browsing, setBrowsing] = useState(picked == null || others.length > 0);
 
   const find = (text: string) => {
     if (text.trim()) void searching.run(async () => setResults(await backend.searchSeries(text.trim())));
@@ -62,7 +67,10 @@ export function SeriesPicker({
     event.preventDefault();
     find(query);
   };
-  const listed = [...(picked && !results?.some((s) => s.id === picked.id) ? [picked] : []), ...(results ?? [])].slice(0, 6);
+  // The picked series, then the others the app found, then what a search found.
+  const listed = [...(picked ? [picked] : []), ...candidates, ...(results ?? [])]
+    .filter((s, i, all) => all.findIndex((t) => t.id === s.id) === i)
+    .slice(0, Math.max(6, candidates.length + 1));
 
   return (
     <div className="picker">
@@ -82,6 +90,12 @@ export function SeriesPicker({
       </form>
       {searching.error && <p className="review__error">{searching.error}</p>}
       {results && results.length === 0 && <p className="muted">Nothing found. Try another spelling.</p>}
+      {results == null && others.length > 0 && (
+        <p className="muted">
+          {others.length === 1 ? "Two series" : `${others.length + 1} series`} fit the disc's name. Choose the one it
+          is, or search for another.
+        </p>
+      )}
       {listed.length > 0 && (
         <ul className="choices">
           {listed.map((s) => (

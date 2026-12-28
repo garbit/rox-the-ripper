@@ -19,7 +19,7 @@ pub use tmdb::{
     SeriesDetails, SeriesSummary, Tmdb, TvMetadata,
 };
 pub use tv::{
-    EpisodeAssignment, EpisodeFileEvidence, EpisodeTitle, SeriesCandidate, TvDoubt, TvEvidence,
-    TvIdentification, WholeDisc, carries_on_from_library, identify_episode_file, identify_tv,
-    identify_tv_with_long,
+    EpisodeAssignment, EpisodeFileEvidence, EpisodeTitle, ListedFit, NumberedTitle,
+    SeriesCandidate, TvDoubt, TvEvidence, TvIdentification, WholeDisc, carries_on_from_library,
+    check_numbering, identify_episode_file, identify_tv, identify_tv_with_long,
 };

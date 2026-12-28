@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::label::LabelInfo;
 use super::movie::{far_better_known, runtime_delta_mins, title_similarity};
-use super::tmdb::{MetadataError, Season, SeriesSummary, TvMetadata};
+use super::tmdb::{Episode, MetadataError, Season, SeriesSummary, TvMetadata};
 
 const MAX_SHORTENED_SEARCHES: usize = 2;
 const ACCEPT_TITLE_SCORE: f32 = 0.80;
@@ -559,7 +559,7 @@ fn assign(
     let delta = match (duration_secs, runtime) {
         (Some(duration), Some(runtime)) => {
             let delta = runtime_delta_mins(duration, frame_rate, runtime);
-            if delta > RUNTIME_SLACK_MINS.max(runtime as f32 * RUNTIME_SLACK_FRACTION) {
+            if !within_slack(delta, runtime) {
                 evaluation.doubt(TvDoubt::RuntimeMismatch);
             }
             Some(delta)
@@ -610,6 +610,72 @@ pub(super) fn place_titles(
 
 pub(super) fn episodes_in(title: &EpisodeTitle) -> u32 {
     if title.double { 2 } else { 1 }
+}
+
+/// True when a title `delta` minutes off a listed running time of `runtime`
+/// minutes still fits it.
+fn within_slack(delta: f32, runtime: u32) -> bool {
+    delta <= RUNTIME_SLACK_MINS.max(runtime as f32 * RUNTIME_SLACK_FRACTION)
+}
+
+/// One title as a person has numbered it in Needs review: the episode, or
+/// run of episodes, it is said to hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NumberedTitle {
+    pub title_id: u32,
+    pub duration_secs: u32,
+    pub episode: u32,
+    pub last_episode: Option<u32>,
+}
+
+/// What a season's listing says of one numbered title.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ListedFit {
+    pub title_id: u32,
+    /// The listed names of the episodes it holds, in order, where known.
+    pub names: Vec<String>,
+    /// Their listed running times added up, when every one is known.
+    pub listed_mins: Option<u32>,
+    /// Whether the title's length fits that, when it could be checked.
+    pub fits: Option<bool>,
+    /// Some of its episodes aren't in the season's listing.
+    pub past_end: bool,
+}
+
+/// A season's listing, laid over the titles as a person numbered them, so
+/// the names and length checks follow each change of series, season or
+/// number. Checked as the guess is, by [`assign`]'s rule.
+pub fn check_numbering(season: &Season, titles: &[NumberedTitle]) -> Vec<ListedFit> {
+    titles
+        .iter()
+        .map(|title| {
+            let last = title
+                .last_episode
+                .unwrap_or(title.episode)
+                .max(title.episode);
+            let listed: Vec<Option<&Episode>> = (title.episode..=last)
+                .map(|number| season.episodes.iter().find(|e| e.number == number))
+                .collect();
+            let listed_mins: Option<u32> =
+                listed.iter().map(|e| e.and_then(|e| e.runtime_mins)).sum();
+            ListedFit {
+                title_id: title.title_id,
+                names: listed
+                    .iter()
+                    .flatten()
+                    .filter_map(|e| e.name.clone())
+                    .collect(),
+                listed_mins,
+                fits: listed_mins.map(|runtime| {
+                    within_slack(
+                        runtime_delta_mins(title.duration_secs, None, runtime),
+                        runtime,
+                    )
+                }),
+                past_end: listed.iter().any(Option::is_none),
+            }
+        })
+        .collect()
 }
 
 async fn find_series(
@@ -1186,5 +1252,89 @@ mod tests {
         assert!(found.confident(), "{:?}", found.doubts);
         assert!(long_are_extras);
         assert_eq!(numbers(&found), [(1, None), (2, None), (3, None)]);
+    }
+
+    fn listing(runtimes: &[Option<u32>]) -> Season {
+        Season {
+            number: 1,
+            episodes: runtimes
+                .iter()
+                .enumerate()
+                .map(|(i, runtime)| Episode {
+                    number: i as u32 + 1,
+                    name: Some(format!("Episode {}", i + 1)),
+                    runtime_mins: *runtime,
+                })
+                .collect(),
+        }
+    }
+
+    fn numbered(title_id: u32, minutes: f64, episode: u32, last: Option<u32>) -> NumberedTitle {
+        NumberedTitle {
+            title_id,
+            duration_secs: (minutes * 60.0) as u32,
+            episode,
+            last_episode: last,
+        }
+    }
+
+    #[test]
+    fn a_numbering_is_checked_against_the_listing_as_it_stands() {
+        let season = listing(&[Some(30), Some(30), Some(45), None]);
+        let found = check_numbering(
+            &season,
+            &[
+                // Fits, and at PAL speed too.
+                numbered(0, 30.4, 1, None),
+                numbered(1, 28.8, 2, None),
+                // A 30-minute title said to be the 45-minute episode.
+                numbered(2, 30.0, 3, None),
+                // No running time listed: named, but not checked.
+                numbered(3, 30.0, 4, None),
+                // Past the end of the season.
+                numbered(4, 30.0, 5, None),
+            ],
+        );
+        assert_eq!(
+            found.iter().map(|f| f.fits).collect::<Vec<_>>(),
+            [Some(true), Some(true), Some(false), None, None]
+        );
+        assert_eq!(found[2].names, ["Episode 3"]);
+        assert_eq!(found[2].listed_mins, Some(45));
+        assert_eq!(found[3].names, ["Episode 4"]);
+        assert!(!found[3].past_end);
+        assert!(found[4].past_end);
+        assert!(found[4].names.is_empty());
+    }
+
+    #[test]
+    fn a_title_holding_two_episodes_is_checked_against_both() {
+        let season = listing(&[Some(30), Some(30), Some(30)]);
+        let found = check_numbering(
+            &season,
+            &[numbered(0, 60.0, 1, Some(2)), numbered(1, 60.0, 3, Some(4))],
+        );
+        assert_eq!(found[0].names, ["Episode 1", "Episode 2"]);
+        assert_eq!(found[0].listed_mins, Some(60));
+        assert_eq!(found[0].fits, Some(true));
+        // Episode 4 isn't listed.
+        assert!(found[1].past_end);
+        assert_eq!(found[1].fits, None);
+    }
+
+    #[tokio::test]
+    async fn a_numbering_agrees_with_the_guess_on_what_fits() {
+        // The guess and the person's numbering use one rule: a length the
+        // guess calls a mismatch is one in the form too.
+        let meta = friends();
+        let found = identify(&meta, "FRIENDS_S1_D1", &[22.0, 40.0]).await;
+        assert!(found.doubts.contains(&TvDoubt::RuntimeMismatch));
+        let season = listing(&[Some(22); 24]);
+        let checked = check_numbering(
+            &season,
+            &[numbered(0, 22.0, 1, None), numbered(1, 40.0, 2, None)],
+        );
+        assert_eq!(checked[0].fits, Some(true));
+        assert_eq!(checked[1].fits, Some(false));
     }
 }

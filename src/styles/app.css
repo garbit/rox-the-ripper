@@ -998,6 +998,13 @@
   color: var(--text-3);
 }
 
+/* The episode's listed name under a title's length, and any warning about it. */
+.review__listed {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-2);
+}
+
 .input--bad {
   border-color: var(--err);
 }

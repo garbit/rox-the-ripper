@@ -6,6 +6,7 @@
 
 mod updates;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,7 +14,9 @@ use std::time::{Duration, Instant};
 
 use rox_core::identify::forgiving::{FoundFilm, forgiving_search, search_films};
 use rox_core::identify::opensubtitles::Allowance;
-use rox_core::identify::{MetadataError, SeriesSummary, TvMetadata};
+use rox_core::identify::{
+    ListedFit, MetadataError, NumberedTitle, Season, SeriesSummary, TvMetadata, check_numbering,
+};
 use rox_core::jobs::{
     AppPaths, Engine, EpisodeAnswer, Event, FiledEpisode, Host, IfFiled, IfFilmFiled, InTheWay,
     JoinOffer, LibrariesReached, LookedUpAgain, MovieChoice, Notice, NoticeKind, OnTheBox, Options,
@@ -135,6 +138,9 @@ struct App {
     reads_begun: AtomicU64,
     /// Newer versions of the app, and installing one.
     updates: updates::Updates,
+    /// Seasons' episode listings fetched for Needs review this session, by
+    /// series, season and language, so renumbering a disc asks TMDB once.
+    seasons: Mutex<HashMap<(u64, u32, String), Season>>,
 }
 
 /// A kind of move of files in or out of the library that is not a rip.
@@ -1121,6 +1127,38 @@ async fn search_series(app: State<'_, App>, query: String) -> CommandResult<Vec<
     .map_err(text)
 }
 
+/// What a season's listing says of a TV disc's titles as a person has
+/// numbered them in Needs review: each one's episode names and whether its
+/// length fits. The listing is fetched once per season.
+#[tauri::command]
+async fn season_episodes(
+    app: State<'_, App>,
+    series_id: u64,
+    season: u32,
+    titles: Vec<NumberedTitle>,
+) -> CommandResult<Vec<ListedFit>> {
+    let settings = app.engine.settings();
+    let key = (series_id, season, settings.language.clone());
+    let cached = app.seasons.lock().unwrap().get(&key).cloned();
+    let listing = match cached {
+        Some(listing) => listing,
+        None => {
+            let tmdb = app.engine.tmdb(&app.host, &settings).map_err(text)?;
+            let listing = match tmdb.season(series_id, season).await {
+                // TMDB has no such season: none of its episodes are listed.
+                Err(MetadataError::Http(404)) => Season {
+                    number: season,
+                    episodes: Vec::new(),
+                },
+                found => found.map_err(text)?,
+            };
+            app.seasons.lock().unwrap().insert(key, listing.clone());
+            listing
+        }
+    };
+    Ok(check_numbering(&listing, &titles))
+}
+
 /// File a film already in the library as a different film: its folder and
 /// everything in it take the new film's name. With `file`, a film loose at
 /// the top of the films folder (where `folder` is the films folder itself),
@@ -1996,6 +2034,7 @@ pub fn run() {
             reading: tokio::sync::Mutex::new(()),
             reads_begun: AtomicU64::new(0),
             updates: updates::Updates::default(),
+            seasons: Mutex::default(),
         })
         .menu(menu)
         .on_menu_event(|app, event| {
@@ -2089,6 +2128,7 @@ pub fn run() {
             reconnect_libraries,
             search_movies,
             search_series,
+            season_episodes,
             refile_film,
             refile_show,
             movie_target,

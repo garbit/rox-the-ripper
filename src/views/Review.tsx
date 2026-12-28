@@ -14,6 +14,7 @@ import {
 } from "../lib/copy";
 import { dayLabel, filmName, jobName, plural, runtime, size, timeAhead, timeOfDay } from "../lib/format";
 import { reviewQueue, useApp } from "../lib/store";
+import type { ListedFit } from "../lib/backend";
 import type {
   DiscDbFinding,
   FiledEpisode,
@@ -703,6 +704,8 @@ function EpisodesForm({
   const guess = job.tv ?? null;
 
   const [series, setSeries] = useState<SeriesPick | null>(found ?? guess?.candidates[0]?.series ?? null);
+  // Chosen here rather than taken from the guess: "more than one series" no longer applies.
+  const [seriesChosen, setSeriesChosen] = useState(found != null);
   const [season, setSeason] = useState(String(guess?.season ?? job.on_the_box?.season ?? 1));
   const [numbers, setNumbers] = useState<Record<number, string>>(() => {
     const filled: Record<number, string> = {};
@@ -753,6 +756,48 @@ function EpisodesForm({
 
   const name = series ? `${series.name}${series.year ? ` (${series.year})` : ""}` : null;
   const numbersUsed = [...taken].sort((a, b) => a - b);
+
+  // What TMDB lists for the episodes as numbered now: names, and whether each title's length fits.
+  // Asked again a moment after each change of series, season or number; a season is fetched once.
+  const numbered = episodes.map((e) => ({
+    ...e,
+    duration_secs: ripped.find((t) => t.title_id === e.title_id)?.duration_secs ?? 0,
+  }));
+  const checking = series && seasonNo != null && numbered.length > 0 ? JSON.stringify([series.id, seasonNo, numbered]) : null;
+  const [listing, setListing] = useState<{ asked: string; fits: ListedFit[] } | null>(null);
+  useEffect(() => {
+    if (checking == null || series == null || seasonNo == null) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      backend.seasonEpisodes(series.id, seasonNo, numbered).then(
+        (fits) => current && setListing({ asked: checking, fits }),
+        // Without a listing the rows only lack names; filing still works.
+        () => current && setListing(null),
+      );
+    }, 300);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [backend, checking]);
+  /** The listing for a title, only while it still answers the series, season and number on screen. */
+  const listedFor = (titleId: number, range: { episode: number; last_episode: number | null } | null) => {
+    if (!listing || !range || !series || seasonNo == null) return null;
+    const [id, inSeason, asked] = JSON.parse(listing.asked) as [number, number, typeof numbered];
+    const then = asked.find((e) => e.title_id === titleId);
+    if (id !== series.id || inSeason !== seasonNo || then?.episode !== range.episode || then.last_episode !== range.last_episode)
+      return null;
+    return listing.fits.find((f) => f.title_id === titleId) ?? null;
+  };
+  // Once the series, season or numbers differ from the guess, its doubts about lengths
+  // and the season's end no longer speak for the form: each row says so for itself.
+  const asGuessed =
+    series?.id === guess?.candidates[0]?.series.id &&
+    seasonNo === guess?.season &&
+    rows.every((row) => {
+      const known = guess?.assignments.find((a) => a.title_id === row.title.title_id);
+      return known ? row.range?.episode === known.episode && row.range.last_episode === known.last_episode : !row.range;
+    });
   const settle = (how: Settled["how"], act: () => Promise<unknown>) =>
     void filing.run(act).then((ok) => {
       if (ok) onSettled({ id: job.id, name: name ?? jobName(job), how });
@@ -851,7 +896,14 @@ function EpisodesForm({
       .filter((a) => job.titles.some((t) => t.title_id === a.title_id && t.file == null && t.target != null))
       .flatMap((a) => range(a.episode, a.last_episode ?? a.episode)),
   );
-  const doubts = guess?.doubts ?? [];
+  const doubts = (guess?.doubts ?? []).filter(
+    (doubt) =>
+      !(doubt === "series_unclear" && seriesChosen) &&
+      !(
+        !asGuessed &&
+        (doubt === "runtime_mismatch" || doubt === "past_end_of_season" || doubt === "runtimes_unknown")
+      ),
+  );
   // Other discs of the same series waiting here: they are placed together.
   const guessedSeries = guess?.candidates[0]?.series;
   const sameSeries = state.jobs.filter(
@@ -896,8 +948,12 @@ function EpisodesForm({
         <h3>Which series is it?</h3>
         <SeriesPicker
           picked={series}
-          onPick={setSeries}
+          onPick={(picked) => {
+            setSeries(picked);
+            setSeriesChosen(true);
+          }}
           initialQuery={job.disc_name ?? ""}
+          candidates={found ? [] : (guess?.candidates ?? []).map((c) => c.series)}
           disabled={busy}
         />
       </section>
@@ -997,7 +1053,10 @@ function EpisodesForm({
           {rows.map((row, index) => (
             <li key={row.title.title_id} className={row.text.trim() ? undefined : "review__episode--skipped"}>
               <span className="choice__name">Title {index + 1}</span>
-              <span className="choice__facts">{titleFacts(row.title)}</span>
+              <span className="choice__facts">
+                {titleFacts(row.title)}
+                <ListedLine fit={listedFor(row.title.title_id, row.range)} season={seasonNo} range={row.range} />
+              </span>
               {row.title.file && <RevealButton path={row.title.file} label="Show" />}
               <label>
                 Episode
@@ -1101,6 +1160,40 @@ function EpisodesForm({
         </div>
       </footer>
     </>
+  );
+}
+
+/**
+ * Under a title in the episodes form: the name TMDB lists for the episode it's numbered as, and a
+ * warning when its length doesn't fit that episode or the season has no such episode.
+ */
+function ListedLine({
+  fit,
+  season,
+  range,
+}: {
+  fit: ListedFit | null;
+  season: number | null;
+  range: { episode: number; last_episode: number | null } | null;
+}) {
+  if (!fit || !range || season == null) return null;
+  const numbers = `${range.last_episode ? "episodes" : "episode"} ${range.episode}${range.last_episode ? `–${range.last_episode}` : ""}`;
+  const names = fit.names.map((name) => `“${name}”`).join(" and ");
+  return (
+    <span className="review__listed">
+      {names && <span>{names}</span>}
+      {fit.past_end ? (
+        <span className="review__warning">
+          {names ? " · " : ""}
+          TMDB doesn't list {numbers} in season {season}.
+        </span>
+      ) : fit.fits === false && fit.listed_mins != null ? (
+        <span className="review__warning">
+          {names ? " · " : ""}
+          Its length doesn't fit: TMDB lists {fit.listed_mins} minutes for {numbers}.
+        </span>
+      ) : null}
+    </span>
   );
 }
 

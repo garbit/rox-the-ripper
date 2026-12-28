@@ -60,6 +60,24 @@ export interface EpisodeAnswer {
   last_episode: number | null;
 }
 
+/** One ripped title as numbered in Needs review, with its length, to check against the season's listing. */
+export interface NumberedTitle extends EpisodeAnswer {
+  duration_secs: number;
+}
+
+/** What a season's listing on TMDB says of one numbered title. */
+export interface ListedFit {
+  title_id: number;
+  /** The listed names of the episodes it holds, in order, where known. */
+  names: string[];
+  /** Their listed running times added up, when every one is known. */
+  listed_mins: number | null;
+  /** Whether the title's length fits that; null when it couldn't be checked. */
+  fits: boolean | null;
+  /** Some of its episodes aren't in the season's listing. */
+  past_end: boolean;
+}
+
 export interface Backend {
   legalStatus(): Promise<LegalStatus>;
   /** The file of open-source licences this build came with; none in a development build. */
@@ -210,6 +228,8 @@ export interface Backend {
   reconnectLibraries(): Promise<LibrariesReached>;
   searchMovies(query: string): Promise<MovieSummary[]>;
   searchSeries(query: string): Promise<SeriesSummary[]>;
+  /** A season's listing laid over a disc's titles as numbered: names and whether each length fits. */
+  seasonEpisodes(seriesId: number, season: number, titles: NumberedTitle[]): Promise<ListedFit[]>;
   /**
    * File a film folder already in the library as a different film. With `file`, a film loose at the
    * top of the films folder (`folder` is then the films folder), it moves into a folder of its own.
@@ -358,6 +378,7 @@ async function tauriBackend(): Promise<Backend> {
     reconnectLibraries: () => invoke("reconnect_libraries"),
     searchMovies: (query) => invoke("search_movies", { query }),
     searchSeries: (query) => invoke("search_series", { query }),
+    seasonEpisodes: (seriesId, season, titles) => invoke("season_episodes", { seriesId, season, titles }),
     refileFilm: (folder, choice, file) => invoke("refile_film", { folder, choice, file: file ?? null }),
     refileShow: (folders, seriesId) => invoke("refile_show", { folders, seriesId }),
     movieTarget: (choice) => invoke("movie_target", { choice }),

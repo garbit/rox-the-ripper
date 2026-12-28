@@ -27,6 +27,9 @@
 //   stopped, or filing failed with the copy safe in staging; add `&unnamed` for
 //   one with nothing to file it as, which offers no filing button), tvclash (a TV disc
 //   in review because two of its episodes are in the library as different files),
+//   tvunclear (a TV disc in review whose name fits two series, Blackadder and
+//   Black Books, both listed to choose from; each title's episode name and
+//   whether its length fits follow the series, season and numbers given),
 //   tvstop (a TV disc copying, four of its six episodes done, to stop and keep them;
 //   `&onerun` copies them all in one run, so no count is known),
 //   partfiled (History with a film filed before its longer cut failed to go:
@@ -565,6 +568,30 @@ export function mockBackend(): Backend {
           },
           ...ripped("c-ranger", [22.4, 22.1, 22.8]).map((t) => ({ ...t, title_id: t.title_id + 1 })),
         ],
+      }),
+      ...jobs.filter((j) => j.id !== "r-ranger"),
+    ];
+  }
+  if (scene === "tvunclear") {
+    // A disc called BLACK_S1: two series fit the name, and its 30-minute titles fit Blackadder's lengths.
+    jobs = [
+      job("u-black", 20 * 60, {
+        state: "needs_review",
+        review: "tv",
+        kind: "tv",
+        main_title: null,
+        label: "BLACK_S1_D1",
+        disc_name: "Black",
+        tv: {
+          candidates: [
+            { series: { id: 7246, name: "Blackadder", year: 1983 }, title_score: 0.62 },
+            { series: { id: 1972, name: "Black Books", year: 2000 }, title_score: 0.6 },
+          ],
+          season: 1,
+          assignments: [0, 1, 2].map((i) => ({ title_id: i, episode: i + 1, last_episode: null, episode_name: null })),
+          doubts: ["series_unclear"],
+        },
+        titles: ripped("u-black", [33.1, 32.8, 31.9]),
       }),
       ...jobs.filter((j) => j.id !== "r-ranger"),
     ];
@@ -2371,6 +2398,30 @@ export function mockBackend(): Backend {
       ].map((s) => ({ ...s, original_name: null, popularity: 1, vote_count: 0, poster_path: null, original_language: "en" }));
       const q = query.trim().toLowerCase();
       return later(shows.filter((s) => s.name.toLowerCase().includes(q)), 400);
+    },
+    seasonEpisodes(seriesId, season, titles) {
+      // Blackadder's first series runs 33 minutes an episode, The Lone Ranger's 22, the rest 25; Black Books has three series.
+      const listed = (seriesId === 1972 ? season <= 3 : season <= 4) ? 6 : 0;
+      const mins = seriesId === 7246 && season === 1 ? 33 : seriesId === 31179 ? 22 : 25;
+      const names: Record<number, string[]> = {
+        7246: ["The Foretelling", "Born to Be King", "The Archbishop", "The Queen of Spain's Beard", "Witchsmeller Pursuivant", "The Black Seal"],
+        1972: ["Cooking the Books", "Manny's First Day", "The Grapes of Wrath", "The Big Lockout", "He's Leaving Home", "Blood"],
+      };
+      return later(
+        titles.map((t) => {
+          const numbers = Array.from({ length: (t.last_episode ?? t.episode) - t.episode + 1 }, (_, i) => t.episode + i);
+          const inSeason = numbers.filter((n) => n <= listed);
+          const listedMins = inSeason.length === numbers.length ? mins * numbers.length : null;
+          return {
+            title_id: t.title_id,
+            names: inSeason.map((n) => names[seriesId]?.[n - 1] ?? `Episode ${n}`),
+            listed_mins: listedMins,
+            fits: listedMins == null ? null : Math.abs(t.duration_secs / 60 - listedMins) <= Math.max(3, listedMins * 0.12),
+            past_end: inSeason.length < numbers.length,
+          };
+        }),
+        250,
+      );
     },
     refileFilm(folder, choice, file) {
       const name = `${choice.title}${choice.year ? ` (${choice.year})` : ""} [tmdbid-${choice.tmdb_id}]`;
