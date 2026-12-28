@@ -368,6 +368,14 @@ A rip is refused when the disc's film needs more room than is free, so when
 there isn't room for a DVD they warn you that the next disc will probably be
 refused.
 
+## Filing into the library
+
+While a rip is filed, the Rip screen shows how far it has got with a Stop
+button. When the library is on another disk or a network share, the file is
+copied there, so the row also shows the copying speed and roughly how long
+is left, for the file being copied now. A library on the same disk as
+staging takes a moment, so it shows no speed.
+
 ## If the app can't start, or a screen breaks
 
 While the app starts it shows "Starting RoxTheRipper". If starting fails, the

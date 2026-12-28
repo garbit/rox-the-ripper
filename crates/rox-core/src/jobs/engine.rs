@@ -7812,11 +7812,15 @@ impl<'a> Meter<'a> {
     }
 
     /// Progress of a copy into the library.
+    /// A file being filed has `done` of its `total` bytes in the library.
+    /// The bytes go out too, so the speed of a copy to another disk or a
+    /// network share can be shown; a rename on the same disk sends none.
     fn copied(&mut self, done: u64, total: u64) {
         if total == 0 || self.last_sent.is_some_and(|t| t.elapsed() < PROGRESS_GAP) {
             return;
         }
         self.saving_since.get_or_insert_with(Instant::now);
+        self.note_copied(done);
         self.send(Some(done as f32 / total as f32));
     }
 
@@ -8164,6 +8168,36 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[tokio::test]
+    async fn filing_across_disks_sends_the_bytes_copied_and_the_speed() {
+        let dir = TempDir::new().unwrap();
+        let engine = Engine::open(AppPaths::in_dir(dir.path()), Options::default());
+        let (_, mut events) = engine.subscribe();
+        let mut meter = Meter::new(&engine, "job", Stage::Move, 1);
+        meter.start_run(0);
+        // As if the copy had begun 20 seconds ago.
+        meter
+            .samples
+            .push_back((Instant::now() - Duration::from_secs(20), 0));
+        meter.copied(40_000_000, 100_000_000);
+
+        let mut sent = None;
+        while let Ok(event) = events.try_recv() {
+            if let Event::Progress(progress) = event {
+                sent = Some(progress);
+            }
+        }
+        let sent = sent.expect("how far the filing has got is sent");
+        assert_eq!(sent.stage, Stage::Move);
+        assert_eq!(sent.fraction, Some(0.4));
+        assert_eq!(sent.bytes_done, Some(40_000_000));
+        let rate = sent.bytes_per_sec.expect("a speed");
+        assert!(
+            (1_990_000..=2_000_000).contains(&rate),
+            "40 MB in about 20 seconds, not {rate}"
+        );
+    }
 
     fn listed(index: u32, device: Option<&str>) -> Drive {
         Drive {

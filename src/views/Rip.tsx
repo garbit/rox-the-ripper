@@ -22,6 +22,7 @@ import {
   size,
   sizeOf,
   speed,
+  timeLeft,
   timeLeftShort,
   timeOfDay,
 } from "../lib/format";
@@ -1334,7 +1335,14 @@ function filingSays(jobs: Job[]): string {
 function FilingRow({ job, progress }: { job: Job; progress: Progress | undefined }) {
   const { backend } = useApp();
   const action = useAction();
-  const fraction = progress?.stage === "move" ? (progress.fraction ?? null) : null;
+  const moving = progress?.stage === "move" ? progress : undefined;
+  const fraction = moving?.fraction ?? null;
+  // Only a copy to another disk or a network share sends bytes; a rename on the same disk is over at once.
+  const copied = moving?.bytes_done ?? null;
+  const active = moving?.active_secs ?? null;
+  // The recent speed; failing that, the average since the copy began.
+  const rate = moving?.bytes_per_sec || (copied && active && active >= 3 ? copied / active : null);
+  const left = rate ? timeLeft(moving?.eta_secs ?? null) : null;
   return (
     <li className="filing__row">
       <div className="filing__text">
@@ -1342,6 +1350,12 @@ function FilingRow({ job, progress }: { job: Job; progress: Progress | undefined
           <span className="filing__name">
             Filing {jobName(job)} in the library{fraction != null ? ` · ${percent(fraction)}` : "…"}
           </span>
+          {rate != null && (
+            <span className="muted">
+              {speed(rate)}
+              {left ? ` · ${left}` : ""}
+            </span>
+          )}
         </div>
         <ProgressBar fraction={fraction} />
         {action.error && (

@@ -1636,7 +1636,7 @@ export function mockBackend(): Backend {
           () =>
             emit({
               type: "progress",
-              data: { job_id: "w-goldrush", stage: "move", task: "", fraction: 0.42, title_index: 1, title_count: 1, eta_secs: null },
+              data: { job_id: "w-goldrush", stage: "move", task: "", fraction: 0.42, title_index: 1, title_count: 1, eta_secs: 95, bytes_done: 2_480_000_000, bytes_per_sec: 36_000_000, active_secs: 69 },
             }),
           300,
         );
@@ -1656,7 +1656,11 @@ export function mockBackend(): Backend {
               fraction: 0.42,
               title_index: 1,
               title_count: 1,
-              eta_secs: null,
+              // Copied over the network, so the speed and time left show.
+              eta_secs: 95,
+              bytes_done: 2_480_000_000,
+              bytes_per_sec: 36_000_000,
+              active_secs: 69,
             },
           }),
         300,
@@ -1671,7 +1675,18 @@ export function mockBackend(): Backend {
           [0.71, 0.34, 0.08].forEach((fraction, at) =>
             emit({
               type: "progress",
-              data: { job_id: ids[at]!, stage: "move", task: "", fraction, title_index: 1, title_count: 1, eta_secs: null },
+              data: {
+                job_id: ids[at]!,
+                stage: "move",
+                task: "",
+                fraction,
+                title_index: 1,
+                title_count: 1,
+                eta_secs: [40, 160, 410][at]!,
+                bytes_done: Math.round(fraction * 5_900_000_000),
+                bytes_per_sec: [31_000_000, 22_000_000, 12_500_000][at]!,
+                active_secs: [130, 90, 40][at]!,
+              },
             }),
           ),
         300,
