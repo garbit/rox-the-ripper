@@ -21,6 +21,7 @@ export function jobStatus(job: Job, progress?: Progress): StatusWords {
     case "ripping":
       return { tone: "busy", label: "Ripping" };
     case "moving":
+      if (job.filing_paused) return { tone: "muted", label: "Filing paused" };
       return {
         tone: "busy",
         label: progress?.fraction != null ? `Filing ${percent(progress.fraction)}` : "Filing",
@@ -62,7 +63,9 @@ function detail(job: Job, moviesDir: string): string {
     case "waiting_for_library":
       return `Ripped. It will be filed as soon as the ${job.kind === "tv" ? "TV" : "films"} folder is reachable.`;
     case "moving":
-      return "Moving into the library.";
+      return job.filing_paused
+        ? "Filing is paused. It carries on where it stopped when you resume it on the Rip screen."
+        : "Moving into the library.";
     case "awaiting_part":
       return (job.discs ?? 0) > 1
         ? `${job.discs} discs joined so far and kept here so the next can be joined on. Put that disc in, or file the film as it is.`

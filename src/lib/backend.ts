@@ -224,6 +224,15 @@ export interface Backend {
   retryJob(jobId: string): Promise<void>;
   /** Stop a job's move into the library; `retryJob` starts it again. */
   stopFiling(jobId: string): Promise<void>;
+  /** Hold one rip's filing; its copy keeps what it copied, to carry on from. */
+  pauseFiling(jobId: string): Promise<void>;
+  resumeFiling(jobId: string): Promise<void>;
+  /** Let the next waiting rip go first: one being copied carries on later, one waiting goes to the back. */
+  skipFiling(jobId: string): Promise<void>;
+  /** Put a waiting rip at the front of the filing queue. */
+  fileNext(jobId: string): Promise<void>;
+  /** Hold all filing, or let it carry on. */
+  setFilingPaused(paused: boolean): Promise<void>;
   /** Connect the libraries' network shares again; true when a missing library is back. */
   /** Connect the libraries' shares again; says for each folder whether it can be read now. */
   reconnectLibraries(): Promise<LibrariesReached>;
@@ -376,6 +385,11 @@ async function tauriBackend(): Promise<Backend> {
     doubtMatch: (jobId, doubted) => invoke("doubt_match", { jobId, doubted }),
     retryJob: (jobId) => invoke("retry_job", { jobId }),
     stopFiling: (jobId) => invoke("stop_filing", { jobId }),
+    pauseFiling: (jobId) => invoke("pause_filing", { jobId }),
+    resumeFiling: (jobId) => invoke("resume_filing", { jobId }),
+    skipFiling: (jobId) => invoke("skip_filing", { jobId }),
+    fileNext: (jobId) => invoke("file_next", { jobId }),
+    setFilingPaused: (paused) => invoke("set_filing_paused", { paused }),
     reconnectLibraries: () => invoke("reconnect_libraries"),
     searchMovies: (query) => invoke("search_movies", { query }),
     searchSeries: (query) => invoke("search_series", { query }),

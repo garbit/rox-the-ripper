@@ -3577,6 +3577,59 @@ a.demo-download__btn {
   gap: 12px;
 }
 
+.filing__body {
+  display: grid;
+  flex: 1;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* How many are copying, waiting and paused, with Pause filing beside it. */
+.filing__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-size: 12.5px;
+}
+
+.filing__actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* The name is cut short in a narrow window; how far it has got never is. */
+.filing__line .filing__name {
+  display: flex;
+  min-width: 0;
+}
+
+.filing__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filing__where {
+  flex: none;
+  white-space: pre;
+}
+
+/* Waiting or paused: said more quietly than the copies under way. */
+.filing__name--quiet {
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.filing__row--paused .bar__fill,
+.filing__row--waiting .bar__fill {
+  opacity: 0.45;
+}
+
 /* Sidebar: TMDB refused the key, above the drive's own strip. */
 .now--key + .now {
   margin-top: 6px;

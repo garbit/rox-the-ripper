@@ -161,6 +161,10 @@ export interface Job {
    * is filed, so another can be chosen after a clash, then deleted. Absent when there are none.
    */
   set_aside?: RippedTitle[];
+  /** You paused filing this rip: it waits, queued, until resumed, and its copy carries on where it stopped. */
+  filing_paused?: boolean;
+  /** Its place in the filing queue: lowest goes first, the same goes oldest first. Absent for 0. */
+  filing_order?: number;
   /** The title that holds the film, among `titles`. */
   main_title: number | null;
   /** Film candidates, best first. */
@@ -318,6 +322,10 @@ export interface Status {
    * new one since. The rips the old key was refused for still wait.
    */
   tmdb_key_unchecked?: boolean;
+  /** You paused all filing: copies under way gave up for now, keeping what they copied, and none starts. */
+  filing_paused?: boolean;
+  /** The rips being copied into the library now, in the order they started. The rest moving are waiting. */
+  filing_now?: string[];
 }
 
 /** What looking up again every rip TMDB couldn't be asked about came to. */

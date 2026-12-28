@@ -376,6 +376,29 @@ copied there, so the row also shows the copying speed and roughly how long
 is left, for the file being copied now. A library on the same disk as
 staging takes a moment, so it shows no speed.
 
+Up to three rips are filed at once. Any others are listed below them,
+waiting their turn, oldest first. You can change what happens:
+
+- **Pause** holds one rip. A copy under way stops where it is, and the rip
+  stays listed as Paused until you choose **Resume**. Its copy then carries
+  on from where it stopped rather than starting again.
+- **Pause filing**, above the list, holds all filing: the copies under way
+  stop where they are and nothing new starts until you choose **Resume
+  filing**.
+- **Skip**, on a rip being copied, lets the next waiting rip go first. Its
+  copy stops where it is and carries on once the rips ahead of it have had
+  their turn. It is not left paused.
+- **File next**, on a waiting rip, moves it to the front of the queue. It
+  starts as soon as a copy under way finishes; nothing is cut short for it.
+- **Stop** takes the rip out of the queue. It stays in staging, and can be
+  filed later from History. Anything already copied for it is thrown away,
+  so filing it again starts from the beginning.
+
+Pauses and the order of the queue are kept when the app is closed. A copy
+carried on from where it stopped is still read back whole and compared with
+the rip before the copy in staging is deleted. If they don't match, it is
+copied once more from the start.
+
 ## If the app can't start, or a screen breaks
 
 While the app starts it shows "Starting RoxTheRipper". If starting fails, the

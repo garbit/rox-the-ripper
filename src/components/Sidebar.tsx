@@ -112,15 +112,21 @@ function severalLine(status: Status, jobs: Job[]): ReturnType<typeof nowLine> | 
  * drive's: it shows on every screen, so nobody quits half-way through a
  * move without knowing one was under way.
  */
-function filingLine(jobs: Job[], progress: Record<string, Progress>): { text: string; fraction: number | null } | null {
+function filingLine(
+  jobs: Job[],
+  progress: Record<string, Progress>,
+  status: Status,
+): { text: string; fraction: number | null } | null {
   const moving = jobs.filter((job) => job.state === "moving");
   if (moving.length === 0) return null;
   const done = moving.map((job) => (progress[job.id]?.stage === "move" ? (progress[job.id]?.fraction ?? 0) : 0));
   const fraction = done.reduce((sum, f) => sum + f, 0) / moving.length;
   const one = moving.length === 1 ? moving[0] : undefined;
+  // Held by you, all at once or each rip: nothing is being copied until you resume.
+  const paused = !!status.filing_paused || moving.every((job) => job.filing_paused);
   return {
     // The figure first: a long title is cut short, and the figure must not be.
-    text: `Filing ${percent(fraction)} · ${one ? jobName(one) : `${moving.length} rips`}`,
+    text: `${paused ? "Filing paused" : "Filing"} ${percent(fraction)} · ${one ? jobName(one) : `${moving.length} rips`}`,
     fraction,
   };
 }
@@ -151,7 +157,7 @@ export function Sidebar() {
   const job = activity.kind === "working" ? state.jobs.find((j) => j.id === activity.job_id) : undefined;
   const now = severalLine(state.status, state.jobs) ?? nowLine(state.status, job, job ? state.progress[job.id] : undefined);
 
-  const filing = filingLine(state.jobs, state.progress);
+  const filing = filingLine(state.jobs, state.progress, state.status);
   const organising = movingLine(moving);
 
   const link = (item: Item) => (

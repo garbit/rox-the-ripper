@@ -69,6 +69,12 @@
 //   "offline" in it can't be checked: "Save it anyway and check later" saves it
 //   unchecked, and the rips wait until you look them up again or check it),
 //   lookupfailed (two rips that couldn't reach TMDB, to look them all up again),
+//   filing (a film being filed, with Pause, Skip and Stop, and Pause filing
+//   for the whole queue), filingmany (three rips being copied at once and two
+//   waiting their turn, with File next; Skip lets the next go first, Pause
+//   keeps a rip listed as Paused with Resume; add `&hold=one` to either for
+//   the last one being copied paused by you, or `&hold=all` for all filing
+//   paused, with Resume filing),
 //   history (History with a TV disc filed, a disc passed over as its film is
 //   filed already, a rip whose filing was stopped, and a film that failed to
 //   file with it still in staging; add `&view=history`)
@@ -781,7 +787,50 @@ export function mockBackend(): Backend {
       (a, b) => b.created_at - a.created_at,
     );
     emit({ type: "job", data: next });
+    syncFiling();
   };
+  /**
+   * The filing queue, as the app runs it: up to three rips copied at once, in queue order (lowest
+   * `filing_order`, then oldest), none while all filing is paused, and none that you paused. A copy that
+   * stops keeps how far it got; one that starts with nothing to show says it has just begun.
+   */
+  function syncFiling(tell = true) {
+    const moving = jobs.filter((j) => j.state === "moving");
+    const held = (id: string) => status.filing_paused || moving.find((j) => j.id === id)?.filing_paused;
+    const before = status.filing_now ?? [];
+    const now = before.filter((id) => moving.some((j) => j.id === id) && !held(id) && !yielding.has(id));
+    yielding.clear();
+    if (!status.filing_paused) {
+      const inTurn = [...moving]
+        .sort((a, b) => (a.filing_order ?? 0) - (b.filing_order ?? 0) || a.created_at - b.created_at)
+        .filter((j) => !j.filing_paused && !now.includes(j.id) && !before.includes(j.id));
+      // One that just gave way goes after the rest that wait.
+      const gaveWay = [...moving]
+        .sort((a, b) => (a.filing_order ?? 0) - (b.filing_order ?? 0) || a.created_at - b.created_at)
+        .filter((j) => !held(j.id) && !now.includes(j.id) && before.includes(j.id));
+      for (const j of [...inTurn, ...gaveWay]) {
+        if (now.length >= 3) break;
+        now.push(j.id);
+        if (!copiedSoFar.has(j.id))
+          setTimeout(
+            () =>
+              emit({
+                type: "progress",
+                data: { job_id: j.id, stage: "move", task: "", fraction: 0.01, title_index: 1, title_count: 1, eta_secs: 600, bytes_done: 60_000_000, bytes_per_sec: 18_000_000, active_secs: 3 },
+              }),
+            300,
+          );
+        copiedSoFar.add(j.id);
+      }
+    }
+    if (now.length === before.length && now.every((id, at) => before[at] === id)) return;
+    status = { ...status, filing_now: now };
+    if (tell) emit({ type: "status", data: status });
+  }
+  /** Rips being copied that were asked to let the next one go first. */
+  const yielding = new Set<string>();
+  /** Rips whose copy has started, so has a figure to show. */
+  const copiedSoFar = new Set<string>();
   const patchJob = (id: string, patch: Partial<Job>) => {
     const current = jobs.find((j) => j.id === id);
     if (current) putJob({ ...current, ...patch });
@@ -1631,6 +1680,7 @@ export function mockBackend(): Backend {
       );
       status.activity = { kind: "disc_finished", job_id: "w-goldrush" };
       status.drive = inDrive;
+      copiedSoFar.add("w-goldrush");
       if (state === "moving")
         setTimeout(
           () =>
@@ -1643,8 +1693,10 @@ export function mockBackend(): Backend {
       break;
     }
     case "filing":
-      // A film part-way into the library, to show it can be stopped.
+      // A film part-way into the library, to show it can be paused, skipped or stopped.
       jobs = jobs.map((j) => (j.id === "w-goldrush" ? { ...j, state: "moving", note: null } : j));
+      status.filing_now = ["w-goldrush"];
+      copiedSoFar.add("w-goldrush");
       setTimeout(
         () =>
           emit({
@@ -1667,9 +1719,24 @@ export function mockBackend(): Backend {
       );
       break;
     case "filingmany": {
-      // Several rips going into the library at once, and one still queued.
-      const ids = ["w-goldrush", "h-general", "r-sintel", "r-phantom"];
-      jobs = jobs.map((j) => (ids.includes(j.id) ? { ...j, state: "moving", review: null, note: null, choice: j.choice ?? choice(FILMS.sintel) } : j));
+      // Several rips going into the library at once, and two still queued.
+      // Oldest first, as they go: the three oldest are being copied.
+      const ids = ["f-dvd", "w-goldrush", "r-phantom", "r-sintel", "h-general"];
+      jobs = jobs.map((j) =>
+        ids.includes(j.id)
+          ? {
+              ...j,
+              state: "moving",
+              review: null,
+              note: null,
+              error: null,
+              finished_at: null,
+              choice: j.choice ?? choice(j.id === "r-phantom" ? FILMS.phantom : FILMS.sintel),
+            }
+          : j,
+      );
+      status.filing_now = ids.slice(0, 3);
+      ids.slice(0, 3).forEach((id) => copiedSoFar.add(id));
       setTimeout(
         () =>
           [0.71, 0.34, 0.08].forEach((fraction, at) =>
@@ -1760,6 +1827,16 @@ export function mockBackend(): Backend {
       status.drive = null;
       break;
   }
+
+  // `&hold=one` with `filing` or `filingmany`: the last rip being copied was paused by you, keeping how far
+  // it got. `&hold=all`: all filing is paused.
+  const hold = new URLSearchParams(window.location.search).get("hold");
+  if ((scene === "filing" || scene === "filingmany") && hold) {
+    if (hold === "all") status.filing_paused = true;
+    const last = status.filing_now?.at(-1);
+    if (hold === "one" && last) jobs = jobs.map((j) => (j.id === last ? { ...j, filing_paused: true } : j));
+  }
+  syncFiling(false);
 
   // In `setupoffline` and `setupsplit`, the shares the library folders are on,
   // until Reconnect brings them back: in `setupsplit`, only the films one comes back.
@@ -2520,7 +2597,42 @@ export function mockBackend(): Backend {
       );
     },
     stopFiling(jobId) {
-      patchJob(jobId, { state: "filing_stopped" });
+      // Anything copied for it is thrown away.
+      copiedSoFar.delete(jobId);
+      patchJob(jobId, { state: "filing_stopped", filing_paused: false, filing_order: 0 });
+      return later(undefined);
+    },
+    pauseFiling(jobId) {
+      const job = jobs.find((j) => j.id === jobId);
+      if (job?.state !== "moving" || job.filing_paused) return Promise.reject("that disc has moved on, so nothing was changed");
+      patchJob(jobId, { filing_paused: true });
+      return later(undefined);
+    },
+    resumeFiling(jobId) {
+      const job = jobs.find((j) => j.id === jobId);
+      if (job?.state !== "moving" || !job.filing_paused) return Promise.reject("that disc has moved on, so nothing was changed");
+      patchJob(jobId, { filing_paused: false });
+      return later(undefined);
+    },
+    skipFiling(jobId) {
+      const moving = jobs.filter((j) => j.state === "moving");
+      const job = moving.find((j) => j.id === jobId);
+      if (!job || job.filing_paused) return Promise.reject("that disc has moved on, so nothing was changed");
+      if (status.filing_now?.includes(jobId)) yielding.add(jobId);
+      patchJob(jobId, { filing_order: Math.max(0, ...moving.map((j) => j.filing_order ?? 0)) + 1 });
+      return later(undefined);
+    },
+    fileNext(jobId) {
+      const moving = jobs.filter((j) => j.state === "moving");
+      if (!moving.some((j) => j.id === jobId) || status.filing_now?.includes(jobId))
+        return Promise.reject("that disc has moved on, so nothing was changed");
+      patchJob(jobId, { filing_order: Math.min(0, ...moving.map((j) => j.filing_order ?? 0)) - 1 });
+      return later(undefined);
+    },
+    setFilingPaused(paused) {
+      status = { ...status, filing_paused: paused };
+      emit({ type: "status", data: status });
+      syncFiling();
       return later(undefined);
     },
     searchMovies(query) {

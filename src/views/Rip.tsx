@@ -27,7 +27,7 @@ import {
   timeOfDay,
 } from "../lib/format";
 import { reviewQueue, useApp, type View } from "../lib/store";
-import type { Activity, DiscItem, DriveInfo, DriveStatus, Job, MovieChoice, Progress, Settings } from "../lib/types";
+import type { Activity, DiscItem, DriveInfo, DriveStatus, Job, MovieChoice, Progress, Settings, Status } from "../lib/types";
 
 /** Everything the big panel at the top shows for one moment in time. */
 interface Scene {
@@ -192,7 +192,7 @@ export function Rip() {
         {heldScene ? announce(heldScene) : ""}
       </p>
       <p className="sr-only" aria-live="polite">
-        {filingSays(filing)}
+        {filingSays(filingQueue(filing, status, progress))}
       </p>
       {status.makemkv_key_expired && activity.kind !== "blocked" && (
         <Banner
@@ -243,7 +243,7 @@ export function Rip() {
       {!several &&
         working.filter(offersMore).map((job) => <AlsoOnDisc key={job.id} job={job} progress={progress[job.id]} />)}
 
-      {filing.length > 0 && <FilingNow jobs={filing} progress={progress} />}
+      {filing.length > 0 && <FilingNow jobs={filing} status={status} progress={progress} />}
 
       {jobs
         .filter((job) => job.state === "awaiting_part")
@@ -1304,51 +1304,162 @@ function LastDisc({ job }: { job: Job }) {
   );
 }
 
+/** The filing queue as you see it: what is being copied, what waits its turn (in the order it will go), and what you paused. */
+interface FilingQueue {
+  copying: Job[];
+  waiting: Job[];
+  paused: Job[];
+  /** You paused all filing. */
+  allPaused: boolean;
+}
+
+/** Sorts `jobs` (newest first, as kept) into the filing queue, in the order the app files them. */
+function filingQueue(jobs: Job[], status: Status, progress: Record<string, Progress>): FilingQueue {
+  const moving = jobs.filter((job) => job.state === "moving");
+  // Oldest first, then by place in the queue: File next and Skip move a rip.
+  const inTurn = [...moving].reverse().sort((a, b) => (a.filing_order ?? 0) - (b.filing_order ?? 0));
+  // An app that doesn't say which are being copied: those that have said how far they've got.
+  const now = status.filing_now ?? inTurn.filter((job) => progress[job.id]?.stage === "move").map((job) => job.id);
+  const copying = now.flatMap((id) => moving.find((job) => job.id === id) ?? []);
+  const rest = inTurn.filter((job) => !now.includes(job.id));
+  return {
+    copying,
+    waiting: rest.filter((job) => !job.filing_paused),
+    paused: rest.filter((job) => job.filing_paused),
+    allPaused: !!status.filing_paused,
+  };
+}
+
 /** Rips on their way into the library. The drive is free by now, so this is the only place Check and File show. */
-function FilingNow({ jobs, progress }: { jobs: Job[]; progress: Record<string, Progress> }) {
-  // A few move at once; the rest are queued behind them. Oldest first.
-  const oldestFirst = [...jobs].reverse();
-  const started = oldestFirst.filter((job) => progress[job.id]?.stage === "move");
-  const moving = started.length > 0 ? started : oldestFirst.slice(0, 1);
-  const queued = jobs.length - moving.length;
+function FilingNow({ jobs, status, progress }: { jobs: Job[]; status: Status; progress: Record<string, Progress> }) {
+  const { backend } = useApp();
+  const action = useAction();
+  const queue = filingQueue(jobs, status, progress);
+  const { copying, waiting, paused, allPaused } = queue;
+  const first = waiting[0]?.id;
   return (
-    <section className="filing">
+    <section className="filing" aria-label="Filing into the library">
       <Icon name="folder" size={16} />
-      <ul className="filing__list">
-        {moving.map((job) => (
-          <FilingRow key={job.id} job={job} progress={progress[job.id]} />
-        ))}
-        {queued > 0 && <li className="muted">{plural(queued, "more rip")} waiting to be filed.</li>}
-      </ul>
+      <div className="filing__body">
+        <div className="filing__head">
+          <span className="muted">{filingSummary(queue)}</span>
+          <button
+            type="button"
+            className="btn btn--sm btn--quiet"
+            disabled={action.busy}
+            title={
+              allPaused
+                ? "Carry on filing. Each copy carries on where it stopped."
+                : "Hold all filing. Copies under way stop where they are, and nothing new starts until you resume."
+            }
+            onClick={() => void action.run(() => backend.setFilingPaused(!allPaused))}
+          >
+            <Icon name={allPaused ? "play" : "pause"} size={14} />
+            {allPaused ? "Resume filing" : "Pause filing"}
+          </button>
+        </div>
+        {action.error && (
+          <p className="stage__error" role="alert">
+            {action.error}
+          </p>
+        )}
+        <ul className="filing__list">
+          {copying.map((job) => (
+            <FilingRow key={job.id} job={job} progress={progress[job.id]} as="copying" canSkip={waiting.length > 0} />
+          ))}
+          {waiting.map((job) => (
+            <FilingRow key={job.id} job={job} progress={progress[job.id]} as="waiting" first={job.id === first} held={allPaused} />
+          ))}
+          {paused.map((job) => (
+            <FilingRow key={job.id} job={job} progress={progress[job.id]} as="paused" />
+          ))}
+        </ul>
+      </div>
     </section>
   );
 }
 
-/** What a screen reader is told about filing: which rips, never how far along. */
-function filingSays(jobs: Job[]): string {
-  if (jobs.length === 0) return "";
-  const names = [...jobs].reverse().map(jobName);
-  const last = names.pop()!;
-  return `Filing ${names.length > 0 ? `${names.join(", ")} and ${last}` : last} in the library.`;
+/** The line above the filing rows: how many of each, or that it's all paused. */
+function filingSummary({ copying, waiting, paused, allPaused }: FilingQueue): string {
+  if (allPaused) return "Filing is paused. Each copy carries on where it stopped when you resume.";
+  const parts = [
+    copying.length > 0 ? `${plural(copying.length, "rip")} being filed` : "",
+    waiting.length > 0 ? `${waiting.length} waiting` : "",
+    paused.length > 0 ? `${paused.length} paused` : "",
+  ].filter(Boolean);
+  return sentence(parts.length > 0 ? parts.join(", ") : "Filing into the library");
 }
 
-function FilingRow({ job, progress }: { job: Job; progress: Progress | undefined }) {
+/** What a screen reader is told about filing: which rips, and which are waiting or paused, never how far along. */
+function filingSays({ copying, waiting, paused, allPaused }: FilingQueue): string {
+  const list = (jobs: Job[]) => {
+    const names = jobs.map(jobName);
+    const last = names.pop()!;
+    return names.length > 0 ? `${names.join(", ")} and ${last}` : last;
+  };
+  const said = [
+    allPaused && copying.length + waiting.length + paused.length > 0 ? "Filing is paused." : "",
+    copying.length > 0 ? `Filing ${list(copying)} in the library.` : "",
+    waiting.length > 0 ? `${list(waiting)} ${waiting.length > 1 ? "are" : "is"} waiting to be filed.` : "",
+    paused.length > 0 ? `${list(paused)} ${paused.length > 1 ? "are" : "is"} paused.` : "",
+  ];
+  return said.filter(Boolean).join(" ");
+}
+
+function FilingRow({
+  job,
+  progress,
+  as,
+  canSkip = false,
+  first = false,
+  held = false,
+}: {
+  job: Job;
+  progress: Progress | undefined;
+  /** Being copied now, waiting its turn, or paused by you. */
+  as: "copying" | "waiting" | "paused";
+  /** Another rip is waiting, so this one can let it go first. */
+  canSkip?: boolean;
+  /** First of those waiting: File next would change nothing. */
+  first?: boolean;
+  /** All filing is paused, so nothing waiting starts. */
+  held?: boolean;
+}) {
   const { backend } = useApp();
   const action = useAction();
   const moving = progress?.stage === "move" ? progress : undefined;
   const fraction = moving?.fraction ?? null;
+  const copying = as === "copying";
   // Only a copy to another disk or a network share sends bytes; a rename on the same disk is over at once.
   const copied = moving?.bytes_done ?? null;
   const active = moving?.active_secs ?? null;
   // The recent speed; failing that, the average since the copy began.
-  const rate = moving?.bytes_per_sec || (copied && active && active >= 3 ? copied / active : null);
+  const rate = copying ? moving?.bytes_per_sec || (copied && active && active >= 3 ? copied / active : null) : null;
   const left = rate ? timeLeft(moving?.eta_secs ?? null) : null;
+  const name = jobName(job);
+  const run = (work: () => Promise<void>) => () => void action.run(work);
+  const button = (label: string, title: string, work: () => Promise<void>, icon?: IconName) => (
+    <button type="button" className="btn btn--sm" disabled={action.busy} title={title} onClick={run(work)}>
+      {icon && <Icon name={icon} size={14} />}
+      {label}
+    </button>
+  );
+  const sofar = fraction != null && fraction > 0 ? ` · ${percent(fraction)}` : "";
+  // The name gives way to a narrow window, never how far it has got.
+  const where = copying
+    ? fraction != null
+      ? ` · ${percent(fraction)}`
+      : "…"
+    : as === "paused"
+      ? ` · Paused${sofar}`
+      : ` · ${held ? "Waiting" : "Waiting its turn"}${sofar}`;
   return (
-    <li className="filing__row">
+    <li className={`filing__row filing__row--${as}`}>
       <div className="filing__text">
         <div className="filing__line">
-          <span className="filing__name">
-            Filing {jobName(job)} in the library{fraction != null ? ` · ${percent(fraction)}` : "…"}
+          <span className={`filing__name${copying ? "" : " filing__name--quiet"}`}>
+            <span className="filing__title">{name}</span>
+            <span className="filing__where">{where}</span>
           </span>
           {rate != null && (
             <span className="muted">
@@ -1357,22 +1468,44 @@ function FilingRow({ job, progress }: { job: Job; progress: Progress | undefined
             </span>
           )}
         </div>
-        <ProgressBar fraction={fraction} />
+        {(copying || fraction != null) && (
+          <ProgressBar fraction={fraction} label={copying ? `Filing ${name}` : `${name}, copied so far`} />
+        )}
         {action.error && (
           <p className="stage__error" role="alert">
             {action.error}
           </p>
         )}
       </div>
-      <button
-        type="button"
-        className="btn btn--sm"
-        disabled={action.busy}
-        title="Stop this move. The rip is kept, and can be filed later from History."
-        onClick={() => void action.run(() => backend.stopFiling(job.id))}
-      >
-        Stop
-      </button>
+      <div className="filing__actions">
+        {as === "waiting" &&
+          !first &&
+          button("File next", "Move this rip to the front of the queue. It starts once a copy under way finishes.", () =>
+            backend.fileNext(job.id),
+          )}
+        {as === "paused"
+          ? button("Resume", "Carry on filing this rip, from where its copy stopped.", () => backend.resumeFiling(job.id), "play")
+          : button(
+              "Pause",
+              copying
+                ? "Hold this rip. Its copy stops where it is and carries on from there when you resume."
+                : "Hold this rip. It won't start until you resume it.",
+              () => backend.pauseFiling(job.id),
+              "pause",
+            )}
+        {copying &&
+          canSkip &&
+          button(
+            "Skip",
+            "Let the next rip go first. This copy stops where it is and carries on after the rips ahead of it.",
+            () => backend.skipFiling(job.id),
+          )}
+        {button(
+          "Stop",
+          "Stop filing this rip. Anything copied so far is thrown away; the rip is kept, and can be filed later from History.",
+          () => backend.stopFiling(job.id),
+        )}
+      </div>
     </li>
   );
 }
