@@ -268,6 +268,11 @@ is later moved, deleted or broken by an update, ripping waits and says "The
 MakeMKV you chose can't be used": **Find it for me** goes back to the copy in
 the usual places. Another copy is never used in its place without asking.
 
+**MakeMKV key** in Settings says whether MakeMKV has a key (given here or in
+MakeMKV's own window), and whether MakeMKV has said it expired. **Enter a
+key…** gives it a new one: the free beta key from MakeMKV's forum, or one
+you bought.
+
 ## Room in the staging folder
 
 Setup and Settings show how much room the staging folder's disk has, and

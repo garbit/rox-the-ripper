@@ -8,6 +8,7 @@ import {
   stagingRoom,
   MAKEMKV_CHOSEN_UNUSABLE,
   MAKEMKV_CHOSEN_UNUSABLE_DETAIL,
+  MAKEMKV_KEY_EXPIRED,
   RECONNECT_FAILED,
   TMDB_REFUSED,
   TMDB_REFUSED_DETAIL,
@@ -269,7 +270,7 @@ export function Setup() {
                 ? refusal
                   ? refusal.headline
                   : keyLapsed
-                    ? "MakeMKV's key has expired"
+                    ? MAKEMKV_KEY_EXPIRED
                     : "MakeMKV is installed"
                 : chosenUnusable
                   ? MAKEMKV_CHOSEN_UNUSABLE

@@ -626,6 +626,11 @@ pub struct Status {
     /// since. It may still be ripping: see `activity` for whether it is.
     #[serde(default)]
     pub makemkv_key_expired: bool,
+    /// A key is entered in MakeMKV's settings, whether given here or in
+    /// MakeMKV's own window. Looked at on start, on Check again and when a
+    /// key is given here.
+    #[serde(default)]
+    pub makemkv_has_key: bool,
     /// TMDB refused the key saved when it was last asked with it. Rips are
     /// still made; they wait in review.
     #[serde(default)]
@@ -652,6 +657,7 @@ impl Default for Status {
             drive: None,
             drives: Vec::new(),
             makemkv_key_expired: false,
+            makemkv_has_key: false,
             tmdb_key_refused: false,
             tmdb_key_unchecked: false,
         }

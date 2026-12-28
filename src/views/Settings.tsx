@@ -1,7 +1,17 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { MakemkvKeyForm } from "../components/MakemkvSetup";
 import { CheckSavedKey, TmdbKeyForm } from "../components/TmdbKeyForm";
 import { Banner, Page, PathText, Switch, useAction } from "../components/ui";
-import { MAKEMKV_CHOSEN_UNUSABLE, MAKEMKV_CHOSEN_UNUSABLE_WHY, stagingRoom, TMDB_REFUSED, TMDB_UNCHECKED } from "../lib/copy";
+import {
+  blockerCopy,
+  MAKEMKV_CHOSEN_UNUSABLE,
+  MAKEMKV_CHOSEN_UNUSABLE_WHY,
+  MAKEMKV_KEY_EXPIRED,
+  MAKEMKV_KEY_EXPIRED_STILL_RIPPING,
+  stagingRoom,
+  TMDB_REFUSED,
+  TMDB_UNCHECKED,
+} from "../lib/copy";
 import { languageOptions } from "../lib/languages";
 import { useShowsSuggestion } from "../lib/showsSuggestion";
 import { useApp } from "../lib/store";
@@ -66,6 +76,7 @@ export function Settings() {
   const action = useAction();
   const { settings, preflight } = state;
   const [changingKey, setChangingKey] = useState(false);
+  const [changingMakemkvKey, setChangingMakemkvKey] = useState(false);
   const showsSuggestion = useShowsSuggestion();
 
   const save = (patch: Parameters<typeof saveSettings>[0]) => void action.run(() => saveSettings(patch));
@@ -110,6 +121,15 @@ export function Settings() {
   const findMakemkv = () => void action.run(() => useMakemkv(null));
 
   const found = preflight?.checks.find((c) => c.id === "makemkv");
+  // MakeMKV won't read discs until it has a key: its trial is over, or its key ran out and it refused one.
+  const activity = state.status.activity;
+  const keyRefusal =
+    activity.kind === "blocked" && (activity.blocker === "makemkv_expired" || activity.blocker === "makemkv_key_expired")
+      ? blockerCopy(activity.blocker)
+      : null;
+  // Its key ran out, though it may be managing without one so far.
+  const keyLapsed = !keyRefusal && !!state.status.makemkv_key_expired;
+  const keyFormOpen = changingMakemkvKey || !!keyRefusal || keyLapsed;
   const stagingCheck = preflight?.checks.find((c) => c.id === "staging");
   const room = stagingCheck?.status === "ok" && stagingCheck.room ? stagingRoom(stagingCheck.room) : null;
   const key = settings.tmdb_credential;
@@ -415,6 +435,42 @@ export function Settings() {
             </button>
           )}
         </Row>
+        {found?.status === "ok" && (
+          <Row
+            label="MakeMKV key"
+            help={
+              keyRefusal ? (
+                <>
+                  <strong>{keyRefusal.headline}</strong>. {keyRefusal.detail}
+                </>
+              ) : keyLapsed ? (
+                <>
+                  <strong>{MAKEMKV_KEY_EXPIRED}</strong>. {MAKEMKV_KEY_EXPIRED_STILL_RIPPING}
+                </>
+              ) : state.status.makemkv_has_key ? (
+                "A key is entered. You'll be told here and on the Rip screen if it runs out."
+              ) : (
+                "None entered. Most DVDs are read without one; Blu-rays need one once MakeMKV's trial is over."
+              )
+            }
+            stacked={keyFormOpen}
+          >
+            {keyFormOpen ? (
+              <MakemkvKeyForm
+                lead={
+                  keyLapsed || (activity.kind === "blocked" && activity.blocker === "makemkv_key_expired")
+                    ? "Enter the new key."
+                    : "Enter a key."
+                }
+                onDone={() => setChangingMakemkvKey(false)}
+              />
+            ) : (
+              <button type="button" className="btn btn--sm" onClick={() => setChangingMakemkvKey(true)}>
+                {state.status.makemkv_has_key ? "Enter a new key…" : "Enter a key…"}
+              </button>
+            )}
+          </Row>
+        )}
       </Group>
     </Page>
   );

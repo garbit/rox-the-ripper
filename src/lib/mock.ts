@@ -630,6 +630,8 @@ export function mockBackend(): Backend {
     paused: false,
     drive: DRIVE,
     tmdb_key_refused: scene === "tmdbrefused",
+    // `&makemkvkey=none` for a MakeMKV no key was ever given.
+    makemkv_has_key: new URLSearchParams(window.location.search).get("makemkvkey") !== "none",
   };
 
   // As the app ranks them: the busiest drive's doings are the status's own.
@@ -1814,7 +1816,7 @@ export function mockBackend(): Backend {
         return new Promise((_, reject) => setTimeout(() => reject("MakeMKV did not accept the key. MakeMKV said: Key not found or invalid."), 600));
       }
       return later(undefined, 600).then(() => {
-        status = { ...status, makemkv_key_expired: false };
+        status = { ...status, makemkv_key_expired: false, makemkv_has_key: true };
         if (status.activity.kind === "blocked" && status.activity.blocker.startsWith("makemkv_")) {
           setStatus({ kind: "waiting_for_disc", tray_open: true }, DRIVE);
         } else {

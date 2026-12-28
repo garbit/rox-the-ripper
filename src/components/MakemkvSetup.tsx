@@ -127,7 +127,7 @@ export function MakemkvInstall({ update = false }: { update?: boolean }) {
  * Give MakeMKV a key: a purchased one, or the free beta key MakeMKV posts on
  * its forum every month or two.
  */
-export function MakemkvKeyForm({ lead = "Or enter a key." }: { lead?: string }) {
+export function MakemkvKeyForm({ lead = "Or enter a key.", onDone }: { lead?: string; onDone?: () => void }) {
   const { backend, refreshPreflight } = useApp();
   const action = useAction();
   const [key, setKey] = useState("");
@@ -146,6 +146,7 @@ export function MakemkvKeyForm({ lead = "Or enter a key." }: { lead?: string }) 
       .then((ok) => {
         setSaved(ok);
         if (ok) setKey("");
+        if (ok) onDone?.();
       });
   };
 

@@ -989,6 +989,13 @@ fn lookup_was_missed(job: &Job) -> bool {
         )
 }
 
+/// Whether MakeMKV's settings file, at `path`, holds a key.
+fn makemkv_key_saved(path: Option<&Path>) -> bool {
+    path.is_some_and(
+        |path| matches!(config_file::get(path, "app_Key"), Ok(Some(key)) if !key.trim().is_empty()),
+    )
+}
+
 /// What the status says of the TMDB key at start. A rip still waiting
 /// because the key was refused means the key saved still is, unless it was
 /// replaced by one not yet checked (kept with the jobs): any key TMDB took
@@ -1045,7 +1052,8 @@ impl Engine {
         let mut jobs = saved.jobs;
         let recovered = interrupt_scans(&mut jobs, unix_now());
         mark_old_joins(&mut jobs);
-        let status = start_status(&settings, &jobs, saved.tmdb_key_unchecked);
+        let mut status = start_status(&settings, &jobs, saved.tmdb_key_unchecked);
+        status.makemkv_has_key = makemkv_key_saved(options.makemkv_settings_file.as_deref());
 
         let (events, _) = broadcast::channel(256);
         let engine = Self {
@@ -1276,15 +1284,13 @@ impl Engine {
             shared.quiet = None;
         }
         // A key may have been given in MakeMKV's own window meanwhile.
-        let has_key = self
-            .inner
-            .options
-            .makemkv_settings_file
-            .as_deref()
-            .is_some_and(|path| matches!(config_file::get(path, "app_Key"), Ok(Some(_))));
-        if has_key {
-            self.set_status(|status| status.makemkv_key_expired = false);
-        }
+        let has_key = makemkv_key_saved(self.inner.options.makemkv_settings_file.as_deref());
+        self.set_status(|status| {
+            status.makemkv_has_key = has_key;
+            if has_key {
+                status.makemkv_key_expired = false;
+            }
+        });
         self.wake_loops();
     }
 
@@ -3326,7 +3332,10 @@ impl Engine {
             .await
             .map_err(|e| CommandError::Makemkv(e.to_string()))?;
         self.inner.key_expired.store(false, Ordering::Relaxed);
-        self.set_status(|status| status.makemkv_key_expired = false);
+        self.set_status(|status| {
+            status.makemkv_key_expired = false;
+            status.makemkv_has_key = true;
+        });
         self.check_again();
         Ok(())
     }
@@ -12843,6 +12852,37 @@ fi
             })
             .await;
             bench.engine.shutdown();
+        }
+
+        #[test]
+        fn whether_makemkv_has_a_key_is_read_from_its_settings_on_start_and_on_check_again() {
+            let dir = TempDir::new().unwrap();
+            let makemkv_settings = dir.path().join("settings.conf");
+            config_file::set(&makemkv_settings, "app_DestinationType", Some("2")).unwrap();
+            let open = || {
+                Engine::open(
+                    AppPaths::in_dir(&dir.path().join("config")),
+                    Options {
+                        makemkv_settings_file: Some(makemkv_settings.clone()),
+                        read_disc_files: false,
+                        keep_awake: false,
+                        reconnect_shares: false,
+                        ..Options::default()
+                    },
+                )
+            };
+            let engine = open();
+            assert!(!engine.snapshot().status.makemkv_has_key);
+
+            // A key given in MakeMKV's own window is seen on Check again.
+            config_file::set(&makemkv_settings, "app_Key", Some("T-abc")).unwrap();
+            engine.check_again();
+            assert!(engine.snapshot().status.makemkv_has_key);
+            assert!(open().snapshot().status.makemkv_has_key, "and on start");
+
+            config_file::set(&makemkv_settings, "app_Key", None).unwrap();
+            engine.check_again();
+            assert!(!engine.snapshot().status.makemkv_has_key);
         }
 
         /// An engine whose loops are not running, and a host for it, so its

@@ -9,7 +9,7 @@ import { canFileAgain, JobRow, jobStatus } from "../components/JobRow";
 import { CopyWhileRipping, passedOver } from "../components/WhichCopy";
 import { Banner, Chip, ConfirmButton, Page, Poster, ProgressBar, RevealButton, useAction } from "../components/ui";
 import { demo, type Backend } from "../lib/backend";
-import { blockerCopy } from "../lib/copy";
+import { blockerCopy, MAKEMKV_KEY_EXPIRED, MAKEMKV_KEY_EXPIRED_STILL_RIPPING } from "../lib/copy";
 import {
   clockTime,
   dayLabel,
@@ -171,8 +171,7 @@ export function Rip() {
             </button>
           }
         >
-          MakeMKV's key has expired. Discs it reads without a key are still ripped; any it refuses will wait in the
-          drive until you add a new one.
+          {MAKEMKV_KEY_EXPIRED}. {MAKEMKV_KEY_EXPIRED_STILL_RIPPING}
         </Banner>
       )}
       {several ? (

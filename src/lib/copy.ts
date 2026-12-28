@@ -10,6 +10,12 @@ export const TMDB_LOGIN = "https://www.themoviedb.org/login";
 export const MAKEMKV_BETA_KEY = "https://forum.makemkv.com/forum/viewtopic.php?t=1053";
 export const MAKEMKV_BUY = "https://www.makemkv.com/buy/";
 
+/** Said wherever MakeMKV's key is shown once MakeMKV has said it expired. */
+export const MAKEMKV_KEY_EXPIRED = "MakeMKV's key has expired";
+/** While MakeMKV carries on without its key. */
+export const MAKEMKV_KEY_EXPIRED_STILL_RIPPING =
+  "Discs it reads without a key are still ripped; any it refuses will wait in the drive until you add a new one.";
+
 /** Said wherever the key is shown once TMDB has refused it. */
 export const TMDB_REFUSED = "TMDB refused your key";
 export const TMDB_REFUSED_DETAIL =
@@ -141,7 +147,7 @@ export function blockerCopy(blocker: Blocker): BlockerCopy {
       };
     case "makemkv_key_expired":
       return {
-        headline: "MakeMKV's key has expired",
+        headline: MAKEMKV_KEY_EXPIRED,
         detail:
           "MakeMKV's free beta key lasts a month or two, and this one has run out. A disc left in the drive is ripped as soon as MakeMKV has the current key.",
       };
