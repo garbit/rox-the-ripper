@@ -47,7 +47,7 @@ use crate::library::refile::RefileReport;
 use crate::library::{
     Halt, LIBRARY_MARKER, MoveError, MoveOutcome, MovieName, SeriesName, already_filed,
     check_library_root, filed_episodes, find_episode_code, last_filed_episode, mark_library_root,
-    move_into_library_via, partial_copy_for,
+    move_into_library_via, partial_copy, partial_copy_for,
 };
 use crate::makemkv::{self, Drive, DriveState, MakeMkv, ProgressEvent, codes, config_file};
 use crate::media::read_text::{SpokenError, spoken_lines};
@@ -6926,6 +6926,20 @@ impl Engine {
             if let Some(old) = was_bound_for.filter(|old| *old != target) {
                 let _ = fs::remove_file(partial_copy_for(&old, id));
             }
+            // A half-made copy under the name versions before per-rip copies
+            // gave it, left by a copy cut short then. Nothing carries on
+            // from it any more, and it is as big as the film. Organise still
+            // copies under that name, so only one nothing has written to for
+            // a while: a copy under way is written to all the time.
+            let unowned = partial_copy(&target);
+            if fs::metadata(&unowned)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|at| at.elapsed().ok())
+                .is_some_and(|idle| idle >= UNOWNED_COPY_IDLE)
+            {
+                let _ = fs::remove_file(&unowned);
+            }
             // The file this one replaces is put aside first, under a name
             // media servers pass over, so that it can be put back if the
             // new one does not arrive whole.
@@ -7111,6 +7125,10 @@ impl Engine {
 
 /// How many rips are moved into the library at the same time.
 const FILING_AT_ONCE: usize = 3;
+
+/// How long a half-made copy under the old shared name must have gone
+/// unwritten before filing takes it to be left over and removes it.
+const UNOWNED_COPY_IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// Where a job's files are bound, near enough to tell two jobs that would
 /// meet there: the folder its titles go into, or the film it was named as.
@@ -15459,6 +15477,17 @@ fi
             fs::create_dir_all(before.parent().unwrap()).unwrap();
             let kept = partial_copy_for(&before, &job.id);
             fs::write(&kept, b"half").unwrap();
+            // And one left under the old shared name by an earlier version.
+            let unowned = partial_copy(&bench.movies.join(FILED_AS));
+            fs::create_dir_all(unowned.parent().unwrap()).unwrap();
+            fs::write(&unowned, b"old").unwrap();
+            let long_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+            fs::File::options()
+                .write(true)
+                .open(&unowned)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
             bench
                 .engine
                 .update_job(&job.id, |job| job.filing_into = Some(before.clone()));
@@ -15471,6 +15500,7 @@ fi
             bench.job_in(JobState::Done).await;
             assert!(bench.movies.join(FILED_AS).is_file());
             assert!(!kept.exists(), "not left behind in the old folder");
+            assert!(!unowned.exists(), "nor one an earlier version left");
             bench.engine.shutdown();
         }
 
