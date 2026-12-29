@@ -850,7 +850,10 @@ impl MakeMkv {
         let mut said_stuck = false;
 
         loop {
-            buf.clear();
+            // `buf` is cleared only once a whole line has been dealt with:
+            // when the no-progress timer wins the `select!`, the part of a
+            // line `read_until` has already read is kept in `buf`, and the
+            // next `read_until` carries on from it.
             let watching = no_progress.is_some() && !said_stuck && doing.watched();
             let stuck_at = moved_at + no_progress.unwrap_or_default();
             tokio::select! {
@@ -892,6 +895,7 @@ impl MakeMkv {
                             on_seen(Seen::NoProgress(None));
                         }
                         on_seen(Seen::Line(line, &raw));
+                        buf.clear();
                     }
                 },
             }
@@ -1537,6 +1541,32 @@ echo 'PRGV:13107,13107,65536'"#;
             events[..first_said]
                 .iter()
                 .any(|e| matches!(e, ProgressEvent::ReadError))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_line_cut_in_two_by_the_no_progress_mark_is_read_whole() {
+        // Half a read error, then quiet past the 400 ms mark, then the rest
+        // of it: the half read before the mark is not lost.
+        let body = r#"echo 'PRGT:5024,0,"Saving to MKV file"'
+echo 'PRGV:6553,6553,65536'
+printf 'MSG:2003,0,3,"Error '"'"'Scsi error - MEDIUM ERROR'"'"' occurred while reading '
+sleep 0.7
+echo "'/VIDEO_TS/VTS_01_1.VOB' at offset '1'\",\"x\",\"y\",\"z\",\"1\""
+echo 'PRGV:13107,13107,65536'"#;
+
+        let events = rip_events(body).await;
+
+        let read_errors = events
+            .iter()
+            .filter(|e| matches!(e, ProgressEvent::ReadError))
+            .count();
+        assert_eq!(read_errors, 1, "{events:?}");
+        assert_eq!(
+            said_no_progress(&events),
+            [Some(Duration::from_millis(400)), None],
+            "{events:?}"
         );
     }
 

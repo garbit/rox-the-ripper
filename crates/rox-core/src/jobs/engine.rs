@@ -6518,6 +6518,54 @@ impl Engine {
         }
     }
 
+    /// Remove the half-made copies still noted for rips that are finished
+    /// (discarded, say, while the library was away), once the folder each
+    /// would be in can be reached again.
+    async fn remove_left_copies(&self) {
+        let left: Vec<(String, PathBuf)> = self
+            .lock()
+            .jobs
+            .iter()
+            .filter(|job| job.state.is_finished())
+            .filter_map(|job| Some((job.id.clone(), job.filing_into.clone()?)))
+            .collect();
+        if left.is_empty() {
+            return;
+        }
+        // A dead share can take a long time to answer: not under the lock.
+        let gone: Vec<(String, PathBuf)> = tokio::task::spawn_blocking(move || {
+            left.into_iter()
+                .filter(|(id, dest)| {
+                    if !dest.parent().is_some_and(Path::is_dir) {
+                        return false;
+                    }
+                    match fs::remove_file(partial_copy_for(dest, id)) {
+                        Ok(()) => true,
+                        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                    }
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or_default();
+        if gone.is_empty() {
+            return;
+        }
+        {
+            let mut shared = self.lock();
+            for job in &mut shared.jobs {
+                if job.state.is_finished()
+                    && gone
+                        .iter()
+                        .any(|(id, dest)| *id == job.id && job.filing_into.as_ref() == Some(dest))
+                {
+                    job.filing_into = None;
+                }
+            }
+        }
+        self.persist();
+    }
+
     // ---- filing queue ----------------------------------------------------
 
     async fn filing_loop(&self) {
@@ -6525,6 +6573,7 @@ impl Engine {
         loop {
             self.remember_shares_if_due().await;
             self.promote_waiting().await;
+            self.remove_left_copies().await;
             let mut filed = false;
             // A sleeping Mac drops its network shares, which fails a copy onto
             // a NAS part-way ("Input/output error", seen 2026-11-19 when the
@@ -7165,13 +7214,21 @@ fn next_to_file(jobs: &[Job], under_way: &[String]) -> Option<String> {
 /// Take a job that is no longer queued for the move out of the filing
 /// queue: not paused, no place in it. Says where the half-made copy kept
 /// for it would be, to be removed.
+///
+/// While the folder it would be in can't be reached (a share that went
+/// away mid-copy), nothing can say whether a copy is there: where it was
+/// bound stays noted, so the next go at filing carries on from it or
+/// removes it, or [`Engine::remove_left_copies`] does once the rip is
+/// finished and the folder is back.
 fn leave_filing_queue(job: &mut Job) -> Option<PathBuf> {
     job.filing_paused = false;
     job.filing_order = 0;
-    job.filing_into
-        .take()
-        .map(|dest| partial_copy_for(&dest, &job.id))
-        .filter(|part| part.is_file())
+    let dest = job.filing_into.take()?;
+    if !dest.parent().is_some_and(Path::is_dir) {
+        job.filing_into = Some(dest);
+        return None;
+    }
+    Some(partial_copy_for(&dest, &job.id)).filter(|part| part.is_file())
 }
 
 fn filing_place(job: &Job) -> Option<FilingPlace> {
@@ -8067,12 +8124,19 @@ impl<'a> Meter<'a> {
     /// A file being filed has `done` of its `total` bytes in the library.
     /// The bytes go out too, so the speed of a copy to another disk or a
     /// network share can be shown; a rename on the same disk sends none.
+    ///
+    /// `done` is how far the whole move has got, not bytes: the mover counts
+    /// the copy as the first half of `total` and reading it back to check it
+    /// as the second (see [`crate::library::mover::move_into_library`]). Each half passes over the
+    /// whole file, so the bytes moved are twice `done`: that gives the speed,
+    /// and the bytes in the library are those, up to the file's size.
     fn copied(&mut self, done: u64, total: u64) {
         if total == 0 || self.last_sent.is_some_and(|t| t.elapsed() < PROGRESS_GAP) {
             return;
         }
         self.saving_since.get_or_insert_with(Instant::now);
-        self.note_copied(done);
+        self.note_copied(done.saturating_mul(2));
+        self.bytes_done = Some(done.saturating_mul(2).min(total));
         self.send(Some(done as f32 / total as f32));
     }
 
@@ -8432,7 +8496,9 @@ mod tests {
         meter
             .samples
             .push_back((Instant::now() - Duration::from_secs(20), 0));
-        meter.copied(40_000_000, 100_000_000);
+        // The mover counts copying as the first half and checking the copy
+        // as the second: 20 MB of the 100 MB move is 40 MB copied.
+        meter.copied(20_000_000, 100_000_000);
 
         let mut sent = None;
         while let Ok(event) = events.try_recv() {
@@ -8442,7 +8508,7 @@ mod tests {
         }
         let sent = sent.expect("how far the filing has got is sent");
         assert_eq!(sent.stage, Stage::Move);
-        assert_eq!(sent.fraction, Some(0.4));
+        assert_eq!(sent.fraction, Some(0.2));
         assert_eq!(sent.bytes_done, Some(40_000_000));
         let rate = sent.bytes_per_sec.expect("a speed");
         assert!(
@@ -8869,6 +8935,36 @@ mod tests {
             engine.claim_next_to_file(&["3-c".into()]).as_deref(),
             Some("2-b")
         );
+    }
+
+    #[tokio::test]
+    async fn a_half_made_copy_in_a_library_that_went_away_is_removed_once_it_is_back() {
+        let dir = TempDir::new().unwrap();
+        let library = dir.path().join("Films");
+        let dest = library.join("A (2000)/A (2000).mkv");
+        let mut jobs = queued_films(&["1-a"]);
+        jobs[0].filing_into = Some(dest.clone());
+        let engine = engine_with(dir.path(), &jobs);
+        let part = partial_copy_for(&dest, "1-a");
+
+        // The share is away: nothing can say whether a copy is there, so
+        // where it was bound stays noted when its turn ends.
+        assert_eq!(engine.claim_next_to_file(&[]).as_deref(), Some("1-a"));
+        engine.update_job("1-a", |job| job.state = JobState::WaitingForLibrary);
+        engine.filing_ended("1-a");
+        assert_eq!(engine.job("1-a").unwrap().filing_into, Some(dest.clone()));
+
+        // Discarded meanwhile, it is still noted until the folder is back.
+        engine.update_job("1-a", |job| job.state = JobState::Discarded);
+        engine.remove_left_copies().await;
+        assert_eq!(engine.job("1-a").unwrap().filing_into, Some(dest.clone()));
+
+        // Back, with the half-made copy in it: removed, and forgotten.
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&part, b"half").unwrap();
+        engine.remove_left_copies().await;
+        assert!(!part.exists());
+        assert_eq!(engine.job("1-a").unwrap().filing_into, None);
     }
 
     #[tokio::test]

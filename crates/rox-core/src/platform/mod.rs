@@ -57,12 +57,19 @@ pub fn makemkvcon_install_locations() -> Vec<PathBuf> {
     paths
 }
 
-/// Locate `makemkvcon`: the explicit path if given (see [`makemkvcon_in`]),
-/// else the standard install locations, else the `PATH`. A chosen path that
-/// cannot be used gives nothing: another copy is never put in its place
-/// without the owner saying so.
+/// Locate `makemkvcon`: the explicit path if given, else the standard
+/// install locations, else the `PATH`. A saved path that is a file this
+/// system can run is used as it is, whatever it is called (a versioned
+/// `makemkvcon-1.17.7`, or a wrapper script, saved before the name checks
+/// of [`makemkvcon_in`] were made); anything else, such as MakeMKV.app, goes
+/// through [`makemkvcon_in`]. A chosen path that cannot be used gives
+/// nothing: another copy is never put in its place without the owner saying
+/// so.
 pub fn find_makemkvcon(explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(path) = explicit {
+        if runnable(path) {
+            return Some(path.to_owned());
+        }
         return makemkvcon_in(path).ok();
     }
     makemkvcon_install_locations()
@@ -1080,6 +1087,9 @@ mod tests {
                 makemkvcon_in(&gone),
                 Err(ChosenMakemkv::Missing(gone.clone()))
             );
+            // A runnable file saved earlier is used whatever it is called:
+            // only the Locate… picker checks the name.
+            assert_eq!(find_makemkvcon(Some(&other)), Some(other.clone()));
             // A chosen copy that stopped working is not swapped for another.
             assert_eq!(find_makemkvcon(Some(&unrunnable)), None);
             assert_eq!(find_makemkvcon(Some(&gone)), None);
