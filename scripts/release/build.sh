@@ -116,7 +116,9 @@ case "$platform" in
       unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
       export APPLE_SIGNING_IDENTITY=-
     fi
-    app_build universal-apple-darwin dmg
+    # The app bundle is asked for too: built only for the DMG, Tauri
+    # removes it afterwards, and the update below is packed from it.
+    app_build universal-apple-darwin app,dmg
     cp target/universal-apple-darwin/release/bundle/dmg/*.dmg \
       "$out/RoxTheRipper_${version}_macos-universal.dmg"
     # The app updates itself from the bundle alone, packed up. Without
