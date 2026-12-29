@@ -74,7 +74,7 @@
           "Places the discs of a TV box set from their running times, or from the season and disc number printed on them",
           "Replaces a DVD copy with the Blu-ray of the same film, or keeps both",
           "Joins a film that came on several discs into one file",
-          "Files finished rips in the background, up to three at once, while the next disc is ripped",
+          "Files finished rips in the background, up to three at once, while the next disc is ripped. Filing can be paused, skipped or put first, and a paused copy carries on where it stopped",
           "Renames and files existing rips with Organise a folder",
           "Asks Plex or Jellyfin to scan as soon as a disc is filed",
           "Several drives at once, webhook notifications and a command-line tool"
@@ -108,7 +108,7 @@
           { "@type": "Question", "name": "Is it legal to rip my DVDs?",
             "acceptedAnswer": { "@type": "Answer", "text": "It depends on where you live. Copying discs, even ones you own, is unlawful in some countries; the United Kingdom, for example, has no private-copying exception. Checking that your use is lawful is your responsibility." } },
           { "@type": "Question", "name": "How much disk space do I need?",
-            "acceptedAnswer": { "@type": "Answer", "text": "Allow 5 to 8 GB per DVD and 20 to 40 GB per Blu-ray in the staging folder, which should be on a disk inside the computer. RoxTheRipper checks there is room before it copies a disc. Finished films are then moved to your library folder, which can be an external drive or network share." } },
+            "acceptedAnswer": { "@type": "Answer", "text": "Allow 5 to 8 GB per DVD and 20 to 40 GB per Blu-ray in the staging folder, which should be on a disk inside the computer. RoxTheRipper checks there is room before it copies a disc. Setup and Settings show how much room is free and roughly how many discs fit. Finished films are then moved to your library folder, which can be an external drive or network share." } },
           { "@type": "Question", "name": "I have the Blu-ray of a film I already ripped from DVD. What happens?",
             "acceptedAnswer": { "@type": "Answer", "text": "A disc with a sharper picture than the copy in your library is ripped, and RoxTheRipper shows both copies' picture size, file size and length. You choose to replace the library's copy or keep both; nothing in the library changes until you do. A disc that is no sharper is passed over, and can be ripped anyway." } },
           { "@type": "Question", "name": "Does it work with Plex?",
@@ -315,10 +315,12 @@
           <ul class="ticks">
             <li>Flags discs with more than one cut, unclear labels or unknown TV episodes</li>
             <li>Shows its best guess and why it wasn't sure, ready for you to correct</li>
+            <li>When it can't tell which of a few series with similar names a disc is, each one is listed for you to choose from</li>
             <li>Spot a wrong match while it copies? Click <strong>Not this film?</strong> and it waits for you instead of being filed</li>
-            <li>Number a disc's episodes yourself, or in order with one click</li>
+            <li>Number a disc's episodes yourself, or in order with one click, and see each episode's name and whether its length fits</li>
             <li>Read as a film when it's a series, or the other way round? Switch it and carry on</li>
             <li>Find any title's file to play it before you decide</li>
+            <li>Titles you didn't choose are kept until the rip is filed, so another can be used if the one you chose clashes with a copy in your library</li>
             <li>Asks before it deletes or joins anything</li>
           </ul>
         </div>
@@ -343,6 +345,7 @@
           </p>
           <ul class="ticks">
             <li>Give the season and disc number while the disc copies, or later in Needs review</li>
+            <li>A disc it places on its own shows which episodes it will be filed as while it copies. If they're wrong, <strong>Not these episodes?</strong> lets the copy finish and keeps the disc for Needs review</li>
             <li>A long pilot or finale is kept as an episode, not set aside as a bonus feature</li>
             <li>Episodes already in your library? Keep those, or replace them with the new rip</li>
             <li>Still stuck? <strong>Work it out from the subtitles</strong> reads what is said on a DVD and finds the episodes that match</li>
@@ -369,9 +372,10 @@
           </p>
           <ul class="ticks">
             <li>A disc already in the library isn't ripped again: the tray just opens</li>
-            <li>Series show which episodes are missing</li>
+            <li>Series show which episodes are missing, including any shown after the last one you have</li>
             <li>Show only what came from Blu-ray, or only from DVD, to see what's worth replacing</li>
             <li>Opens at once, even when the library is on a slow network share</li>
+            <li>A show's details are fetched again after 30 days, so new episodes are counted, or straight away with <strong>Refresh details</strong></li>
           </ul>
         </div>
         <figure class="window">
@@ -379,7 +383,7 @@
           <picture>
             <source srcset="img/library-dark.webp" media="(prefers-color-scheme: dark)">
             <img src="img/library-light.webp" width="1600" height="1031" loading="lazy"
-                 alt="The Library screen: posters for Big Buck Bunny, The General, The Gold Rush, Safety Last!, Sherlock Jr. and more, with years and running times, and buttons to show only what came from Blu-ray or from DVD">
+                 alt="The Library screen: posters for Big Buck Bunny, The General, The Gold Rush, The Phantom of the Opera, Safety Last! and more, with years and running times, and buttons to show only what came from Blu-ray or from DVD">
           </picture>
         </figure>
       </article>
@@ -419,6 +423,8 @@
             <li>Put any row right yourself: choose the film or episode, rename it, or leave it where it is</li>
             <li>File the ones that are ready now and carry on with the rest</li>
             <li>Shows what it's reading as it goes, and can be stopped</li>
+            <li>A film that clashes with one in the library can be renamed so both are kept</li>
+            <li>Leave the screen and the move carries on, with a strip in the sidebar until it is done</li>
             <li>One click to undo the last organise</li>
           </ul>
         </div>
@@ -464,18 +470,21 @@
             library in the background. A slow copy to a network share doesn't keep the drive waiting.
           </p>
           <ul class="ticks">
-            <li>Up to three rips are filed at once, each with its own progress and Stop</li>
+            <li>Up to three rips are filed at once, each with its own progress and Stop, and the rest are listed waiting their turn</li>
+            <li>Pause one rip or all filing, skip a copy so the next goes first, or file a waiting rip next. A paused copy carries on where it stopped</li>
+            <li>Filing to another disk or a network share shows the copying speed and roughly how long is left</li>
             <li>The sidebar shows filing from every screen, so you always know something is still on its way</li>
             <li>Quitting part-way asks first, and a rip that wasn't filed is kept and filed next time</li>
             <li>The Rip screen says how the last disc went: filed, needs a look, or failed and why</li>
+            <li>Pauses and the order of the queue are kept when the app closes</li>
           </ul>
         </div>
         <figure class="window">
           <div class="window__bar" aria-hidden="true"><i></i><i></i><i></i></div>
           <picture>
             <source srcset="img/filing-dark.webp" media="(prefers-color-scheme: dark)">
-            <img src="img/filing-light.webp" width="1600" height="1032" loading="lazy"
-                 alt="The Rip screen ready for the next disc while three films are filed in the library below it, each with a progress bar and a Stop button; the sidebar reads Filing 28%, 4 rips">
+            <img src="img/filing-light.webp" width="1600" height="1192" loading="lazy"
+                 alt="The Rip screen ready for the next disc while three films are filed in the library below it, each with a progress bar, its copying speed and time left, and Pause, Skip and Stop buttons, with two more waiting their turn and a Pause filing button; the sidebar reads Filing 22%, 5 rips">
           </picture>
         </figure>
       </article>
@@ -514,7 +523,7 @@
           </p>
           <p>
             For Plex, click <strong>Sign in with Plex</strong> and approve RoxTheRipper on plex.tv. It finds your server and asks
-            it to scan as soon as each disc is filed. Your Plex password never passes through RoxTheRipper.
+            it to scan as soon as each disc is filed, and after an Organise move or its undo. Your Plex password never passes through RoxTheRipper.
           </p>
         </div>
         <figure class="window window--crop">
@@ -541,7 +550,7 @@
         </div>
         <div class="card">
           <h3>One bad title doesn't cost the disc</h3>
-          <p>If one title can't be read, the rest are still ripped and filed, and the disc's entry says which are missing.</p>
+          <p>If one title can't be read, the rest are still ripped and filed, and the disc's entry says which are missing. While a disc copies, the Rip screen says when the drive has trouble reading it, and when the copy has made no progress for 2 minutes.</p>
         </div>
         <div class="card">
           <h3>Room checked first</h3>
@@ -553,11 +562,11 @@
         </div>
         <div class="card">
           <h3>Libraries on a NAS</h3>
-          <p>Films are filed straight onto a network share and read back to check the copy. On a Mac, if the share drops out, rips wait and RoxTheRipper reconnects it.</p>
+          <p>Films are filed straight onto a network share and read back to check the copy. On a Mac, if the share drops out, rips wait and RoxTheRipper reconnects it. The Rip and Library screens say when a share isn't connected, with Reconnect.</p>
         </div>
         <div class="card">
           <h3>Typos forgiven</h3>
-          <p>Searching for a film by hand finds it despite typos, missing accents and punctuation: "amelie", "spiderman".</p>
+          <p>Searching for a film by hand finds it despite typos, missing accents and punctuation: "amelie", "spiderman". Add the year, or paste the film's TMDB link, to narrow it down.</p>
         </div>
         <div class="card">
           <h3>Webhook notifications</h3>
@@ -569,7 +578,7 @@
         </div>
         <div class="card">
           <h3>A full history</h3>
-          <p>Every disc it has seen, filed, failed or discarded, with where it went and why.</p>
+          <p>Every disc it has seen, filed, failed or discarded, with where it went and why. Search it, list only what needs you, and open a filed rip in the Library.</p>
         </div>
         <div class="card">
           <h3>A command-line tool too</h3>
@@ -601,6 +610,7 @@
             <ul>
               <li>TheDiscDB lookups</li>
               <li>Jellyfin refresh</li>
+              <li>Showing a TV disc's episodes while it copies</li>
               <li>Everything to do with Plex</li>
             </ul>
           </div>
@@ -610,6 +620,7 @@
               <li>Windows and Linux with a real drive (the builds install and start)</li>
               <li>4K Ultra HD discs</li>
               <li>Emby</li>
+              <li>A scratched disc, for the read-error and "No progress" notices</li>
             </ul>
           </div>
         </div>
@@ -690,7 +701,7 @@
                 and paste it in. About five minutes.</li>
               <li><strong>Choose your folders.</strong> Choose Jellyfin or Plex, then point the films and series folders
                 at that server's libraries (an external drive or network share is fine), and choose a staging folder on a disk inside the computer,
-                with 5 to 8 GB free per DVD, or 20 to 40 GB per Blu-ray.</li>
+                with 5 to 8 GB free per DVD, or 20 to 40 GB per Blu-ray. Setup then shows how much room it has and roughly how many discs fit.</li>
             </ul>
             <p class="small">On a Mac, Setup also offers to stop DVD Player opening by itself when a disc goes in.</p>
           </div>
@@ -726,7 +737,7 @@
             <h3>Fine-tune in Settings (optional)</h3>
             <p>
               Choose which audio and subtitle languages to keep, whether to rip extras, and connect TheDiscDB,
-              OpenSubtitles, your Jellyfin or Plex server, or a webhook. Everything has a sensible default.
+              OpenSubtitles, your Jellyfin or Plex server, or a webhook. You can also enter a MakeMKV key there. Everything has a sensible default.
             </p>
           </div>
           <figure class="window">
@@ -812,7 +823,7 @@ rox-cli file ep.mkv --series 31179 --season 2 --episode 3</code></pre>
           <summary>Does it rip TV series?</summary>
           <p>Yes. TV discs are filed as episodes when the series, season and episode numbers are certain. The discs of a box set
           that share one label are placed together from their running times, and when that isn't enough the season and disc
-          number printed on the disc are. Otherwise the disc waits for review, where you can number the episodes yourself.</p>
+          number printed on the disc are. Otherwise the disc waits for review, where you can number the episodes yourself. While a placed disc copies, the Rip screen shows the series, season and episodes it will be filed as, with <strong>Not these episodes?</strong> to keep it for review instead.</p>
           <p>For the hardest discs, <strong>Work it out from the subtitles</strong> compares what is said on a DVD with published
           subtitles from OpenSubtitles. It's optional, needs your own free OpenSubtitles account, and runs only when you press it.
           TV has been used on fewer real discs than films: see <a href="#tested">what's been tested</a>.</p>
@@ -849,24 +860,24 @@ rox-cli file ep.mkv --series 31179 --season 2 --episode 3</code></pre>
         <details>
           <summary>How much disk space do I need?</summary>
           <p>Allow 5 to 8 GB per DVD and 20 to 40 GB per Blu-ray in the staging folder, which should be on a disk inside the computer. RoxTheRipper checks
-          there's room before it copies a disc. Finished rips are then
+          there's room before it copies a disc. Setup and Settings show how much room is free and roughly how many discs fit. Finished rips are then
           moved to your library, which can be an external drive or a network share.</p>
         </details>
         <details>
           <summary>MakeMKV says its trial has run out. What now?</summary>
           <p>MakeMKV's free beta key runs out every month or two, and RoxTheRipper tells you when it has. A disc MakeMKV refuses
-          stays in the drive. Paste the new key into Setup (<strong>Enter a MakeMKV key</strong>), or install the current version
+          stays in the drive. Paste the new key into Setup, or into <strong>MakeMKV key</strong> in Settings, and the disc is ripped. Or install the current version
           of MakeMKV, then click <strong>Check again</strong> and the disc is ripped.</p>
         </details>
         <details>
           <summary>What if the app closes, or my Mac sleeps, during a rip?</summary>
-          <p>RoxTheRipper keeps the Mac awake while a disc is being read. If the app is closed unexpectedly, MakeMKV may carry on
+          <p>RoxTheRipper keeps the Mac awake while a disc is being read or a rip is being filed. If the app is closed unexpectedly, MakeMKV may carry on
           by itself: when the app opens again it waits for that copy, checks its running time against the disc, and files a complete
-          file as normal. A partial one is deleted and the disc ripped again.</p>
+          file as normal. A partial one is deleted and the disc ripped again. Rips waiting to be filed are still in the queue when it opens, in the same order and with the same pauses. A copy into the library that was cut short carries on where it stopped, and is checked against the rip before the copy in staging is deleted.</p>
         </details>
         <details>
           <summary>How do I update?</summary>
-          <p>It tells you when a new version is out, and updates itself when you say so: it waits until no disc is being ripped,
+          <p>It tells you when a new version is out, and updates itself when you say so: it waits until nothing is being ripped, filed or organised,
           installs the new version and opens again. Settings, history and your library are kept outside the app, so they carry
           over. The first release candidate, 0.1.0-rc.1, can't update itself: download the new version and install it over the old one.</p>
         </details>
